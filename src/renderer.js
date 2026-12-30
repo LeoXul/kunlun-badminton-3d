@@ -9,10 +9,50 @@ const MATCH_WHITE = 0xfff7ed;
 const BANK_INTENSITY = 150;
 const BURST_DURATION = 0.55;
 const HIT_STOP_MS = 45;
+const CAMERA_MODES = ['behind', 'broadcast', 'low', 'sideline'];
+const CAMERA_TRANSITION = 0.45;
 const LIGHT_BANKS = [
   [-5, 9.85, -4.65], [5, 9.85, -4.65],
   [-5, 9.85, 4.65], [5, 9.85, 4.65],
 ];
+
+// Vertical FOV in degrees, position and target in court metres.
+function cameraProfile(mode, aspect) {
+  const portrait = aspect < 0.85;
+  const squareBoost = Math.max(0, 1.35 - aspect) * 7.5;
+  // These two views are width-limited. Keep the same horizontal coverage on tablets.
+  const portraitFov = degrees => THREE.MathUtils.radToDeg(2 * Math.atan(
+    Math.tan(THREE.MathUtils.degToRad(degrees / 2)) * (390 / 844) / aspect
+  ));
+  const shot = (fov, x, y, z, tx, ty, tz) => ({
+    fov,
+    position: new THREE.Vector3(x, y, z),
+    lookAt: new THREE.Vector3(tx, ty, tz),
+  });
+
+  switch (mode) {
+    case 'broadcast':
+      return portrait
+        ? shot(42.5, 0, 13.1, 20.8, 0, 0.1, 1.45)
+        : shot(31.5 + squareBoost, 0, 11.8, 18.8, 0, 1.17, 1.1);
+    case 'low':
+      return portrait
+        ? shot(portraitFov(95), 0.85, 2.55, 13.1, -0.65, 1.45, 0.2)
+        : shot(54 + squareBoost, 0.85, 2.35, 11.5, -0.95, 1.56, 0.3);
+    case 'sideline':
+      return portrait
+        ? shot(portraitFov(91), 16.6, 9.8, 0.85, 0, 0.75, 0.05)
+        : shot(46 + squareBoost, 12.4, 6.65, 1.55, 0.1, 1.25, 0.1);
+    default: {
+      // Preserve the original touch zone and continuous portrait adjustment.
+      if (!portrait) return shot(46 + squareBoost, 0, 7.6, 14.2, 0, 0.65, 0.1);
+      const t = Math.max(0, (aspect - 0.47) / 0.38);
+      const extra = THREE.MathUtils.clamp((0.47 - aspect) * 44, 0, 8);
+      return shot(51 + extra - t * 4.5, 0, 11.4 - t * 1.5, 17.3 - t * 1.7,
+        0, -0.1 + t * 0.35, 0.9 - t * 0.4);
+    }
+  }
+}
 
 // Bake only the light boxes, so animated court elements never enter the reflection map.
 function createArenaEnvironment(renderer) {
@@ -130,7 +170,7 @@ export function createRenderer(canvas) {
 
   // Camera
   const camera = new THREE.PerspectiveCamera(51, 390 / 844, 0.1, 120);
-  scene.userData.camera = camera; // Orient VFX ribbons and flashes in both camera profiles.
+  scene.userData.camera = camera; // Orient VFX ribbons and flashes in every camera mode.
 
   const hemiLight = new THREE.HemisphereLight();
   hemiLight.position.set(0, 14, 0);
@@ -480,6 +520,7 @@ export function createRenderer(canvas) {
     height: 844,
     aspect: 390 / 844,
     mode: 'portrait',
+    cameraMode: 'behind',
     fov: 51,
     zoomDegrees: 0,
     targetZoomDegrees: 0,
@@ -487,10 +528,10 @@ export function createRenderer(canvas) {
     pulsePeak: 0,
     pulseElapsed: 0,
     pulseDuration: 0.36,
-    basePos: new THREE.Vector3(0, 11.4, 17.3),
-    baseLookAt: new THREE.Vector3(0, -0.1, 0.9),
-    currentPos: new THREE.Vector3(0, 11.4, 17.3),
-    currentLookAt: new THREE.Vector3(0, -0.1, 0.9),
+    basePos: new THREE.Vector3(),
+    baseLookAt: new THREE.Vector3(),
+    currentPos: new THREE.Vector3(),
+    currentLookAt: new THREE.Vector3(),
     trackX: 0,
   };
 
@@ -522,71 +563,123 @@ export function createRenderer(canvas) {
     return dt * (1 - 0.7 * air);
   }
 
-  // Slow motion and an impact pulse can overlap. Fit the painted corners in
-  // camera space after tracking and roll, leaving a small margin for the lines.
-  const corner = new THREE.Vector3();
-  function updateLens() {
-    let fov = camState.fov - Math.max(camState.zoomDegrees, push * 3.2) - camState.pulseZoom;
-    if (fov < camState.fov || shakeState.intensity > 0.002) {
-      camera.updateMatrixWorld();
-      const { HALF_DOUBLES_WIDTH: x, HALF_LENGTH: z } = COURT_DIMENSIONS;
-      let minTan = 0;
-      for (let i = 0; i < 4; i++) {
-        corner.set(i & 1 ? x : -x, 0, i & 2 ? z : -z).applyMatrix4(camera.matrixWorldInverse);
-        const extent = Math.max(Math.abs(corner.x) / camState.aspect, Math.abs(corner.y));
-        minTan = Math.max(minTan, extent / -corner.z);
-      }
-      fov = Math.max(fov, THREE.MathUtils.radToDeg(2 * Math.atan(minTan / 0.985)));
+  // Keep the unshaken pose separate so rapid cuts never bake in a hit or zoom.
+  let transition = null;
+  function getCameraMode() {
+    return camState.cameraMode;
+  }
+
+  function setCameraMode(mode) {
+    const next = CAMERA_MODES.includes(mode) ? mode : 'behind';
+    if (next !== camState.cameraMode) {
+      camState.cameraMode = next;
+      transition = {
+        elapsed: 0,
+        position: camState.basePos.clone(),
+        lookAt: camState.baseLookAt.clone(),
+        fov: camState.fov,
+        target: cameraProfile(next, camState.aspect),
+      };
     }
-    if (camera.fov !== fov || camera.aspect !== camState.aspect) {
+    return next;
+  }
+
+  function cycleCameraMode() {
+    const index = CAMERA_MODES.indexOf(camState.cameraMode);
+    return setCameraMode(CAMERA_MODES[(index + 1) % CAMERA_MODES.length]);
+  }
+
+  function advanceCamera(dt) {
+    if (!transition) return;
+    transition.elapsed += dt;
+    if (transition.elapsed === 0) return;
+    const t = Math.min(1, transition.elapsed / CAMERA_TRANSITION);
+    const ease = 1 - Math.pow(1 - t, 3);
+    const { position, lookAt, fov, target } = transition;
+    const to = target.position;
+    // Orbit around the court instead of cutting across a baseline corner.
+    const angle = THREE.MathUtils.lerp(Math.atan2(position.x, position.z), Math.atan2(to.x, to.z), ease);
+    const radius = THREE.MathUtils.lerp(Math.hypot(position.x, position.z), Math.hypot(to.x, to.z), ease);
+    camState.basePos.set(radius * Math.sin(angle), THREE.MathUtils.lerp(position.y, to.y, ease),
+      radius * Math.cos(angle));
+    camState.baseLookAt.lerpVectors(lookAt, target.lookAt, ease);
+    camState.fov = THREE.MathUtils.lerp(fov, target.fov, ease);
+    if (t === 1) {
+      camState.basePos.copy(to);
+      transition = null;
+    }
+  }
+
+  // Measure both screen axes at each vertex's own depth, after follow, push and roll.
+  const { HALF_DOUBLES_WIDTH, HALF_LENGTH, NET_HEIGHT_POST } = COURT_DIMENSIONS;
+  const courtBounds = new THREE.Box3(
+    new THREE.Vector3(-HALF_DOUBLES_WIDTH - 0.03, 0, -HALF_LENGTH - 0.03),
+    new THREE.Vector3(HALF_DOUBLES_WIDTH + 0.03, 0, HALF_LENGTH + 0.03)
+  );
+  const netBounds = new THREE.Box3(
+    new THREE.Vector3(-HALF_DOUBLES_WIDTH - 0.25, 0, -0.18),
+    new THREE.Vector3(HALF_DOUBLES_WIDTH + 0.25, NET_HEIGHT_POST + 0.05, 0.18)
+  );
+  const subjectBounds = new THREE.Box3();
+  const corner = new THREE.Vector3();
+  function requiredTan({ min, max }) {
+    let limit = 0;
+    for (let i = 0; i < 8; i++) {
+      corner.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z)
+        .applyMatrix4(camera.matrixWorldInverse);
+      const extent = Math.max(Math.abs(corner.x) / camState.aspect, Math.abs(corner.y));
+      limit = Math.max(limit, extent / -corner.z);
+    }
+    return limit;
+  }
+
+  function playerTan(player) {
+    // The pelvis subtree contains the entire animated body and racket, without VFX.
+    const body = player.group.getObjectByName('Pelvis') || player.group;
+    body.updateWorldMatrix(true, false);
+    subjectBounds.setFromObject(body);
+    const { x, z } = player.group.position;
+    subjectBounds.expandByPoint(corner.set(x, 2.25, z));
+    return requiredTan(subjectBounds);
+  }
+
+  function updateLens() {
+    camera.updateMatrixWorld();
+    let minTan = Math.max(requiredTan(courtBounds), requiredTan(netBounds),
+      playerTan(nearPlayerMesh), playerTan(farPlayerMesh));
+    if (shuttleMesh.group.visible) {
+      const pos = shuttleMesh.group.position;
+      subjectBounds.set(pos, pos).expandByScalar(0.12);
+      minTan = Math.max(minTan, requiredTan(subjectBounds));
+    }
+    const zoom = Math.max(camState.zoomDegrees, push * 3.2) + camState.pulseZoom;
+    const fov = Math.max(camState.fov - zoom, THREE.MathUtils.radToDeg(2 * Math.atan(minTan / 0.975)));
+    // On the way to the portrait side view, clear the pillars at x = 13.7 m.
+    const near = Math.max(0.1, (camera.position.x - 12) * 1.25);
+    if (camera.fov !== fov || camera.aspect !== camState.aspect || camera.near !== near) {
+      camera.near = near;
       camera.fov = fov;
       camera.aspect = camState.aspect;
       camera.updateProjectionMatrix();
     }
   }
 
-  function applyCameraProfile(width, height) {
-    const w = Math.max(1, Math.round(width || 390));
-    const h = Math.max(1, Math.round(height || 844));
-    const aspect = w / h;
-
+  function applyCameraProfile(w, h) {
     camState.width = w;
     camState.height = h;
-    camState.aspect = aspect;
-
-    if (aspect < 0.85) {
-      // Portrait mobile-first framing:
-      // 390x844 (aspect=0.462) keeps entire doubles court + sidelines uncropped,
-      // frames both players in the upper-center, and leaves ~24-27% clean bottom touch zone.
-      camState.mode = 'portrait';
-      camState.trackX = 0;
-
-      if (aspect < 0.47) {
-        const narrowExtra = Math.min(8, (0.47 - aspect) * 44);
-        camState.fov = 51 + narrowExtra;
-        camState.basePos.set(0, 11.4, 17.3);
-        camState.baseLookAt.set(0, -0.1, 0.9);
-      } else {
-        // Smooth transition for slightly wider portrait screens (0.47 -> 0.85)
-        const t = Math.min(1, (aspect - 0.47) / (0.85 - 0.47));
-        camState.fov = 51 - t * 4.5;
-        camState.basePos.set(0, 11.4 - t * 1.5, 17.3 - t * 1.7);
-        camState.baseLookAt.set(0, -0.1 + t * 0.35, 0.9 - t * 0.4);
-      }
+    camState.aspect = w / h;
+    camState.mode = camState.aspect < 0.85 ? 'portrait' : 'landscape';
+    if (camState.mode === 'portrait') camState.trackX = 0;
+    const profile = cameraProfile(camState.cameraMode, camState.aspect);
+    if (transition) {
+      transition.target = profile;
+      advanceCamera(0);
     } else {
-      // PC Widescreen / Landscape competitive framing (1280x720, aspect=1.778)
-      camState.mode = 'landscape';
-      const squareBoost = aspect < 1.35 ? (1.35 - aspect) * 7.5 : 0;
-      camState.fov = 46 + squareBoost;
-      camState.basePos.set(0, 7.6, 14.2);
-      camState.baseLookAt.set(0, 0.65, 0.1);
+      camState.basePos.copy(profile.position);
+      camState.baseLookAt.copy(profile.lookAt);
+      camState.fov = profile.fov;
     }
-
-    camState.currentPos.copy(camState.basePos);
-    camState.currentLookAt.copy(camState.baseLookAt);
-    camera.position.copy(camState.currentPos);
-    camera.lookAt(camState.currentLookAt);
-    updateLens();
+    updateCamera({}, 0);
   }
 
   function resize(width, height) {
@@ -812,38 +905,28 @@ export function createRenderer(canvas) {
       }
     }
 
-    // Landscape mode: smooth subtle lateral tracking of shuttle & near player
-    // Portrait mode: rock-steady centered framing so sidelines NEVER clip
-    let targetTrackX = 0;
-    if (camState.mode === 'landscape') {
-      const sx =
-        frameState && frameState.shuttle && frameState.shuttle.pos
-          ? Number(frameState.shuttle.pos.x) || 0
-          : 0;
-      const px =
-        frameState && frameState.nearPlayer
-          ? Number(frameState.nearPlayer.x) || 0
-          : 0;
-      targetTrackX = Math.max(-1.15, Math.min(1.15, sx * 0.24 + px * 0.14));
+    // Horizontal screen direction rotates from +X behind the player to -Z at the net.
+    const { basePos, baseLookAt, currentPos, currentLookAt } = camState;
+    const yaw = Math.atan2(basePos.x - baseLookAt.x, basePos.z - baseLookAt.z);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    const portrait = camState.mode === 'portrait';
+    let targetTrack = 0;
+    if (!portrait) {
+      const ball = frameState.shuttle?.pos;
+      const player = frameState.nearPlayer;
+      const x = (Number(ball?.x) || 0) * 0.24 + (Number(player?.x) || 0) * 0.14;
+      const z = (Number(ball?.z) || 0) * 0.12 + (Number(player?.z) || 0) * 0.05;
+      targetTrack = THREE.MathUtils.clamp(x * rightX + z * rightZ, -1.15, 1.15);
     }
-
-    const followAlpha = 1 - Math.exp(-dt * 4.5);
-    camState.trackX += (targetTrackX - camState.trackX) * followAlpha;
-
-    camState.currentPos.set(
-      camState.basePos.x + camState.trackX,
-      camState.basePos.y,
-      camState.basePos.z
-    );
-    camState.currentLookAt.set(
-      camState.baseLookAt.x + camState.trackX * 0.42,
-      camState.baseLookAt.y,
-      camState.baseLookAt.z
-    );
+    camState.trackX += (targetTrack - camState.trackX) * (1 - Math.exp(-dt * 4.5));
+    const dx = rightX * camState.trackX;
+    const dz = rightZ * camState.trackX;
+    currentPos.set(basePos.x + dx, basePos.y, basePos.z + dz);
+    currentLookAt.set(baseLookAt.x + dx * 0.42, baseLookAt.y, baseLookAt.z + dz * 0.42);
 
     if (push > 0) {
       // 从基础机位逐帧重建，不累积位移。竖屏减少横移，四角仍由 updateLens 保护。
-      const portrait = camState.mode === 'portrait';
       camState.currentPos.lerp(burstFocus, push * (portrait ? 0.055 : 0.105));
       camState.currentLookAt.lerp(burstFocus, push * (portrait ? 0.06 : 0.16));
     }
@@ -862,14 +945,17 @@ export function createRenderer(canvas) {
         const t = elapsedTime * 58;
         // At full zoom the portrait sidelines have only a few pixels to spare.
         // Pitch the view for impact and keep translation and roll small.
-        const portrait = camState.mode === 'portrait';
-        const amp = portrait ? strength * 0.06 : strength;
+        const amp = portrait ? strength * 0.06 : strength * Math.min(1, basePos.y / 6);
         if (portrait) {
           camState.currentLookAt.y += Math.cos(t * 1.47) * strength * 0.5;
         }
-        camState.currentPos.x += Math.sin(t * 1.13) * amp;
-        camState.currentPos.y += Math.cos(t * 1.47) * amp * 0.82;
-        camState.currentLookAt.x += Math.sin(t * 1.13 + 0.5) * amp * 0.45;
+        const shift = Math.sin(t * 1.13) * amp;
+        const pan = Math.sin(t * 1.13 + 0.5) * amp * 0.45;
+        currentPos.x += rightX * shift;
+        currentPos.z += rightZ * shift;
+        currentPos.y += Math.cos(t * 1.47) * amp * 0.82;
+        currentLookAt.x += rightX * pan;
+        currentLookAt.z += rightZ * pan;
         rollJitter = Math.sin(t * 1.7) * amp * 0.04;
       }
     }
@@ -886,6 +972,7 @@ export function createRenderer(canvas) {
     if (disposed) return;
     const rawDt = Number(frameState.dt);
     const dt = Number.isFinite(rawDt) ? THREE.MathUtils.clamp(rawDt, 0, 0.05) : 1 / 60;
+    advanceCamera(Number.isFinite(rawDt) ? Math.max(0, rawDt) : dt);
     // 先呈现击球帧。若外层已暂停绘制，实际经过的时间也计入这 45ms。
     if (captureHit) {
       captureHit = false;
@@ -994,6 +1081,7 @@ export function createRenderer(canvas) {
   function getCameraInfo() {
     return {
       mode: camState.mode,
+      cameraMode: camState.cameraMode,
       aspect: camState.aspect,
       fov: camera.fov,
       width: camState.width,
@@ -1067,6 +1155,9 @@ export function createRenderer(canvas) {
     setSlowMoFactor,
     triggerNetShake,
     triggerShake,
+    setCameraMode,
+    getCameraMode,
+    cycleCameraMode,
     getCameraInfo,
     dispose,
   };

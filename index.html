@@ -36,6 +36,7 @@
         <button id="hud-mute-btn" class="hud-icon-btn" type="button" aria-label="静音开关" title="静音开关"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg></button>
         <button id="hud-bgm-btn" class="hud-icon-btn" type="button" aria-label="背景音乐开关" title="背景音乐">♪</button>
         <button id="hud-emote-btn" class="hud-icon-btn" type="button" aria-label="快捷表情" title="快捷表情" aria-haspopup="menu" aria-expanded="false">💬</button>
+        <button id="btn-camera" class="hud-camera-btn" type="button" aria-label="切换镜头机位" title="切换镜头机位">机位·背视</button>
         <button id="hud-settings-btn" class="hud-icon-btn" type="button" aria-label="操控设置" title="操控设置">⚙</button>
         <button id="hud-exit-btn" class="hud-icon-btn" type="button" aria-label="退出比赛" title="退出比赛">✕</button>
       </div>
@@ -59,6 +60,9 @@
 
     <!-- v1.5 网络重连状态提示条（居中悬浮于 HUD 下方，不遮挡球场与操控） -->
     <div id="hud-reconnect-banner" class="reconnect-banner" hidden role="status" aria-live="polite"></div>
+
+    <!-- v1.8 机位切换微提示（HUD 左下轻浮，pointer-events 穿透不挡操作） -->
+    <div id="camera-mode-toast" class="camera-mode-toast" hidden aria-live="polite"></div>
 
     <!-- 中央轻量浮字播报 -->
     <div id="announcement" class="announcement" aria-live="polite"></div>
@@ -243,6 +247,16 @@
             <span id="setting-sensitivity-val">1.0x</span>
           </div>
           <input id="setting-sensitivity" class="setting-range" type="range" min="0.7" max="1.5" step="0.1" value="1.0">
+        </div>
+
+        <div class="setting-group setting-group-camera">
+          <div class="field-label">镜头机位</div>
+          <div class="setting-btn-row camera-mode-row" role="group" aria-label="镜头机位">
+            <button class="btn btn-ghost is-active" type="button" data-camera-mode="behind" aria-pressed="true">背视</button>
+            <button class="btn btn-ghost" type="button" data-camera-mode="broadcast" aria-pressed="false">转播</button>
+            <button class="btn btn-ghost" type="button" data-camera-mode="low" aria-pressed="false">贴地</button>
+            <button class="btn btn-ghost" type="button" data-camera-mode="sideline" aria-pressed="false">侧视</button>
+          </div>
         </div>
 
         <div class="setting-group setting-group-theme">

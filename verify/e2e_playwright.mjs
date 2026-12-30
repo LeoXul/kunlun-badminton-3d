@@ -6,6 +6,7 @@ import { createGameServer } from '../server/index.js';
 
 const game = createGameServer();
 const title = '羽刃：极速对决';
+const CAMERA_MODES = ['behind', 'broadcast', 'low', 'sideline'];
 const errors = [];
 const report = message => {
   errors.push(message);
@@ -69,7 +70,7 @@ async function checkLayout(page, { width, height }, mobile) {
   }
   const hud = await box('#hud');
   assert(hud.y < height / 5);
-  for (const selector of ['.hud-score', '#hud-rally', '#hud-mute-btn', '#hud-exit-btn']) await box(selector);
+  for (const selector of ['.hud-score', '#hud-rally', '#btn-camera', '#hud-mute-btn', '#hud-exit-btn']) await box(selector);
   if (!mobile) return;
   const controls = ['.joy-base', ...['clear', 'drive', 'drop', 'smash'].map(s => `[data-shot="${s}"]`)];
   const boxes = await Promise.all(controls.map(box));
@@ -154,90 +155,126 @@ async function checkMobileSettings(page) {
   console.log('✓ 手机设置：经典双控 → 单手拇指 → 经典双控，弹窗已关闭');
 }
 
+async function checkCameraModes(page, click, name, targetMode) {
+  const btn = page.locator('#btn-camera');
+  await btn.waitFor({ state: 'visible' });
+  assert.equal((await state(page)).cameraMode, 'behind', `${name} 初始机位应为 behind`);
+  assert.deepEqual(errors, []);
+
+  // 1) 通过点击局内 #btn-camera 按钮循环切换并验证 4 种机位（behind → broadcast → low → sideline → behind）
+  for (const expected of ['broadcast', 'low', 'sideline', 'behind']) {
+    await click('#btn-camera');
+    assert.equal((await state(page)).cameraMode, expected, `${name} 点击 #btn-camera 未切换到 ${expected}`);
+    assert.deepEqual(errors, []);
+  }
+  await btn.evaluate(el => el.blur?.());
+
+  // 2) 通过 window.__game.setCameraMode(...) 依次切换并验证 4 种机位（behind → broadcast → low → sideline）
+  for (const mode of CAMERA_MODES) {
+    await page.evaluate(m => window.__game.setCameraMode(m), mode);
+    assert.equal((await state(page)).cameraMode, mode, `${name} setCameraMode(${mode}) 未生效`);
+    assert.deepEqual(errors, []);
+  }
+
+  // 3) 切回目标展示机位（手机端 behind、PC 端 broadcast），等待 550ms 让 0.45s 运镜插值完全到位
+  await page.evaluate(m => window.__game.setCameraMode(m), targetMode);
+  assert.equal((await state(page)).cameraMode, targetMode, `${name} 切回机位 ${targetMode} 失败`);
+  await page.waitForTimeout(550);
+  assert.equal((await state(page)).phase, 'serve');
+  await checkCanvas(page);
+  assert.deepEqual(errors, []);
+  console.log(`✓ ${name} 4 机位切换（#btn-camera + setCameraMode: ${CAMERA_MODES.join(' → ')}），当前展示机位：${targetMode}`);
+}
+
 async function rally(page, boxes) {
   const mobile = Boolean(boxes);
   const touch = mobile && await page.context().newCDPSession(page);
-  const tap = b => page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
-  if (mobile) await tap(boxes[4]);
-  else await page.keyboard.press('Space');
-  await page.waitForFunction(() => {
-    const s = window.__game.getState();
-    return s.phase === 'rally' && s.rallyCount === 1 && s.shuttle.inFlight &&
-      s.shuttle.shotType === 'serve' && s.shuttle.lastHitter === 'near' && s.shuttle.vel.z < 0;
-  });
-  const start = await page.evaluate(() => performance.now());
-
-  // 仅从 getState 读取落点和击球窗口，走位和击球全部通过浏览器输入。
-  for (let count = 2; count <= 8; count += 2) {
-    // 使用命中等待条件的同一帧快照，避免跨帧读取错过回球起点。
-    const reply = await page.waitForFunction(n => {
-      const s = window.__game.getState();
-      if (s.phase !== 'rally' || (s.rallyCount === n && s.landing?.side === 'near')) return s;
-    }, count, { timeout: 60000 });
-    const { phase, shuttle, nearPlayer, landing } = await reply.jsonValue();
-    await reply.dispose();
-    assert.equal(phase, 'rally', '未等到 AI 回球');
-    assert.equal(shuttle.lastHitter, 'far');
-    assert(shuttle.inFlight && shuttle.vel.z > 0);
-    const dx = landing.x - nearPlayer.x;
-    const dz = Math.max(0.7, landing.z - 0.65) - nearPlayer.z;
-    const distance = Math.hypot(dx, dz);
-    const keys = [];
-    if (Math.abs(dx) > 0.65) keys.push(dx > 0 ? 'd' : 'a');
-    if (Math.abs(dz) > 0.65) keys.push(dz > 0 ? 's' : 'w');
-    if (mobile && distance > 0.65) {
-      const { x, y, width } = boxes[0];
-      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{
-        x: x + width / 2 + 42 * dx / distance, y: y + width / 2 + 42 * dz / distance,
-      }] });
-    } else if (!mobile) {
-      for (const key of keys) await page.keyboard.down(key);
-    }
-    await page.waitForFunction(({ x, z, dx, dz, distance }) => {
-      const s = window.__game.getState();
-      const p = s.nearPlayer;
-      return s.phase !== 'rally' || s.hitWindow.canHit ||
-        (p.x - x) * dx + (p.z - z) * dz >= distance * (distance - 0.65);
-    }, { ...nearPlayer, dx, dz, distance });
-    if (mobile && distance > 0.65) {
-      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    } else if (!mobile) {
-      for (const key of keys) await page.keyboard.up(key);
-    }
+  try {
+    const tap = b => page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+    if (mobile) await tap(boxes[4]);
+    else await page.keyboard.press('Space');
     await page.waitForFunction(() => {
       const s = window.__game.getState();
-      return s.phase !== 'rally' || s.hitWindow.canHit;
+      return s.phase === 'rally' && s.rallyCount === 1 && s.shuttle.inFlight &&
+        s.shuttle.shotType === 'serve' && s.shuttle.lastHitter === 'near' && s.shuttle.vel.z < 0;
     });
-    if (mobile) await tap(boxes[1]);
-    else await page.keyboard.press('j');
-    const shot = await state(page);
-    assert.equal(shot.rallyCount, count + 1, '玩家未能在击球窗口回击');
-    assert.equal(shot.shuttle.lastHitter, 'near');
-    assert(shot.shuttle.inFlight && shot.shuttle.vel.z < 0);
-    if (count === 2) {
-      assert(Math.hypot(shot.nearPlayer.x - nearPlayer.x, shot.nearPlayer.z - nearPlayer.z) > 0.1,
-        '走位输入未生效');
-    }
-    console.log(`  第 ${count} 拍 AI ${shuttle.shotType} → 第 ${count + 1} 拍玩家 ${shot.shuttle.shotType}`);
+    const start = await page.evaluate(() => performance.now());
 
-    // 快速设备上若 AI 提前回球，继续接下一拍。只在本方回击后、HUD 已刷新时截屏。
-    const ready = await page.waitForFunction(({ start, count }) => {
-      const s = window.__game.getState();
-      if (s.phase !== 'rally') return 'ended';
-      if (s.rallyCount > count + 1) return 'next';
-      const elapsed = performance.now() - start;
-      const hud = parseInt(document.querySelector('#hud-rally').textContent, 10);
-      if (elapsed >= 3000 && s.shuttle.inFlight && s.shuttle.pos.y > 1 && hud === s.rallyCount) {
-        return Math.round(elapsed);
+    // 仅从 getState 读取落点和击球窗口，走位和击球全部通过浏览器输入。
+    for (let count = 2; count <= 8; count += 2) {
+      // 使用命中等待条件的同一帧快照，避免跨帧读取错过回球起点。
+      const reply = await page.waitForFunction(n => {
+        const s = window.__game.getState();
+        if (s.phase !== 'rally' || (s.rallyCount === n && s.landing?.side === 'near')) return s;
+      }, count, { timeout: 60000 });
+      const { phase, shuttle, nearPlayer, landing } = await reply.jsonValue();
+      await reply.dispose();
+      assert.equal(phase, 'rally', '未等到 AI 回球');
+      assert.equal(shuttle.lastHitter, 'far');
+      assert(shuttle.inFlight && shuttle.vel.z > 0);
+      const dx = landing.x - nearPlayer.x;
+      const dz = Math.max(0.7, landing.z - 0.65) - nearPlayer.z;
+      const distance = Math.hypot(dx, dz);
+      const keys = [];
+      if (Math.abs(dx) > 0.65) keys.push(dx > 0 ? 'd' : 'a');
+      if (Math.abs(dz) > 0.65) keys.push(dz > 0 ? 's' : 'w');
+      if (mobile && distance > 0.65) {
+        const { x, y, width } = boxes[0];
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{
+          x: x + width / 2 + 42 * dx / distance, y: y + width / 2 + 42 * dz / distance,
+        }] });
+      } else if (!mobile) {
+        for (const key of keys) await page.keyboard.down(key);
       }
-    }, { start, count });
-    const result = await ready.jsonValue();
-    assert.notEqual(result, 'ended', '截屏前回合结束');
-    if (result === 'next') continue;
-    console.log(`✓ 连续 ${count + 1} 拍，发球后对打 ${result} ms`);
-    return;
+      await page.waitForFunction(({ x, z, dx, dz, distance }) => {
+        const s = window.__game.getState();
+        const p = s.nearPlayer;
+        return s.phase !== 'rally' || s.hitWindow.canHit ||
+          (p.x - x) * dx + (p.z - z) * dz >= distance * (distance - 0.65);
+      }, { ...nearPlayer, dx, dz, distance });
+      if (mobile && distance > 0.65) {
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else if (!mobile) {
+        for (const key of keys) await page.keyboard.up(key);
+      }
+      await page.waitForFunction(() => {
+        const s = window.__game.getState();
+        return s.phase !== 'rally' || s.hitWindow.canHit;
+      });
+      if (mobile) await tap(boxes[1]);
+      else await page.keyboard.press('j');
+      const shot = await state(page);
+      assert.equal(shot.rallyCount, count + 1, '玩家未能在击球窗口回击');
+      assert.equal(shot.shuttle.lastHitter, 'near');
+      assert(shot.shuttle.inFlight && shot.shuttle.vel.z < 0);
+      if (count === 2) {
+        assert(Math.hypot(shot.nearPlayer.x - nearPlayer.x, shot.nearPlayer.z - nearPlayer.z) > 0.1,
+          '走位输入未生效');
+      }
+      console.log(`  第 ${count} 拍 AI ${shuttle.shotType} → 第 ${count + 1} 拍玩家 ${shot.shuttle.shotType}`);
+
+      // 快速设备上若 AI 提前回球，继续接下一拍。只在本方回击后、HUD 已刷新时截屏。
+      const ready = await page.waitForFunction(({ start, count }) => {
+        const s = window.__game.getState();
+        if (s.phase !== 'rally') return 'ended';
+        if (s.rallyCount > count + 1) return 'next';
+        const elapsed = performance.now() - start;
+        const hud = parseInt(document.querySelector('#hud-rally').textContent, 10);
+        if (elapsed >= 3000 && s.shuttle.inFlight && s.shuttle.pos.y > 1 && hud === s.rallyCount) {
+          return Math.round(elapsed);
+        }
+      }, { start, count });
+      const result = await ready.jsonValue();
+      await ready.dispose();
+      assert.notEqual(result, 'ended', '截屏前回合结束');
+      if (result === 'next') continue;
+      console.log(`✓ 连续 ${count + 1} 拍，发球后对打 ${result} ms`);
+      return;
+    }
+    assert.fail('没有捕获到持续至少 3 秒的多拍回合');
+  } finally {
+    if (touch) await touch.detach().catch(() => {});
   }
-  assert.fail('没有捕获到持续至少 3 秒的多拍回合');
 }
 
 async function room(page, log, origin) {
@@ -296,12 +333,15 @@ async function run(origin, name, viewport) {
     assert.deepEqual(errors, []);
     if (mobile) await checkMobileSettings(page);
     const boxes = await checkLayout(page, viewport, mobile);
+    const targetCameraMode = mobile ? 'behind' : 'broadcast';
+    await checkCameraModes(page, click, name, targetCameraMode);
     await rally(page, boxes);
     assert.equal(await page.locator('#home-screen:visible, #waiting-modal:visible, #result-screen:visible').count(), 0);
     assert.equal(await page.locator('#hud:visible, #game-canvas:visible, .shot-btn:visible').count(), 6);
     if (mobile) assert(await page.locator('.joy-base').isVisible());
     const png = await page.screenshot({ type: 'png', scale: 'device' });
     const after = await state(page);
+    assert.equal(after.cameraMode, targetCameraMode, `${name} 截图时机位应为 ${targetCameraMode}`);
     assert(after.phase === 'rally' && after.shuttle.inFlight && after.rallyCount >= 3, '截屏期间回合结束');
     assert.equal(png.readUInt32BE(16), viewport.width * deviceScaleFactor);
     assert.equal(png.readUInt32BE(20), viewport.height * deviceScaleFactor);
@@ -317,16 +357,30 @@ async function run(origin, name, viewport) {
   console.log(`✓ ${name} console.error / pageerror / requestfailed / WS error = 0 / 0 / 0 / 0`);
 }
 
+let failed = false;
 try {
   const { port } = await game.start(0, '127.0.0.1');
   const origin = 'http://127.0.0.1:' + port;
   console.log('E2E', origin);
   await run(origin, 'mobile', { width: 390, height: 844 });
   await run(origin, 'desktop', { width: 1280, height: 720 });
+} catch (error) {
+  failed = true;
+  console.error(error);
 } finally {
+  for (const ws of game.wss?.clients ?? []) ws.terminate();
+  game.server?.closeIdleConnections?.();
+  game.server?.closeAllConnections?.();
   await game.close();
 }
-assert.equal(game.server.listening, false);
-assert.deepEqual(game.getStats(), { connections: 0, rooms: 0, waiting: 0 });
-assert.deepEqual(errors, []);
+if (failed) process.exit(1);
+try {
+  assert.equal(game.server.listening, false);
+  assert.deepEqual(game.getStats(), { connections: 0, rooms: 0, waiting: 0 });
+  assert.deepEqual(errors, []);
+} catch (error) {
+  console.error(error);
+  process.exit(1);
+}
 console.log('✓ 双端 E2E 通过，浏览器和服务已关闭');
+process.exit(0);

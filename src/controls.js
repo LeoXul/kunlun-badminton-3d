@@ -1,3 +1,5 @@
+import { CAMERA_MODES } from './settings.js';
+
 // 双控、单手拇指手势与 PC 键鼠共用同一套移动、出拍接口。
 const DEFAULT_SETTINGS = {
   controlMode: 'dual', handedness: 'right', joySensitivity: 1,
@@ -42,7 +44,7 @@ function onehandShot(dx, dy) {
   return Math.abs(dx) > 32 ? 'drive' : null;
 }
 
-export function createControls({ canvas, onShot, onServe, settings } = {}) {
+export function createControls({ canvas, onShot, onServe, settings, onCameraCycle, onCameraSelect } = {}) {
   const host = (canvas && canvas.parentElement) || document.body;
   const root = document.createElement('div');
   root.className = 'touch-layer';
@@ -443,12 +445,22 @@ export function createControls({ canvas, onShot, onServe, settings } = {}) {
 
   function isTextInputFocused() {
     const el = typeof document !== 'undefined' ? document.activeElement : null;
-    return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+    return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ||
+      el.tagName === 'SELECT' || el.isContentEditable);
   }
 
   function onKeyDown(e) {
     if (!visible || isTextInputFocused()) return;
     if (e.repeat) return;
+    const key = e.key || e.code?.replace(/^(Key|Digit)/, '');
+    if (key === 'v' || key === 'V') {
+      onCameraCycle?.();
+      return;
+    }
+    if (/^[1-4]$/.test(key)) {
+      onCameraSelect?.(CAMERA_MODES[Number(key) - 1]);
+      return;
+    }
     if (MOVE_KEYS[e.code]) {
       keysDown.add(e.code);
       e.preventDefault();

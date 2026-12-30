@@ -5,6 +5,10 @@ const MIN_SENSITIVITY = 0.7;
 const MAX_SENSITIVITY = 1.5;
 
 export const COURT_THEMES = Object.freeze(['open', 'neon', 'campus']);
+export const CAMERA_MODES = Object.freeze(['behind', 'broadcast', 'low', 'sideline']);
+export const CAMERA_MODE_LABELS = Object.freeze({
+  behind: '背视', broadcast: '转播', low: '贴地', sideline: '侧视'
+});
 
 export const DEFAULT_SETTINGS = Object.freeze({
   controlMode: 'dual',
@@ -13,6 +17,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   softAssist: true,
   haptics: true,
   courtTheme: 'open',
+  cameraMode: 'behind',
   bgmEnabled: true,
   tutorialSeen: false
 });
@@ -47,6 +52,9 @@ function normalizeSettings(raw) {
     courtTheme: COURT_THEMES.includes(source.courtTheme)
       ? source.courtTheme
       : DEFAULT_SETTINGS.courtTheme,
+    cameraMode: CAMERA_MODES.includes(source.cameraMode)
+      ? source.cameraMode
+      : DEFAULT_SETTINGS.cameraMode,
     bgmEnabled: typeof source.bgmEnabled === 'boolean'
       ? source.bgmEnabled
       : DEFAULT_SETTINGS.bgmEnabled,

@@ -4,6 +4,10 @@ const $ = (id) => document.getElementById(id);
 const ICON_SOUND = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg>';
 const ICON_MUTE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><line x1="16" y1="9" x2="21" y2="15"></line><line x1="21" y1="9" x2="16" y2="15"></line></svg>';
 const HIT_FEEDBACK_QUALITIES = new Set(['burst', 'perfect', 'parry', 'net_kill', 'dive_save', 'good', 'late', 'serve']);
+const CAMERA_MODE_LABELS = Object.freeze({
+  behind: '背视', broadcast: '转播', low: '贴地', sideline: '侧视'
+});
+const CAMERA_MODE_ORDER = ['behind', 'broadcast', 'low', 'sideline'];
 
 function resolveHitQuality(label, quality) {
   if (typeof quality === 'string') {
@@ -79,6 +83,11 @@ function ensureMatchUI() {
     '<span id="hud-spectator-badge" class="hud-chip hud-spectator-badge" hidden>观战中</span>');
   if (!$('hud-reconnect-banner')) hud?.insertAdjacentHTML?.('afterend',
     '<div id="hud-reconnect-banner" class="reconnect-banner" hidden role="status" aria-live="polite"></div>');
+  // v1.8 机位切换按钮与提示兜底（旧缓存页补齐缺失控件）
+  if (!$('btn-camera')) $('hud-settings-btn')?.insertAdjacentHTML?.('beforebegin',
+    '<button id="btn-camera" class="hud-camera-btn" type="button" aria-label="切换镜头机位" title="切换镜头机位">机位·背视</button>');
+  if (!$('camera-mode-toast')) hud?.insertAdjacentHTML?.('afterend',
+    '<div id="camera-mode-toast" class="camera-mode-toast" hidden aria-live="polite"></div>');
   if (!$('rematch-hint')) $('rematch-btn')?.parentElement?.insertAdjacentHTML?.('beforebegin',
     '<div id="rematch-hint" class="rematch-hint" hidden></div>');
 
@@ -89,6 +98,12 @@ function ensureMatchUI() {
         <button type="button" class="btn" data-setting-theme="open">公开赛</button>
         <button type="button" class="btn" data-setting-theme="neon">霓虹</button>
         <button type="button" class="btn" data-setting-theme="campus">校园</button>
+      </div>
+    </div>`);
+  if (!document.querySelector?.('[data-camera-mode]')) close?.insertAdjacentHTML?.('beforebegin', `
+    <div class="setting-group setting-group-camera"><div class="field-label">镜头机位</div>
+      <div class="setting-btn-row camera-mode-row" role="group" aria-label="镜头机位">
+        ${CAMERA_MODE_ORDER.map((mode) => `<button type="button" class="btn btn-ghost" data-camera-mode="${mode}" aria-pressed="false">${CAMERA_MODE_LABELS[mode]}</button>`).join('')}
       </div>
     </div>`);
   if (!$('setting-bgm')) close?.insertAdjacentHTML?.('beforebegin',
@@ -167,6 +182,9 @@ export function createUI(handlers = {}) {
   const hudEnergyFill = $('hud-energy-fill');
   const hudEnergyLabel = $('hud-energy-label');
   const hudModeBadge = $('hud-mode-badge');
+  const cameraBtn = $('btn-camera');
+  const cameraModeToast = $('camera-mode-toast');
+  const cameraModeBtns = Array.from(document.querySelectorAll('[data-camera-mode]'));
   const hudSettingsBtn = $('hud-settings-btn');
   const homeSettingsBtn = $('home-settings-btn');
   const closeSettingsBtn = $('close-settings-btn');
@@ -225,6 +243,8 @@ export function createUI(handlers = {}) {
   let urlRoom = '';
   let announceTimer = null;
   let hitFeedbackTimer = null;
+  let cameraMode = 'behind';
+  let cameraToastTimer = null;
 
   function normalizeRoom(raw) {
     return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
@@ -453,6 +473,12 @@ export function createUI(handlers = {}) {
     if (settings.haptics !== undefined) {
       syncToggleEl(settingHaptics, settings.haptics);
     }
+    if (settings.cameraMode !== undefined) updateCameraMode(settings.cameraMode);
+  }
+
+  function syncSettingsUI(settings = {}) {
+    applySettingsUI(settings);
+    updateCameraMode(settings?.cameraMode || 'behind');
   }
 
   function setBgmEnabled(enabled) {
@@ -462,6 +488,48 @@ export function createUI(handlers = {}) {
     hudBgmBtn.classList.toggle('is-muted', !enabled);
     hudBgmBtn.title = enabled ? '关闭背景音乐' : '开启背景音乐';
     hudBgmBtn.setAttribute('aria-label', hudBgmBtn.title);
+  }
+
+  function hideCameraToast() {
+    if (cameraToastTimer) clearTimeout(cameraToastTimer);
+    cameraToastTimer = null;
+    if (cameraModeToast) {
+      cameraModeToast.hidden = true;
+      cameraModeToast.classList.remove('is-visible');
+    }
+  }
+
+  // 局内机位切换微提示：轻量贴 HUD 边缘，不遮挡球场中心与操控区
+  function showCameraToast(label) {
+    if (!cameraModeToast || !hud || hud.hidden) return;
+    hideCameraToast();
+    cameraModeToast.textContent = `机位 · ${label}`;
+    cameraModeToast.hidden = false;
+    void cameraModeToast.offsetWidth;
+    cameraModeToast.classList.add('is-visible');
+    cameraToastTimer = setTimeout(hideCameraToast, 950);
+  }
+
+  function updateCameraMode(mode) {
+    const next = CAMERA_MODE_LABELS[mode] ? mode : 'behind';
+    const label = CAMERA_MODE_LABELS[next];
+    const changed = next !== cameraMode;
+    cameraMode = next;
+    if (cameraBtn) {
+      cameraBtn.textContent = `机位·${label}`;
+      cameraBtn.title = `切换镜头机位（当前：${label}）`;
+      cameraBtn.setAttribute('aria-label', cameraBtn.title);
+      cameraBtn.dataset.currentCameraMode = next;
+    }
+    for (const btn of cameraModeBtns) {
+      const active = btn.dataset.cameraMode === next;
+      btn.classList.toggle('is-active', active);
+      btn.classList.toggle('is-selected', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    }
+    if (changed && hud && !hud.hidden) showCameraToast(label);
+    return next;
   }
 
   function hideEmotePicker() {
@@ -521,6 +589,7 @@ export function createUI(handlers = {}) {
   }
 
   function clearMatchOverlays() {
+    hideCameraToast();
     hideEmotePicker();
     hideBubble('near');
     hideBubble('far');
@@ -772,6 +841,15 @@ export function createUI(handlers = {}) {
   }
 
   // 事件绑定
+  cameraBtn?.addEventListener('click', () => handlers.onCycleCamera?.());
+  for (const btn of cameraModeBtns) {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.cameraMode;
+      if (!mode) return;
+      updateCameraMode(mode);
+      handlers.onCameraModeChange?.(mode);
+    });
+  }
   copyReportBtn?.addEventListener('click', copyReport);
   hudBgmBtn?.addEventListener('click', () => handlers.onToggleBgm?.());
   hudEmoteBtn?.addEventListener('click', () => {
@@ -820,6 +898,7 @@ export function createUI(handlers = {}) {
     });
   }
   setDifficulty('club');
+  updateCameraMode('behind');
 
   if (startSingleBtn) startSingleBtn.addEventListener('click', () => {
     if (typeof handlers.onStartSingle === 'function') handlers.onStartSingle(selectedDifficulty);
@@ -1011,6 +1090,8 @@ export function createUI(handlers = {}) {
     announce,
     showHitFeedback,
     applySettingsUI,
+    syncSettingsUI,
+    updateCameraMode,
     openSettings,
     closeSettings,
     setDifficulty,

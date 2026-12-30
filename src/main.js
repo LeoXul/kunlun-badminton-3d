@@ -23,7 +23,7 @@ import { createControls } from './controls.js';
 import { createAudio } from './audio.js';
 import { createNetClient, getRoomFromUrl, buildRoomInviteUrl, getSpectateFromUrl, buildSpectateUrl } from './net.js';
 import { createUI } from './ui.js';
-import { loadSettings, saveSettings } from './settings.js';
+import { CAMERA_MODES, loadSettings, saveSettings } from './settings.js';
 import {
   TOURNAMENT_ROUNDS, getRankForPoints, getDailySeed, getCharacterById, getRacketById,
   getCombinedLoadoutStats, loadProfile, setLoadout, recordMatchResult
@@ -45,6 +45,8 @@ const renderer = createRenderer(canvas);
 const audio = createAudio();
 const ui = createUI({
   onSettingsChange: updateSettings,
+  onCycleCamera: cycleCameraMode,
+  onCameraModeChange: setCameraMode,
   onToggleBgm: () => {
     audio.unlock();
     updateSettings({ bgmEnabled: settings.bgmEnabled === false });
@@ -941,13 +943,32 @@ function attemptPlayerShot(shotType, aimX, force = false) {
 
 const controls = createControls({
   canvas,
+  onCameraCycle: cycleCameraMode,
+  onCameraSelect: setCameraMode,
   onShot: (shotType) => attemptPlayerShot(shotType, undefined, false),
   onServe: () => doServe()
 });
 
+function setCameraMode(mode) {
+  const nextMode = CAMERA_MODES.includes(mode) ? mode : 'behind';
+  renderer.setCameraMode?.(nextMode);
+  settings = saveSettings({ cameraMode: nextMode });
+  ui.updateCameraMode?.(nextMode);
+  return nextMode;
+}
+
+function cycleCameraMode() {
+  const index = CAMERA_MODES.indexOf(settings.cameraMode);
+  return setCameraMode(CAMERA_MODES[(index + 1) % CAMERA_MODES.length]);
+}
+
 function applySettings(previous) {
   controls.applySettings?.(settings);
   ui.applySettingsUI?.(settings);
+  if (!previous || previous.cameraMode !== settings.cameraMode) {
+    renderer.setCameraMode?.(settings.cameraMode);
+    ui.updateCameraMode?.(settings.cameraMode);
+  }
   if (!previous || previous.courtTheme !== settings.courtTheme) {
     renderer.setTheme?.(settings.courtTheme || 'open');
   }
@@ -1213,6 +1234,7 @@ resize();
 function getState() {
   return {
     mode,
+    cameraMode: renderer.getCameraMode?.() || settings.cameraMode || 'behind',
     tournamentRound: tournamentRound?.index ?? null,
     trainingStreak,
     bestTrainingStreak,
@@ -1286,6 +1308,8 @@ window.__game = {
   startTraining,
   startDailyChallenge,
   getSettings: () => ({ ...settings }),
+  setCameraMode: (mode) => setCameraMode(mode),
+  cycleCameraMode: () => cycleCameraMode(),
   updateSettings,
   startSinglePlayer,
   createOnlineRoom,
