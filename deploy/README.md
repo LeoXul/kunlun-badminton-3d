@@ -1,12 +1,36 @@
 # 羽刃联机服务部署
 
+## 方案一：Cloudflare Workers + Static Assets + 免费 SQLite Durable Objects 全球部署（推荐）
+
+部署前需准备 `scripts/build-cf-assets.mjs`、Worker 入口和 `wrangler.toml`。在 `wrangler.toml` 中检查以下配置：
+
+- `[assets]` 的 `directory` 指向 `./dist-cf/`，确保 `/health` 和 `/ws` 由 Worker 处理。
+- 在 `[[durable_objects.bindings]]` 中分别绑定 `BadmintonRoom`（对战房间）和 `Matchmaker`（快速匹配），绑定名须与 Worker 使用的环境变量名一致。首次创建这两个类时，在 `[[migrations]]` 中设置唯一的 `tag` 和 `new_sqlite_classes = ["BadmintonRoom", "Matchmaker"]`，使用 Workers 免费计划支持的 SQLite 存储。
+- 将 Worker 自定义域名设为已接入 Cloudflare 的域名，例如 `badminton.leoxulei.com`。
+
+从项目根目录执行：
+
+```sh
+npm run build:cf  # 生成 dist-cf/ 静态资源
+npx wrangler login  # 首次登录
+npx wrangler deploy
+curl -fsS https://badminton.leoxulei.com/health
+```
+
+打开 https://badminton.leoxulei.com 创建好友房，确认浏览器网络面板中 `wss://badminton.leoxulei.com/ws` 握手状态为 `101`。将以下链接中的 `XXXXXX` 替换为实际六位房号：
+
+- 加入对战：`https://badminton.leoxulei.com/?room=XXXXXX`
+- 观战：`https://badminton.leoxulei.com/?room=XXXXXX&spectate=1`
+
+## 方案二：Docker + Nginx 自建云服务器部署
+
 一个 Node.js 进程同时托管网页、静态资源、`GET /health` 和 WebSocket 路径 `/ws`。房间、排队和比分都在进程内存中，重启会结束正在进行的对局。请只运行一个实例，避免玩家连接到不同进程后无法加入同一房间。
 
-## 1. 启动服务
+### 1. 启动服务
 
 从项目根目录执行以下命令。服务器需要完整的前端文件、`shared/physics.js`、`vendor/` 和 npm 锁文件。前端无需构建。
 
-### 使用 Docker
+#### 使用 Docker
 
 ```sh
 docker build -t shuttle-blade:1 .
@@ -18,7 +42,7 @@ curl -fsS http://127.0.0.1:8780/health
 
 容器以普通用户运行，健康检查每 30 秒请求一次容器内的 `/health`。这里将宿主机端口只绑定到回环地址，供同机 Nginx 转发。
 
-### 直接运行 Node.js
+#### 直接运行 Node.js
 
 可使用与镜像一致的 Node.js 24 和 npm。首次启动需要访问 npm 仓库下载依赖。脚本在缺少 `ws` 时执行 `npm ci`，依赖更新后可手动执行以下安装命令。
 
@@ -34,7 +58,7 @@ npm ci --omit=dev --ignore-scripts
 | `PORT` | `8780` | Node.js 监听端口。更改时同步调整端口映射或反代上游 |
 | `MATCH_AI_TIMEOUT_MS` | `8000` | 快速匹配等待真人的毫秒数。超时后客户端收到 `match_ai`，在本机启动指定难度的 AI |
 
-## 2. 配置 HTTPS 和 WebSocket
+### 2. 配置 HTTPS 和 WebSocket
 
 1. 将域名解析至云主机。为网页开放 TCP 80 和 443，保留已有的管理入口。确认 Nginx 已安装，并准备好域名对应的 TLS 证书链和私钥。
 2. 在 `deploy/nginx.conf.example` 的副本中把所有 `game.example.com` 替换成实际域名。检查两处证书路径以及两处上游端口。以下示例假定 Nginx 的 `http` 块会加载 `/etc/nginx/conf.d/*.conf`，且证书已放在模板所示路径。
@@ -50,7 +74,7 @@ curl -fsS "https://$DOMAIN/health"
 3. 打开 `https://你的域名/`，在一台设备上创建好友房，复制邀请链接给另一台设备。两端应看到相同房号，各自从近端打球。浏览器网络面板中 `/ws` 的握手状态应为 `101`，后续每两秒有一组 `ping` 和 `pong`。HTTPS 页面会自动使用 `wss://`。
 4. 若网页正常而联机失败，检查 `/ws` 路径是否保留、反代是否使用 HTTP/1.1 并转发 Upgrade 和 Connection 头。出现 502 时，先从 Nginx 所在主机检查上游 `/health` 和容器日志。证书续期后重新加载 Nginx。
 
-## 3. 验证和停服
+### 3. 验证和停服
 
 在装有依赖的源码目录中执行以下测试。测试自行启动服务，使用本机随机端口和 600 毫秒匹配超时，不占用生产端口。
 
@@ -65,7 +89,7 @@ node verify/multiplayer_test.mjs
 
 健康接口返回 `ok`、`connections`（WebSocket 连接数）、`rooms`（含等待加入的房间数）和 `waiting`（速配队列人数）。维护前确认对局已结束。容器用 `docker stop shuttle-blade` 停服，前台脚本用 Ctrl+C。更新镜像时先构建新标签，停止并移除旧容器，再用新标签执行启动命令。保留旧镜像可供回退。
 
-## 4. 联机协议与前端对接
+### 4. 联机协议与前端对接
 
 - 每条 WebSocket 文本消息都是带 `type` 的 JSON 对象。调用 `createRoom(nickname)`、`joinRoom(roomId, nickname)` 或 `quickMatch(nickname)` 时客户端自动连接。邀请码为六位大写字母或数字，排除 O、0、I、1。分享链接使用 `?room=XXXXXX`。
 - `room_created` 返回 `roomId`。双方收到的 `match_start` 包含 `role`、`opponentName`、`score`、`server`、`phase` 和 `rallyId`。快速匹配超时后 `match_ai` 带有 `nickname` 和 `difficulty`。取消速配使用 `cancelMatch()`。

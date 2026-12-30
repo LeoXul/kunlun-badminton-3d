@@ -4,9 +4,21 @@ export function getRoomFromUrl() {
   return /^[A-HJ-NP-Z2-9]{6}$/.test(roomId) ? roomId : '';
 }
 
+export function getSpectateFromUrl() {
+  const value = new URLSearchParams(location.search).get('spectate');
+  return value === '1' || value === 'true';
+}
+
 export function buildRoomInviteUrl(roomId) {
   const url = new URL(location.href);
+  url.searchParams.delete('spectate');
   url.searchParams.set('room', roomId.trim().toUpperCase());
+  return url.href;
+}
+
+export function buildSpectateUrl(roomId) {
+  const url = new URL(buildRoomInviteUrl(roomId));
+  url.searchParams.set('spectate', '1');
   return url.href;
 }
 
@@ -37,9 +49,21 @@ export function createNetClient(callbacks = {}) {
   let rallyId = null;
   let lastPos = -Infinity;
   let entry = null;
+  let playerToken = null;
+  let playing = false;
+  let recovery = null;
+
+  function stopRecovery() {
+    if (!recovery) return;
+    clearTimeout(recovery.retry);
+    clearTimeout(recovery.timeout);
+    recovery = null;
+  }
 
   function resetRoom() {
-    roomId = role = rallyId = null;
+    stopRecovery();
+    roomId = role = rallyId = playerToken = null;
+    playing = false;
     entry = null;
     lastPos = -Infinity;
   }
@@ -51,6 +75,11 @@ export function createNetClient(callbacks = {}) {
     return true;
   }
 
+  function sendPlayerAction(type, data) {
+    if (recovery || role === 'spectator' || entry?.type === 'spectate_room') return false;
+    return send(type, data);
+  }
+
   function receive(event) {
     let msg;
     try {
@@ -59,15 +88,34 @@ export function createNetClient(callbacks = {}) {
       callbacks.onError?.('无法解析服务器消息');
       return;
     }
+    if (typeof msg?.type !== 'string') return;
+    if (msg.roomId && roomId && msg.roomId !== roomId) return;
     if (msg.type === 'match_start') {
       if (!entry && !roomId) {
         // A human match can race with cancelMatch while the reply is in flight.
         send('leave_room');
         return;
       }
+      if (role !== 'spectator') {
+        role = msg.role ?? role;
+        playerToken = msg.playerToken ?? playerToken;
+        playing = true;
+      }
+      entry = null;
+      roomId = msg.roomId ?? roomId;
+      lastPos = -Infinity;
+    } else if (msg.type === 'match_reconnected') {
+      if (!recovery) return;
+      if (Date.now() >= recovery.deadline) return failRecovery();
+      stopRecovery();
+      role = msg.role ?? role;
+      playerToken = msg.playerToken ?? playerToken;
+      lastPos = -Infinity;
+    } else if (msg.type === 'spectate_joined') {
+      if (entry?.type !== 'spectate_room') return;
       resetRoom();
+      role = 'spectator';
       roomId = msg.roomId;
-      role = msg.role;
     }
     if (role === 'p2') msg = mirror(msg);
     switch (msg.type) {
@@ -76,12 +124,27 @@ export function createNetClient(callbacks = {}) {
         entry = null;
         roomId = msg.roomId;
         role = 'p1';
+        playerToken = msg.playerToken ?? null;
         callbacks.onRoomCreated?.(msg);
         break;
       case 'match_start':
         rallyId = msg.rallyId;
         callbacks.onMatchStart?.(msg);
         break;
+      case 'match_reconnected':
+        rallyId = msg.rallyId ?? rallyId;
+        playing = !msg.matchOver && msg.phase !== 'match_over';
+        callbacks.onReconnected?.(msg);
+        break;
+      case 'spectate_joined':
+        rallyId = msg.rallyId;
+        callbacks.onSpectateJoined?.(msg);
+        break;
+      case 'spectator_count': if (roomId) callbacks.onSpectatorCount?.(msg.count); break;
+      case 'emote': if (roomId) callbacks.onEmote?.(msg); break;
+      case 'rematch_requested': if (roomId) callbacks.onRematchRequested?.(msg); break;
+      case 'peer_reconnecting': if (roomId) callbacks.onPeerReconnecting?.(msg); break;
+      case 'peer_reconnected': if (roomId) callbacks.onPeerReconnected?.(msg); break;
       case 'match_ai':
         if (entry?.type !== 'quick_match') return;
         resetRoom();
@@ -90,8 +153,9 @@ export function createNetClient(callbacks = {}) {
       case 'peer_pos': if (roomId) callbacks.onPeerPos?.(msg); break;
       case 'peer_hit': if (roomId) callbacks.onPeerHit?.(msg); break;
       case 'score_update':
-        if (roomId !== msg.roomId) return;
-        rallyId = msg.rallyId;
+        if (!roomId) return;
+        rallyId = msg.rallyId ?? rallyId;
+        if (msg.matchOver || msg.phase === 'match_over') playing = false;
         callbacks.onScoreUpdate?.(msg);
         break;
       case 'peer_left':
@@ -99,44 +163,90 @@ export function createNetClient(callbacks = {}) {
         resetRoom();
         callbacks.onPeerLeft?.(msg);
         break;
-      case 'pong':
-        pingMs = Math.max(0, Math.round(performance.now() - msg.t));
-        callbacks.onPing?.(pingMs);
+      case 'pong': {
+        if (!Number.isFinite(msg.t)) return;
+        const sample = Math.max(0, performance.now() - msg.t);
+        pingMs = Math.round(pingMs == null ? sample : pingMs * 0.75 + sample * 0.25);
+        callbacks.onPing?.(pingMs, pingMs < 80 ? 'good' : pingMs <= 160 ? 'warn' : 'poor');
         break;
-      case 'error': callbacks.onError?.(msg.message, msg); break;
+      }
+      case 'error':
+        if (!recovery) callbacks.onError?.(msg.message, msg);
+        break;
     }
   }
 
-  function resetConnection() {
+  function closeSocket() {
+    const ws = socket;
     clearInterval(pingTimer);
     socket = connecting = pingMs = null;
+    if (ws && ws.readyState <= WebSocket.OPEN) ws.close();
+  }
+
+  function failRecovery() {
+    if (!recovery) return;
+    closeSocket();
     resetRoom();
+    callbacks.onReconnectFailed?.();
+  }
+
+  // Both a stalled handshake and a missing room acknowledgement consume the
+  // same 15-second budget. Only match_reconnected completes recovery.
+  function retryConnection() {
+    const state = recovery;
+    const remainingMs = state.deadline - Date.now();
+    if (remainingMs <= 0) return failRecovery();
+    closeSocket();
+    state.attempt++;
+    const delay = Math.min(2000, 1200 + (state.attempt - 1) * 200);
+    if (delay < remainingMs) state.retry = setTimeout(retryConnection, delay);
+    callbacks.onReconnecting?.({ attempt: state.attempt, remainingMs });
+    if (recovery === state) connect().catch(() => {});
   }
 
   function connect() {
     if (socket?.readyState === WebSocket.OPEN) return Promise.resolve();
     if (connecting) return connecting;
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${location.host}/ws`);
+    let ws;
+    try {
+      ws = new WebSocket(`${protocol}//${location.host}/ws`);
+    } catch (error) {
+      if (!recovery) callbacks.onError?.('网络连接失败');
+      return Promise.reject(error);
+    }
     socket = ws;
     connecting = new Promise((resolve, reject) => {
       ws.onopen = () => {
         if (socket !== ws) return;
         connecting = null;
+        if (recovery && Date.now() >= recovery.deadline) {
+          reject(new Error('重连超时'));
+          failRecovery();
+          return;
+        }
         pingTimer = setInterval(() => send('ping', { t: performance.now() }), 2000);
         resolve();
-        callbacks.onConnected?.();
+        if (recovery) send('reconnect_room', { roomId, playerToken });
+        else callbacks.onConnected?.();
       };
       ws.onmessage = event => {
         if (socket === ws) receive(event);
       };
       ws.onerror = () => {
-        if (socket === ws) callbacks.onError?.('网络连接失败');
+        if (socket === ws && !recovery && !playing) callbacks.onError?.('网络连接失败');
       };
       ws.onclose = event => {
         reject(new Error('连接已关闭'));
         if (socket !== ws) return;
-        resetConnection();
+        closeSocket();
+        if (recovery) return;
+        if (playing && roomId && playerToken) {
+          recovery = { deadline: Date.now() + 15000, attempt: 0, timeout: setTimeout(failRecovery, 15000) };
+          retryConnection();
+          return;
+        }
+        resetRoom();
         callbacks.onDisconnected?.(event);
       };
     });
@@ -144,14 +254,14 @@ export function createNetClient(callbacks = {}) {
   }
 
   function disconnect() {
-    if (!socket) return;
-    const ws = socket;
-    resetConnection();
-    ws.close();
+    if (!socket && !recovery) return;
+    closeSocket();
+    resetRoom();
     callbacks.onDisconnected?.();
   }
 
   function enter(type, nickname, id) {
+    if (recovery) return false;
     const data = typeof nickname === 'object' ? { ...nickname } : { nickname };
     if (id != null) data.roomId = id.trim().toUpperCase();
     const request = { type };
@@ -165,6 +275,7 @@ export function createNetClient(callbacks = {}) {
     disconnect,
     createRoom: nickname => enter('create_room', nickname),
     joinRoom: (id, nickname) => enter('join_room', nickname, id),
+    spectateRoom: (id, name) => enter('spectate_room', { name }, id),
     quickMatch: nickname => enter('quick_match', nickname),
     cancelMatch() {
       if (entry?.type === 'quick_match') entry = null;
@@ -174,22 +285,25 @@ export function createNetClient(callbacks = {}) {
       const now = performance.now();
       if (now - lastPos < 50) return false;
       const pos = typeof player === 'number' ? { x: player, z, vx, vz } : player;
-      if (!send('pos', pos)) return false;
+      if (!sendPlayerAction('pos', { ...pos, t: Date.now() })) return false;
       lastPos = now;
       return true;
     },
-    sendHit: hit => send('hit', { ...hit, rallyId }),
+    sendHit: hit => sendPlayerAction('hit', { ...hit, rallyId, t: Date.now() }),
+    sendEmote: emote => sendPlayerAction('emote', { emote }),
     sendPointClaim(claim, reason) {
       const data = typeof claim === 'string' ? { scorer: claim, reason } : claim;
-      return send('point_claim', { rallyId, ...data });
+      return sendPlayerAction('point_claim', { rallyId, ...data });
     },
-    requestRematch: () => send('rematch'),
+    requestRematch: () => sendPlayerAction('rematch'),
     leaveRoom() {
       send('leave_room');
+      if (recovery) closeSocket();
       resetRoom();
     },
+    getPingMs: () => pingMs,
     getStatus: () => ({
-      connected: socket?.readyState === WebSocket.OPEN,
+      connected: !recovery && socket?.readyState === WebSocket.OPEN,
       roomId, role, rallyId, pingMs,
     }),
   };

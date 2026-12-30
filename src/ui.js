@@ -61,6 +61,18 @@ function ensureMatchUI() {
       <div style="background:#ffffff20"><div id="tutorial-progress" style="height:3px;background:var(--emerald-400)"></div></div>
     </aside>`);
 
+  // v1.5 观战 / 重连 / 再战提示兜底（旧缓存页补齐缺失控件）
+  if (!$('spectate-room-btn')) $('join-room-btn')?.insertAdjacentHTML?.('afterend',
+    '<button id="spectate-room-btn" class="btn btn-ghost" type="button">观战</button>');
+  if (!$('copy-spectate-btn')) $('copy-invite-btn')?.insertAdjacentHTML?.('afterend',
+    '<button id="copy-spectate-btn" class="btn btn-ghost btn-small" type="button">观战链接</button>');
+  if (!$('hud-spectator-badge')) $('hud-ping')?.insertAdjacentHTML?.('afterend',
+    '<span id="hud-spectator-badge" class="hud-chip hud-spectator-badge" hidden>观战中</span>');
+  if (!$('hud-reconnect-banner')) hud?.insertAdjacentHTML?.('afterend',
+    '<div id="hud-reconnect-banner" class="reconnect-banner" hidden role="status" aria-live="polite"></div>');
+  if (!$('rematch-hint')) $('rematch-btn')?.parentElement?.insertAdjacentHTML?.('beforebegin',
+    '<div id="rematch-hint" class="rematch-hint" hidden></div>');
+
   const close = $('close-settings-btn');
   if (!document.querySelector?.('[data-setting-theme]')) close?.insertAdjacentHTML?.('beforebegin', `
     <div class="setting-group"><div class="field-label">球场主题</div>
@@ -94,6 +106,7 @@ export function createUI(handlers = {}) {
   const hud = $('hud');
   const announcement = $('announcement');
   const hitFeedback = $('hit-feedback');
+  const appRoot = $('app');
 
   const nicknameInput = $('nickname-input');
   const profileBanner = $('profile-banner');
@@ -116,6 +129,7 @@ export function createUI(handlers = {}) {
   const roomUrlHint = $('room-url-hint');
   const roomUrlText = $('room-url-text');
   const quickJoinBtn = $('quick-join-btn');
+  const spectateRoomBtn = $('spectate-room-btn');
 
   const waitingKicker = $('waiting-kicker');
   const waitingTitle = $('waiting-title');
@@ -125,6 +139,7 @@ export function createUI(handlers = {}) {
   const waitingLinkBox = $('waiting-link-box');
   const waitingInviteUrl = $('waiting-invite-url');
   const copyInviteBtn = $('copy-invite-btn');
+  const copySpectateBtn = $('copy-spectate-btn');
   const cancelWaitBtn = $('cancel-wait-btn');
 
   const hudScoreNear = $('hud-score-near');
@@ -135,6 +150,8 @@ export function createUI(handlers = {}) {
   const hudNameFar = $('hud-name-far');
   const hudRally = $('hud-rally');
   const hudPing = $('hud-ping');
+  const spectatorBadge = $('hud-spectator-badge');
+  const reconnectBanner = $('hud-reconnect-banner');
   const hudBars = $('hud-bars');
   const hudStaminaFill = $('hud-stamina-fill');
   const hudEnergyFill = $('hud-energy-fill');
@@ -179,12 +196,15 @@ export function createUI(handlers = {}) {
   const rallyChart = $('result-rally-chart');
   const copyReportBtn = $('copy-report-btn');
   const copyReportLabel = copyReportBtn?.textContent || '复制战绩';
+  const copySpectateLabel = copySpectateBtn?.textContent || '观战链接';
   let shareText = '';
   let copyTimer = null;
+  let spectateCopyTimer = null;
   let manualCopy = null;
   const resultExtra = $('result-extra');
   const nextRoundBtn = $('next-round-btn');
   const rematchBtn = $('rematch-btn');
+  const rematchHint = $('rematch-hint');
   const backHomeBtn = $('back-home-btn');
 
   let selectedDifficulty = 'club';
@@ -531,6 +551,10 @@ export function createUI(handlers = {}) {
     if (waitingLinkBox) waitingLinkBox.hidden = !inviteUrl;
     if (waitingInviteUrl) waitingInviteUrl.value = inviteUrl || '';
     if (copyInviteBtn) copyInviteBtn.textContent = '复制链接';
+    if (copySpectateBtn) {
+      clearTimeout(spectateCopyTimer);
+      copySpectateBtn.textContent = copySpectateLabel;
+    }
   }
 
   function setWaitingStatus(text) {
@@ -550,18 +574,56 @@ export function createUI(handlers = {}) {
     if (hudRally) hudRally.textContent = `${state.rallyCount ?? 0} 拍`;
     if (state.nearName && hudNameNear) hudNameNear.textContent = state.nearName;
     if (state.farName && hudNameFar) hudNameFar.textContent = state.farName;
-    if (typeof state.pingMs === 'number' && hudPing) {
-      hudPing.hidden = false;
-      hudPing.textContent = `${Math.round(state.pingMs)} ms`;
-    }
+    if (typeof state.pingMs === 'number') setPing(state.pingMs);
   }
 
   function setLatency(ms) {
-    if (typeof ms !== 'number' || !Number.isFinite(ms)) return;
-    if (hudPing) {
-      hudPing.hidden = false;
-      hudPing.textContent = `${Math.round(ms)} ms`;
+    setPing(ms);
+  }
+
+  // v1.5 延迟信号格：tier 未提供时按 ms 自动推断（<80 good / 80-160 warn / >160 poor）
+  function setPing(ms, tier) {
+    if (!hudPing) return;
+    if (ms === null || ms === undefined || ms === '') return;
+    const num = Number(ms);
+    if (!Number.isFinite(num)) return;
+    let level = typeof tier === 'string' ? tier.trim().toLowerCase() : '';
+    if (level !== 'good' && level !== 'warn' && level !== 'poor') {
+      const value = Math.round(num);
+      level = value < 80 ? 'good' : (value <= 160 ? 'warn' : 'poor');
     }
+    hudPing.hidden = false;
+    hudPing.textContent = `${Math.round(num)} ms`;
+    hudPing.classList.remove('ping-good', 'ping-warn', 'ping-poor');
+    hudPing.classList.add(`ping-${level}`);
+  }
+
+  // v1.5 网络重连提示条：有文本显示，空 / null 隐藏
+  function setReconnectBanner(text) {
+    if (!reconnectBanner) return;
+    const label = String(text ?? '').trim();
+    reconnectBanner.textContent = label;
+    reconnectBanner.hidden = !label;
+  }
+
+  // v1.5 观战模式：切换徽章与 is-spectating 类（隐藏触控摇杆与出拍按钮）
+  function setSpectatorMode(active, count = 0) {
+    const on = !!active;
+    document.body.classList.toggle('is-spectating', on);
+    if (appRoot) appRoot.classList.toggle('is-spectating', on);
+    if (!spectatorBadge) return;
+    spectatorBadge.hidden = !on;
+    if (!on) return;
+    const n = Number(count);
+    spectatorBadge.textContent = Number.isFinite(n) && n > 0 ? `观战 · ${n}人` : '观战中';
+  }
+
+  // v1.5 再战邀请提示：有文本显示，空 / null 隐藏
+  function setRematchHint(text) {
+    if (!rematchHint) return;
+    const label = String(text ?? '').trim();
+    rematchHint.textContent = label;
+    rematchHint.hidden = !label;
   }
 
   function setMuted(muted) {
@@ -643,6 +705,7 @@ export function createUI(handlers = {}) {
   } = {}) {
     clearMatchOverlays();
     resetCopyFeedback();
+    setRematchHint('');
     if (waitingModal) waitingModal.hidden = true;
     if (settingsModal) settingsModal.hidden = true;
     if (hud) hud.hidden = true;
@@ -780,6 +843,11 @@ export function createUI(handlers = {}) {
     if (typeof handlers.onNicknameChange === 'function') handlers.onNicknameChange(getNickname());
     if (typeof handlers.onJoinRoom === 'function') handlers.onJoinRoom(urlRoom);
   });
+  if (spectateRoomBtn) spectateRoomBtn.addEventListener('click', () => {
+    const code = normalizeRoom(roomInput && roomInput.value);
+    if (!code) { announce('请输入房间号', 'warn'); return; }
+    handlers.onSpectateRoom?.(code);
+  });
   if (nicknameInput) nicknameInput.addEventListener('input', () => {
     if (typeof handlers.onNicknameChange === 'function') handlers.onNicknameChange(getNickname());
   });
@@ -805,6 +873,12 @@ export function createUI(handlers = {}) {
     }
     copyInviteBtn.textContent = ok ? '已复制' : '请手动复制';
     setTimeout(() => { copyInviteBtn.textContent = '复制链接'; }, 1800);
+  });
+  if (copySpectateBtn) copySpectateBtn.addEventListener('click', () => {
+    handlers.onCopySpectateLink?.();
+    copySpectateBtn.textContent = '已复制';
+    clearTimeout(spectateCopyTimer);
+    spectateCopyTimer = setTimeout(() => { copySpectateBtn.textContent = copySpectateLabel; }, 1800);
   });
   if (rematchBtn) rematchBtn.addEventListener('click', () => {
     if (typeof handlers.onRematch === 'function') handlers.onRematch();
@@ -907,6 +981,10 @@ export function createUI(handlers = {}) {
     setLoadoutUI,
     getLoadout: () => ({ characterId: selectedCharacter, racketId: selectedRacket }),
     setLatency,
+    setPing,
+    setReconnectBanner,
+    setSpectatorMode,
+    setRematchHint,
     setMuted,
     setBgmEnabled,
     showEmoteBubble,

@@ -1827,3 +1827,187 @@ button { cursor: pointer; }
   #tutorial-progress,
   .tutorial-progress-fill { transition: none; }
 }
+
+/* ==================================================================
+   v1.5 新增：联机信号格 / 重连提示 / 观战模式 / 再战提示
+   （适配 390×844 竖屏与 1280×720 宽屏，浮层不遮挡球场中心与操控区）
+   ================================================================== */
+
+/* -------- HUD 延迟信号格：三格迷你信号条 + 好/中/差三档配色 -------- */
+.hud-ping {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+#hud-ping::before,
+.hud-ping::before {
+  content: "";
+  flex: none;
+  width: 13px;
+  height: 9px;
+  background-repeat: no-repeat;
+  background-position: 0 100%, 5px 100%, 10px 100%;
+  background-size: 3px 3px, 3px 6px, 3px 9px;
+  background-image:
+    linear-gradient(#3d5a75, #3d5a75),
+    linear-gradient(#3d5a75, #3d5a75),
+    linear-gradient(#3d5a75, #3d5a75);
+}
+.hud-ping.ping-good {
+  color: var(--emerald-400);
+  background: rgba(18, 217, 138, 0.12);
+  border-color: rgba(18, 217, 138, 0.36);
+}
+.hud-ping.ping-good::before {
+  background-image:
+    linear-gradient(#3df0a6, #3df0a6),
+    linear-gradient(#3df0a6, #3df0a6),
+    linear-gradient(#3df0a6, #3df0a6);
+}
+.hud-ping.ping-warn {
+  color: var(--amber-400);
+  background: rgba(255, 184, 48, 0.12);
+  border-color: rgba(255, 184, 48, 0.36);
+}
+.hud-ping.ping-warn::before {
+  background-image:
+    linear-gradient(#ffd166, #ffd166),
+    linear-gradient(#ffd166, #ffd166),
+    linear-gradient(#3d5a75, #3d5a75);
+}
+.hud-ping.ping-poor {
+  color: #ff9a8a;
+  background: rgba(255, 110, 97, 0.14);
+  border-color: rgba(255, 138, 128, 0.44);
+}
+.hud-ping.ping-poor::before {
+  background-image:
+    linear-gradient(#ff9a8a, #ff9a8a),
+    linear-gradient(#3d5a75, #3d5a75),
+    linear-gradient(#3d5a75, #3d5a75);
+}
+
+/* -------- HUD 观战徽章（紫罗兰玻璃 + 呼吸圆点） -------- */
+.hud-spectator-badge,
+#hud-spectator-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #d9c6ff;
+  background: rgba(179, 136, 255, 0.14);
+  border-color: rgba(179, 136, 255, 0.4);
+}
+#hud-spectator-badge::before,
+.hud-spectator-badge::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--violet-400);
+  box-shadow: 0 0 8px rgba(179, 136, 255, 0.85);
+  animation: spectator-dot-pulse 1.5s ease-in-out infinite alternate;
+}
+@keyframes spectator-dot-pulse {
+  from { opacity: 0.45; transform: scale(0.78); }
+  to   { opacity: 1; transform: scale(1.18); }
+}
+
+/* -------- 网络重连提示条（居中悬浮 HUD 下方，pointer-events 穿透不挡操作） -------- */
+.reconnect-banner,
+#hud-reconnect-banner {
+  position: absolute;
+  top: calc(var(--safe-top) + 84px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 44;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 7px 16px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #ffe4cf;
+  background: linear-gradient(165deg, rgba(234, 88, 42, 0.36), rgba(7, 27, 46, 0.92));
+  border: 1px solid rgba(255, 150, 96, 0.55);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), 0 0 16px rgba(255, 120, 60, 0.2);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  animation: reconnect-banner-pulse 1.15s ease-in-out infinite alternate;
+}
+@keyframes reconnect-banner-pulse {
+  from { box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), 0 0 10px rgba(255, 120, 60, 0.15); }
+  to   { box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), 0 0 24px rgba(255, 145, 80, 0.45); }
+}
+
+/* -------- 再战邀请提示（结算按钮上方，醒目琥珀脉冲） -------- */
+.rematch-hint,
+#rematch-hint {
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1.45;
+  color: #ffe9b8;
+  background: linear-gradient(115deg, rgba(255, 184, 48, 0.22), rgba(18, 217, 138, 0.12));
+  border: 1px solid rgba(255, 209, 102, 0.52);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28), 0 0 14px rgba(255, 184, 48, 0.2);
+  animation: rematch-hint-pulse 1.2s ease-in-out infinite alternate;
+}
+@keyframes rematch-hint-pulse {
+  from { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28), 0 0 8px rgba(255, 184, 48, 0.18); transform: scale(1); }
+  to   { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28), 0 0 22px rgba(255, 214, 110, 0.55); transform: scale(1.02); }
+}
+
+/* -------- 首页 join-row 三列自适应（390×844 单行不挤爆，≤360px 优雅换行） -------- */
+.join-row {
+  align-items: center;
+  gap: 6px;
+}
+.join-row > .btn { flex: 0 0 auto; }
+#spectate-room-btn {
+  padding: 0 12px;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: #d9c6ff;
+  border-color: rgba(179, 136, 255, 0.42);
+  background: linear-gradient(165deg, rgba(58, 42, 105, 0.45), rgba(14, 44, 70, 0.8));
+}
+
+/* -------- 等房弹窗：邀请链接 + 观战链接双按钮自适应 -------- */
+.invite-link-box { flex-wrap: wrap; }
+.invite-link-box .invite-input { flex: 1 1 120px; min-width: 0; }
+.invite-link-box > .btn { flex: 0 0 auto; }
+#copy-spectate-btn {
+  color: #d9c6ff;
+  border-color: rgba(179, 136, 255, 0.42);
+}
+@media (max-width: 360px) {
+  .join-row { flex-wrap: wrap; }
+  .join-row .room-input { flex: 1 1 100%; }
+  .join-row > .btn { flex: 1 1 auto; }
+  .invite-link-box .invite-input { flex: 1 1 100%; }
+  .invite-link-box > .btn { flex: 1 1 auto; }
+}
+
+/* -------- 观战模式：隐藏触控摇杆 / 出拍按钮 / 划屏操控区 -------- */
+.is-spectating .joy-base,
+.is-spectating .move-zone,
+.is-spectating .swipe-zone,
+.is-spectating .onehand-zone,
+.is-spectating .shot-btn {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #hud-reconnect-banner, .reconnect-banner,
+  #rematch-hint, .rematch-hint,
+  #hud-spectator-badge::before, .hud-spectator-badge::before { animation: none; }
+}

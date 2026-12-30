@@ -30,6 +30,7 @@
       <div class="hud-meta">
         <span id="hud-rally" class="hud-chip" title="多拍计数">0 拍</span>
         <span id="hud-ping" class="hud-chip hud-ping" hidden>-- ms</span>
+        <span id="hud-spectator-badge" class="hud-chip hud-spectator-badge" hidden>观战中</span>
       </div>
       <div class="hud-actions">
         <button id="hud-mute-btn" class="hud-icon-btn" type="button" aria-label="静音开关" title="静音开关"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg></button>
@@ -51,6 +52,9 @@
         <span id="hud-mode-badge" class="hud-chip hud-mode-badge" hidden></span>
       </div>
     </header>
+
+    <!-- v1.5 网络重连状态提示条（居中悬浮于 HUD 下方，不遮挡球场与操控） -->
+    <div id="hud-reconnect-banner" class="reconnect-banner" hidden role="status" aria-live="polite"></div>
 
     <!-- 中央轻量浮字播报 -->
     <div id="announcement" class="announcement" aria-live="polite"></div>
@@ -175,6 +179,7 @@
           <div class="join-row">
             <input id="room-input" class="text-input room-input" type="text" maxlength="12" placeholder="输入 6 位房间号" autocomplete="off" inputmode="text">
             <button id="join-room-btn" class="btn btn-outline" type="button">加入</button>
+            <button id="spectate-room-btn" class="btn btn-ghost" type="button">观战</button>
           </div>
           <div id="room-url-hint" class="room-hint" hidden>
             <span id="room-url-text"></span>
@@ -199,6 +204,7 @@
         <div id="waiting-link-box" class="invite-link-box" hidden>
           <input id="waiting-invite-url" class="text-input invite-input" type="text" readonly>
           <button id="copy-invite-btn" class="btn btn-outline btn-small" type="button">复制链接</button>
+          <button id="copy-spectate-btn" class="btn btn-ghost btn-small" type="button">观战链接</button>
         </div>
         <button id="cancel-wait-btn" class="btn btn-ghost btn-block" type="button">取消</button>
       </div>
@@ -275,6 +281,7 @@
         </div>
         <div id="result-extra" class="result-extra" hidden></div>
         <div id="result-rally-chart" class="result-rally-chart" hidden></div>
+        <div id="rematch-hint" class="rematch-hint" hidden></div>
         <div class="result-actions">
           <button id="next-round-btn" class="btn btn-primary" type="button" hidden>晋级下一轮</button>
           <button id="rematch-btn" class="btn btn-primary" type="button">再来一局</button>

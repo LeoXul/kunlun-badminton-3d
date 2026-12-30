@@ -4,3 +4,8 @@ node_modules/
 *.out
 *.rc
 .DS_Store
+dist-cf/
+.wrangler/
+.prompts/*.log
+.prompts/*.rc
+.prompts/*.out

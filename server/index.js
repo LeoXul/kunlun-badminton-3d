@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
@@ -26,7 +26,7 @@ async function serveHttp(req, res, getStats) {
   }
   if (path === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    return res.end(JSON.stringify({ ok: true, ...getStats() }));
+    return res.end(JSON.stringify({ ok: true, runtime: 'node', version: '1.5', ...getStats() }));
   }
   if (path === '/') path = '/index.html';
   const mime = MIME.get(extname(path));
@@ -53,14 +53,37 @@ async function serveHttp(req, res, getStats) {
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const AI_NAMES = ['小林爱挑球', '羽球阿哲', '晚风穿堂', '橙子同学', '周末打球吗', '网前小许', '林间飞羽', '阿远不熬夜'];
 const DIFFICULTIES = ['rookie', 'club', 'provincial', 'master'];
+const EMOTES = new Set(['nice', 'steady', 'again', 'fire']);
 const pick = list => list[randomInt(list.length)];
 const nickname = name => typeof name === 'string' && name.trim() ? name.trim().slice(0, 24) : '球友';
 
 function send(player, type, fields = {}) {
-  if (player.ws.readyState === WebSocket.OPEN) {
+  if (player?.ws?.readyState === WebSocket.OPEN) {
     if (player.ws.bufferedAmount > 1024 * 1024) return player.ws.terminate();
     player.ws.send(JSON.stringify({ ...fields, type }));
   }
+}
+
+function sendSpectators(room, type, fields) {
+  for (const spectator of room.spectators) send(spectator, type, fields);
+}
+
+function sendPlayers(room, type, fields) {
+  send(room.p1, type, fields);
+  send(room.p2, type, fields);
+}
+
+function opponentOf(room, player) {
+  return player === room.p1 ? room.p2 : room.p1;
+}
+
+function relay(room, player, type, fields) {
+  send(opponentOf(room, player), type, fields);
+  sendSpectators(room, type, fields);
+}
+
+function notifyCount(room) {
+  sendPlayers(room, 'spectator_count', { roomId: room.id, count: room.spectators.size });
 }
 
 function fail(player, code, message) {
@@ -72,17 +95,33 @@ function snapshot(room) {
   return { roomId: room.id, rallyId: room.rallyId, score, server, phase, winner, matchOver: !!winner };
 }
 
+function spectatorSnapshot(room) {
+  return {
+    ...snapshot(room), p1Name: room.p1?.name || '房主', p2Name: room.p2?.name || '等待加入',
+    spectatorCount: room.spectators.size,
+  };
+}
+
+function playerSnapshot(room, player) {
+  const opponent = opponentOf(room, player);
+  return {
+    ...snapshot(room), role: player === room.p1 ? 'p1' : 'p2', playerToken: player.playerToken,
+    opponent: opponent.name, opponentName: opponent.name, spectatorCount: room.spectators.size,
+  };
+}
+
 function beginMatch(room) {
   room.match = createMatchState();
   room.lastHitter = null;
   room.rematch.clear();
   for (const player of [room.p1, room.p2]) {
-    const opponent = player === room.p1 ? room.p2 : room.p1;
-    send(player, 'match_start', {
-      ...snapshot(room), role: player === room.p1 ? 'p1' : 'p2',
-      opponent: opponent.name, opponentName: opponent.name,
-    });
+    send(player, 'match_start', playerSnapshot(room, player));
   }
+  sendSpectators(room, 'match_start', spectatorSnapshot(room));
+}
+
+function timestamps(msg) {
+  return { t: Number.isFinite(msg.t) ? msg.t : undefined, serverTime: Date.now() };
 }
 
 function validHit(msg) {
@@ -141,14 +180,18 @@ function awardPoint(room, msg) {
   room.lastHitter = null;
   room.rallyId++;
   const update = { ...snapshot(room), scorer, reason };
-  send(room.p1, 'score_update', update);
-  send(room.p2, 'score_update', update);
+  sendPlayers(room, 'score_update', update);
+  sendSpectators(room, 'score_update', update);
 }
 
 export function createGameServer(options = {}) {
   const timeout = Number(options.matchAiTimeoutMs ?? process.env.MATCH_AI_TIMEOUT_MS ?? 8000);
   if (!Number.isInteger(timeout) || timeout < 0 || timeout > 2147483647) {
     throw new RangeError('MATCH_AI_TIMEOUT_MS 必须是有效的非负毫秒数');
+  }
+  const reconnectGraceMs = Number(options.reconnectGraceMs ?? 15000);
+  if (!Number.isInteger(reconnectGraceMs) || reconnectGraceMs < 0 || reconnectGraceMs > 2147483647) {
+    throw new RangeError('reconnectGraceMs 必须是有效的非负毫秒数');
   }
   const rooms = new Map();
   const queue = new Set();
@@ -169,19 +212,27 @@ export function createGameServer(options = {}) {
   }, 30000);
   heartbeat.unref();
 
+  function seatPlayer(room, role, player) {
+    room[role] = player;
+    player.room = room;
+    player.playerToken = randomUUID();
+  }
+
   function createRoom(p1, p2 = null) {
     let id;
     do {
       id = Array.from({ length: 6 }, () => pick(ALPHABET)).join('');
     } while (rooms.has(id));
-    const room = { id, p1, p2, rallyId: 1, rematch: new Set() };
+    const room = { id, rallyId: 1, rematch: new Set(), spectators: new Set() };
     rooms.set(id, room);
-    p1.room = room;
+    seatPlayer(room, 'p1', p1);
     if (p2) {
-      p2.room = room;
+      seatPlayer(room, 'p2', p2);
       beginMatch(room);
     } else {
-      send(p1, 'room_created', { roomId: id, role: 'p1' });
+      // Spectators can request a snapshot before the second player arrives.
+      room.match = createMatchState();
+      send(p1, 'room_created', { roomId: id, role: 'p1', playerToken: p1.playerToken });
     }
   }
 
@@ -191,18 +242,49 @@ export function createGameServer(options = {}) {
     player.timer = null;
   }
 
-  function leave(player) {
+  function destroyRoom(room, leaver, reason) {
+    clearClaim(room);
+    rooms.delete(room.id);
+    if (leaver) relay(room, leaver, 'peer_left', { roomId: room.id, reason });
+    for (const player of [room.p1, room.p2]) {
+      if (!player) continue;
+      clearTimeout(player.reconnectTimer);
+      player.reconnectTimer = null;
+      player.room = null;
+      player.playerToken = null;
+    }
+    for (const spectator of room.spectators) spectator.room = null;
+    room.spectators.clear();
+  }
+
+  function leave(player, disconnected = false) {
     cancel(player);
     const room = player.room;
     if (!room) return;
-    clearClaim(room);
-    rooms.delete(room.id);
-    player.room = null;
-    const peer = player === room.p1 ? room.p2 : room.p1;
-    if (peer) {
-      peer.room = null;
-      send(peer, 'peer_left', { roomId: room.id });
+    if (room.spectators.delete(player)) {
+      player.room = null;
+      return notifyCount(room);
     }
+    if (disconnected && room.p2 && !room.match.winner) {
+      player.ws = null;
+      player.reconnectTimer = setTimeout(() => {
+        destroyRoom(room, player, 'disconnect_timeout');
+      }, reconnectGraceMs);
+      return relay(room, player, 'peer_reconnecting', { roomId: room.id, graceMs: reconnectGraceMs });
+    }
+    destroyRoom(room, player);
+  }
+
+  function reconnect(room, connection, token) {
+    const seat = [room.p1, room.p2].find(p => p?.reconnectTimer && p.playerToken === token);
+    if (!seat) return fail(connection, 'BAD_TOKEN', '重连凭证无效或席位未断线');
+    clearTimeout(seat.reconnectTimer);
+    seat.reconnectTimer = null;
+    // Keep the same player object for any pending point claim.
+    seat.ws = connection.ws;
+    seat.ws.player = seat;
+    send(seat, 'match_reconnected', playerSnapshot(room, seat));
+    relay(room, seat, 'peer_reconnected', { roomId: room.id });
   }
 
   function quickMatch(player) {
@@ -222,11 +304,13 @@ export function createGameServer(options = {}) {
   function handle(player, msg) {
     const room = player.room;
     switch (msg.type) {
-      case 'ping': return send(player, 'pong', { t: Number.isFinite(msg.t) ? msg.t : undefined });
+      case 'ping': return send(player, 'pong', timestamps(msg));
       case 'leave_room': return leave(player);
       case 'cancel_match': return cancel(player);
       case 'create_room':
       case 'join_room':
+      case 'spectate_room':
+      case 'reconnect_room':
       case 'quick_match': {
         if (room) return fail(player, 'IN_ROOM', '请先离开当前房间');
         player.name = nickname(msg.nickname ?? msg.name);
@@ -236,37 +320,54 @@ export function createGameServer(options = {}) {
         const id = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
         const target = rooms.get(id);
         if (!target) return fail(player, 'NO_ROOM', '房间不存在');
+        if (msg.type === 'reconnect_room') return reconnect(target, player, msg.playerToken);
+        if (msg.type === 'spectate_room') {
+          if (target.spectators.size >= 20) return fail(player, 'SPECTATORS_FULL', '观战人数已满');
+          player.room = target;
+          target.spectators.add(player);
+          send(player, 'spectate_joined', spectatorSnapshot(target));
+          return notifyCount(target);
+        }
         if (target.p2) return fail(player, 'ROOM_FULL', '房间已满');
-        player.room = target;
-        target.p2 = player;
+        seatPlayer(target, 'p2', player);
         return beginMatch(target);
       }
     }
+    if (room?.spectators.has(player)) return fail(player, 'SPECTATOR_ONLY', '观战者不能操作对局');
     if (!room?.p2) return fail(player, 'NO_MATCH', '尚未开始对战');
-    const peer = player === room.p1 ? room.p2 : room.p1;
-    if (msg.type === 'rematch') {
-      if (!room.match.winner) return;
-      room.rematch.add(player);
-      if (room.rematch.size === 2) beginMatch(room);
-      return;
+    const peer = opponentOf(room, player);
+    const role = player === room.p1 ? 'p1' : 'p2';
+    const side = role === 'p1' ? 'near' : 'far';
+    if (msg.type === 'emote') {
+      if (!EMOTES.has(msg.emote)) return;
+      return relay(room, player, 'emote', { emote: msg.emote, side, fromName: player.name });
     }
-    if (room.match.winner || (msg.rallyId != null && msg.rallyId !== room.rallyId)) return;
+    if (msg.type === 'rematch') {
+      if (!room.match.winner || room.rematch.has(player)) return;
+      room.rematch.add(player);
+      if (room.rematch.size === 2) return beginMatch(room);
+      return send(peer, 'rematch_requested', { roomId: room.id, by: role });
+    }
+    if (peer.reconnectTimer || room.match.winner || (msg.rallyId != null && msg.rallyId !== room.rallyId)) return;
     switch (msg.type) {
       case 'pos': {
         const { x, z, vx = 0, vz = 0 } = msg;
         if (![x, z, vx, vz].every(Number.isFinite)) return fail(player, 'BAD_POS', '无效坐标');
-        return send(peer, 'peer_pos', { x, z, vx, vz });
+        const position = { x, z, vx, vz, ...timestamps(msg) };
+        send(peer, 'peer_pos', position);
+        return sendSpectators(room, 'peer_pos', { ...position, side });
       }
       case 'hit': {
         if (!validHit(msg)) return fail(player, 'BAD_HIT', '无效击球');
-        const side = player === room.p1 ? 'near' : 'far';
         if ((msg.isServe || msg.shotType === 'serve') && (room.lastHitter || room.match.server !== side)) {
           return fail(player, 'BAD_SERVE', '当前没有发球权');
         }
         clearClaim(room);
         room.match.phase = 'rally';
         room.lastHitter = side;
-        return send(peer, 'peer_hit', { ...msg, side: room.lastHitter, rallyId: room.rallyId });
+        const shot = { ...msg, side, rallyId: room.rallyId, ...timestamps(msg) };
+        delete shot.playerToken;
+        return relay(room, player, 'peer_hit', shot);
       }
       case 'point_claim': return claimPoint(room, player, msg);
       default: fail(player, 'UNKNOWN_TYPE', '未知消息类型');
@@ -274,10 +375,11 @@ export function createGameServer(options = {}) {
   }
 
   wss.on('connection', ws => {
-    const player = { ws, room: null, timer: null };
+    ws.player = { ws, room: null, timer: null };
     ws.alive = true;
     ws.on('pong', () => { ws.alive = true; });
     ws.on('message', (data, binary) => {
+      const player = ws.player;
       let msg;
       try {
         if (!binary) msg = JSON.parse(data.toString());
@@ -288,7 +390,7 @@ export function createGameServer(options = {}) {
       handle(player, msg);
     });
     ws.on('error', () => ws.terminate());
-    ws.on('close', () => leave(player));
+    ws.on('close', () => leave(ws.player, true));
   });
 
   function start(port = Number(process.env.PORT || 8780), host = '0.0.0.0') {
@@ -306,6 +408,7 @@ export function createGameServer(options = {}) {
     if (!closing) {
       clearInterval(heartbeat);
       for (const player of queue) cancel(player);
+      for (const room of rooms.values()) destroyRoom(room);
       for (const ws of wss.clients) ws.terminate();
       closing = Promise.all([
         new Promise(done => wss.close(done)),

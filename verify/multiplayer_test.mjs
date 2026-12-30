@@ -3,12 +3,14 @@ import { once, on } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { Duplex, Transform } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { createGameServer } from '../server/index.js';
 import { buildRoomInviteUrl, createNetClient, getRoomFromUrl } from '../src/net.js';
 
 const timeout = 600;
-const game = createGameServer({ matchAiTimeoutMs: timeout });
+const reconnectGraceMs = 300;
+const game = createGameServer({ matchAiTimeoutMs: timeout, reconnectGraceMs });
 const sockets = new Set();
 let origin, endpoint, createConnection;
 
@@ -86,11 +88,12 @@ async function client(name) {
   }
   async function barrier() {
     send('ping', { t: 12345 });
-    assert.equal((await next('pong')).t, 12345);
+    assert.equal(checkTime(await next('pong')).t, 12345);
   }
-  async function close() {
+  async function close(abrupt = false) {
     const closed = once(ws, 'close');
-    ws.close();
+    if (abrupt) ws.terminate();
+    else ws.close();
     await within(closed, name + ' 断开');
     sockets.delete(ws);
   }
@@ -104,7 +107,9 @@ async function checkHttp() {
   assert.equal(home.body, await readFile(new URL('../index.html', import.meta.url), 'utf8'));
   const health = await http('/health');
   assert.equal(health.status, 200);
-  assert.deepEqual(JSON.parse(health.body), { ok: true, connections: 0, rooms: 0, waiting: 0 });
+  assert.deepEqual(JSON.parse(health.body), {
+    ok: true, runtime: 'node', version: '1.5', connections: 0, rooms: 0, waiting: 0,
+  });
   for (const path of ['/src/net.js', '/shared/physics.js', '/vendor/three.module.js', '/styles.css']) {
     const res = await http(path, 'HEAD');
     assert.equal(res.status, 200);
@@ -123,10 +128,18 @@ const hit = {
   pos: { x: 0.5, y: 1.1, z: 3 }, vel: { x: 1, y: 8, z: -16 },
 };
 
+function checkTime({ serverTime, ...message }) {
+  assert.ok(Number.isInteger(serverTime) && Math.abs(Date.now() - serverTime) < 4500);
+  return message;
+}
+
 async function starts(a, b) {
   const [one, two] = await Promise.all([a.next('match_start'), b.next('match_start')]);
   assert.equal(one.role, 'p1');
   assert.equal(two.role, 'p2');
+  assert.ok(typeof one.playerToken === 'string' && one.playerToken);
+  assert.ok(typeof two.playerToken === 'string' && two.playerToken);
+  assert.notEqual(one.playerToken, two.playerToken);
   assert.match(one.roomId, /^[A-HJ-NP-Z2-9]{6}$/);
   assert.equal(one.roomId, two.roomId);
   assert.deepEqual(one.score, { near: 0, far: 0 });
@@ -145,11 +158,12 @@ async function checkRoom(a, b, c) {
   c.send('join_room', { roomId: '000000' });
   assert.equal((await c.next('error')).code, 'NO_ROOM');
   a.send('create_room', { nickname: '小李' });
-  const { roomId } = await a.next('room_created');
+  const { roomId, playerToken } = await a.next('room_created');
   assert.match(roomId, /^[A-HJ-NP-Z2-9]{6}$/);
   b.send('join_room', { roomId: roomId.toLowerCase(), nickname: '球友乙' });
   let state = await starts(a, b);
   assert.equal(state.roomId, roomId);
+  assert.equal(state.playerToken, playerToken);
   assert.equal(state.opponentName, '球友乙');
   c.send('join_room', { roomId });
   assert.equal((await c.next('error')).code, 'ROOM_FULL');
@@ -158,13 +172,13 @@ async function checkRoom(a, b, c) {
   for (const [sender, peer, direction] of [[a, b, 1], [b, a, -1]]) {
     const pos = { x: 1.2, z: direction * 3, vx: -2, vz: 0.3 };
     sender.send('pos', pos);
-    assert.deepEqual(await peer.next('peer_pos'), { type: 'peer_pos', ...pos });
+    assert.deepEqual(checkTime(await peer.next('peer_pos')), { type: 'peer_pos', ...pos });
     const shot = direction === 1 ? hit : {
       ...hit, isServe: false, shotType: 'smash', pos: { x: -0.5, y: 2.4, z: -4 },
       vel: { vx: 2, vy: -1, vz: 31 },
     };
     sender.send('hit', shot);
-    assert.deepEqual(await peer.next('peer_hit'), {
+    assert.deepEqual(checkTime(await peer.next('peer_hit')), {
       type: 'peer_hit', ...shot, side: direction === 1 ? 'near' : 'far', rallyId: state.rallyId,
     });
   }
@@ -215,11 +229,22 @@ async function checkRoom(a, b, c) {
   console.log('✓ 双端报分去重、迟到报分、落点与触网判分、换发、10 平后净胜两分');
 
   async function rematch() {
+    c.send('spectate_room', { roomId });
+    assert.equal((await c.next('spectate_joined')).winner, state.winner);
+    await checkCount(a, b, roomId, 1);
     a.send('rematch');
     a.send('rematch');
     await a.barrier();
+    assert.deepEqual(await b.next('rematch_requested'), { type: 'rematch_requested', roomId, by: 'p1' });
     b.send('rematch');
     state = await starts(a, b);
+    assert.equal(state.playerToken, playerToken);
+    const restart = await c.next('match_start');
+    assert.equal(restart.roomId, roomId);
+    assert.equal(restart.playerToken, undefined);
+    assert.deepEqual(restart.score, { near: 0, far: 0 });
+    c.send('leave_room');
+    await checkCount(a, b, roomId, 0);
   }
   await rematch();
   for (let i = 0; i < 14; i++) {
@@ -229,12 +254,153 @@ async function checkRoom(a, b, c) {
   await point('far', { winner: 'far' });
   assert.deepEqual(state.score, { near: 14, far: 15 });
   await rematch();
+  console.log('✓ 再战请求仅通知一次，观战者同步开局且不接收玩家凭证');
   for (let i = 1; i <= 11; i++) await point('near', { winner: i === 11 ? 'near' : null });
   assert.deepEqual(state.score, { near: 11, far: 0 });
   a.send('leave_room');
   assert.equal((await b.next('peer_left')).roomId, roomId);
   assert.equal(game.getStats().rooms, 0);
   console.log('✓ 双方同意再战、15 分封顶、11 分常规胜利和离房回收');
+}
+
+async function checkCount(a, b, roomId, count) {
+  for (const player of [a, b]) {
+    assert.deepEqual(await player.next('spectator_count'), { type: 'spectator_count', roomId, count });
+  }
+}
+
+async function checkSpectators(a, b, c) {
+  c.send('spectate_room', { roomId: '000000' });
+  assert.equal((await c.next('error')).code, 'NO_ROOM');
+  a.send('create_room', { name: '甲' });
+  const { roomId } = await a.next('room_created');
+  c.send('spectate_room', { roomId, name: '观众' });
+  const waiting = await c.next('spectate_joined');
+  assert.equal(waiting.p1Name, '甲');
+  assert.equal(waiting.p2Name, '等待加入');
+  assert.equal(waiting.spectatorCount, 1);
+  assert.equal(waiting.playerToken, undefined);
+  assert.equal((await a.next('spectator_count')).count, 1);
+  b.send('join_room', { roomId, name: '乙' });
+  const state = await starts(a, b);
+  const watching = await c.next('match_start');
+  assert.equal(watching.p2Name, '乙');
+  assert.equal(watching.playerToken, undefined);
+  assert.equal(watching.rallyId, state.rallyId);
+  const pos = { x: 2, z: -3, vx: 0, vz: 1, t: 123.5 };
+  b.send('pos', { ...pos, serverTime: -1 });
+  const position = await a.next('peer_pos');
+  assert.deepEqual(checkTime(position), { type: 'peer_pos', ...pos });
+  assert.deepEqual(await c.next('peer_pos'), { ...position, side: 'far' });
+  a.send('hit', { ...hit, t: 0, serverTime: -1, playerToken: state.playerToken });
+  const shot = await b.next('peer_hit');
+  assert.deepEqual(checkTime(shot), { type: 'peer_hit', ...hit, t: 0, side: 'near', rallyId: state.rallyId });
+  assert.deepEqual(await c.next('peer_hit'), shot);
+  for (const type of ['pos', 'hit', 'point_result', 'point_claim', 'emote', 'rematch']) {
+    c.send(type, { ...pos, ...hit, scorer: 'far', emote: 'nice' });
+    assert.equal((await c.next('error')).code, 'SPECTATOR_ONLY');
+  }
+  a.send('point_claim', { scorer: 'near' });
+  const update = await a.next('score_update');
+  assert.deepEqual(update.score, { near: 1, far: 0 });
+  assert.deepEqual(await b.next('score_update'), update);
+  assert.deepEqual(await c.next('score_update'), update);
+  console.log('✓ 开局前观战、只读权限、实时位置、击球时间戳和比分同步');
+
+  a.send('emote', { emote: 'invalid' });
+  await a.barrier();
+  for (const [sender, peer, side, fromName, emotes] of [
+    [a, b, 'near', '甲', ['nice', 'steady']], [b, a, 'far', '乙', ['again', 'fire']],
+  ]) {
+    for (const emote of emotes) {
+      sender.send('emote', { emote, side: 'fake', fromName: 'fake' });
+      const expected = { type: 'emote', emote, side, fromName };
+      assert.deepEqual(await peer.next('emote'), expected);
+      assert.deepEqual(await c.next('emote'), expected);
+    }
+  }
+  console.log('✓ 表情白名单、双方身份和观战转发');
+  b.send('leave_room');
+  for (const receiver of [a, c]) {
+    assert.deepEqual(await receiver.next('peer_left'), { type: 'peer_left', roomId });
+  }
+  assert.equal(game.getStats().rooms, 0);
+}
+
+async function checkSpectatorLimit(a, b, c) {
+  a.send('create_room');
+  const { roomId } = await a.next('room_created');
+  b.send('join_room', { roomId });
+  await starts(a, b);
+  const viewers = await Promise.all(Array.from({ length: 20 }, (_, i) => client('观众' + i)));
+  for (const [i, viewer] of viewers.entries()) {
+    viewer.send('spectate_room', { roomId });
+    assert.equal((await viewer.next('spectate_joined')).spectatorCount, i + 1);
+    await checkCount(a, b, roomId, i + 1);
+  }
+  c.send('spectate_room', { roomId });
+  assert.equal((await c.next('error')).code, 'SPECTATORS_FULL');
+  await viewers.pop().close();
+  await checkCount(a, b, roomId, 19);
+  c.send('spectate_room', { roomId });
+  assert.equal((await c.next('spectate_joined')).spectatorCount, 20);
+  await checkCount(a, b, roomId, 20);
+  a.send('leave_room');
+  await Promise.all([b, c, ...viewers].map(viewer => viewer.next('peer_left')));
+  await Promise.all(viewers.map(viewer => viewer.close()));
+  console.log('✓ 观战上限 20 人，断开后释放名额，离房通知所有观战者');
+}
+
+async function checkReconnect(a, c) {
+  const b = await client('断线玩家');
+  a.send('create_room', { name: '房主甲' });
+  const { roomId } = await a.next('room_created');
+  b.send('join_room', { roomId, name: '球友乙' });
+  const host = await a.next('match_start');
+  const { playerToken } = await b.next('match_start');
+  a.send('hit', hit);
+  await b.next('peer_hit');
+  a.send('point_claim', { scorer: 'far' });
+  const state = await a.next('score_update');
+  await b.next('score_update');
+  c.send('reconnect_room', { roomId, playerToken });
+  await c.next('error');
+  c.send('spectate_room', { roomId });
+  assert.deepEqual((await c.next('spectate_joined')).score, { near: 0, far: 1 });
+  await checkCount(a, b, roomId, 1);
+  await b.close(true);
+  for (const receiver of [a, c]) {
+    assert.deepEqual(await receiver.next('peer_reconnecting'), {
+      type: 'peer_reconnecting', roomId, graceMs: reconnectGraceMs,
+    });
+  }
+  assert.equal(game.getStats().rooms, 1);
+  const restored = await client('重连玩家');
+  for (const token of ['wrong', host.playerToken]) {
+    restored.send('reconnect_room', { roomId, playerToken: token });
+    await restored.next('error');
+  }
+  restored.send('reconnect_room', { roomId, playerToken, name: '伪造昵称' });
+  assert.deepEqual(await restored.next('match_reconnected'), {
+    type: 'match_reconnected', roomId, playerToken, role: 'p2', opponent: '房主甲', opponentName: '房主甲',
+    score: { near: 0, far: 1 }, rallyId: state.rallyId, server: 'far', phase: 'point_over',
+    winner: null, matchOver: false, spectatorCount: 1,
+  });
+  for (const receiver of [a, c]) {
+    assert.deepEqual(await receiver.next('peer_reconnected'), { type: 'peer_reconnected', roomId });
+  }
+  await delay(reconnectGraceMs + 30);
+  assert.equal(game.getStats().rooms, 1);
+  restored.send('emote', { emote: 'fire' });
+  assert.equal((await a.next('emote')).fromName, '球友乙');
+  await c.next('emote');
+  restored.send('hit', { ...hit, rallyId: state.rallyId });
+  assert.equal((await a.next('peer_hit')).side, 'far');
+  await c.next('peer_hit');
+  restored.send('leave_room');
+  await Promise.all([a.next('peer_left'), c.next('peer_left'), restored.close()]);
+  assert.equal(game.getStats().rooms, 0);
+  console.log('✓ 拒绝冒领、重连恢复比分与发球权、取消超时并通知观战者');
 }
 
 async function checkQueue(a, b, c) {
@@ -252,10 +418,22 @@ async function checkQueue(a, b, c) {
   a.send('quick_match');
   await a.barrier();
   b.send('quick_match');
-  await starts(a, b);
+  const { roomId } = await starts(a, b);
   assert.equal(game.getStats().waiting, 0);
+  c.send('spectate_room', { roomId });
+  await c.next('spectate_joined');
+  await checkCount(a, b, roomId, 1);
+  const disconnected = performance.now();
   await b.close();
-  await a.next('peer_left');
+  for (const receiver of [a, c]) {
+    assert.deepEqual(await receiver.next('peer_reconnecting'), {
+      type: 'peer_reconnecting', roomId, graceMs: reconnectGraceMs,
+    });
+    assert.deepEqual(await receiver.next('peer_left'), {
+      type: 'peer_left', roomId, reason: 'disconnect_timeout',
+    });
+  }
+  assert.ok(performance.now() - disconnected >= reconnectGraceMs - 5);
   assert.equal(game.getStats().rooms, 0);
   console.log('✓ 取消排队、超时 AI 补位、真人速配和断线清理');
 }
@@ -296,10 +474,12 @@ async function checkNet(a) {
     const mirrored = { x: -1, z: -2, vx: -3, vz: -4 };
     assert.equal(net.sendPos(pos), true);
     assert.equal(net.sendPos(pos), false);
-    assert.deepEqual(await a.next('peer_pos'), { type: 'peer_pos', ...mirrored });
+    const { t, ...wirePos } = checkTime(await a.next('peer_pos'));
+    if (t !== undefined) assert.ok(Number.isFinite(t));
+    assert.deepEqual(wirePos, { type: 'peer_pos', ...mirrored });
     const peerPos = waitFor('pos');
     a.send('pos', pos);
-    assert.deepEqual(await peerPos, { type: 'peer_pos', ...mirrored });
+    assert.deepEqual(checkTime(await peerPos), { type: 'peer_pos', ...mirrored });
     const peerHit = waitFor('hit');
     a.send('hit', hit);
     const received = await peerHit;
@@ -345,6 +525,9 @@ try {
   await checkHttp();
   const [a, b, c] = await Promise.all(['A', 'B', 'C'].map(client));
   await checkRoom(a, b, c);
+  await checkSpectators(a, b, c);
+  await checkSpectatorLimit(a, b, c);
+  await checkReconnect(a, c);
   await checkQueue(a, b, c);
   await checkNet(a);
   await Promise.all([a.close(), c.close()]);
