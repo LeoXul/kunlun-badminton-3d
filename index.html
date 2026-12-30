@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#061a2d">
+  <title>羽刃：极速对决</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%F0%9F%8F%B8%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas" aria-label="羽毛球 3D 赛场"></canvas>
+
+    <!-- 局内极简顶部 HUD -->
+    <header id="hud" class="hud" hidden>
+      <div class="hud-score">
+        <span class="hud-side hud-side-near">
+          <i class="serve-dot" id="hud-serve-near" aria-hidden="true"></i>
+          <span id="hud-name-near" class="hud-name">我方</span>
+          <strong id="hud-score-near">0</strong>
+        </span>
+        <span class="hud-vs">:</span>
+        <span class="hud-side hud-side-far">
+          <strong id="hud-score-far">0</strong>
+          <span id="hud-name-far" class="hud-name">对手</span>
+          <i class="serve-dot" id="hud-serve-far" aria-hidden="true"></i>
+        </span>
+      </div>
+      <div class="hud-meta">
+        <span id="hud-rally" class="hud-chip" title="多拍计数">0 拍</span>
+        <span id="hud-ping" class="hud-chip hud-ping" hidden>-- ms</span>
+      </div>
+      <div class="hud-actions">
+        <button id="hud-mute-btn" class="hud-icon-btn" type="button" aria-label="静音开关" title="静音开关"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg></button>
+        <button id="hud-exit-btn" class="hud-icon-btn" type="button" aria-label="退出比赛" title="退出比赛">✕</button>
+      </div>
+    </header>
+
+    <!-- 中央轻量浮字播报 -->
+    <div id="announcement" class="announcement" aria-live="polite"></div>
+
+    <!-- 首页 -->
+    <section id="home-screen" class="screen home-screen">
+      <div class="home-glow" aria-hidden="true"></div>
+      <div class="home-inner">
+        <div class="brand">
+          <div class="brand-kicker">SHUTTLE BLADE 3D · 极速竞技</div>
+          <h1 class="brand-title">羽刃<span>：极速对决</span></h1>
+          <p class="brand-sub">精准落点 · 黄金重杀 · 极限弹反</p>
+        </div>
+
+        <div class="panel">
+          <label class="field-label" for="nickname-input">选手昵称</label>
+          <input id="nickname-input" class="text-input" type="text" maxlength="12" placeholder="输入你的昵称" autocomplete="off" value="羽刃玩家">
+
+          <div class="section-head">
+            <span class="section-title">单机挑战</span>
+            <span class="section-tag">4 档 AI</span>
+          </div>
+          <div id="difficulty-grid" class="difficulty-grid" role="radiogroup" aria-label="AI 难度">
+            <button class="diff-card" type="button" data-difficulty="rookie" role="radio" aria-checked="false">
+              <span class="diff-level">01</span><strong>新秀</strong><small>轻松上手</small>
+            </button>
+            <button class="diff-card is-selected" type="button" data-difficulty="club" role="radio" aria-checked="true">
+              <span class="diff-level">02</span><strong>社团</strong><small>稳健对抗</small>
+            </button>
+            <button class="diff-card" type="button" data-difficulty="provincial" role="radio" aria-checked="false">
+              <span class="diff-level">03</span><strong>省队</strong><small>高速压迫</small>
+            </button>
+            <button class="diff-card" type="button" data-difficulty="master" role="radio" aria-checked="false">
+              <span class="diff-level">04</span><strong>宗师</strong><small>极限反应</small>
+            </button>
+          </div>
+          <button id="start-single-btn" class="btn btn-primary btn-block" type="button">开始对决</button>
+
+          <div class="section-head section-head-online">
+            <span class="section-title">联机竞技</span>
+            <span class="section-tag">实时同步</span>
+          </div>
+          <div class="online-actions">
+            <button id="create-room-btn" class="btn btn-emerald" type="button">创建好友房</button>
+            <button id="quick-match-btn" class="btn btn-ghost" type="button">快速匹配</button>
+          </div>
+          <div class="join-row">
+            <input id="room-input" class="text-input room-input" type="text" maxlength="12" placeholder="输入 6 位房间号" autocomplete="off" inputmode="text">
+            <button id="join-room-btn" class="btn btn-outline" type="button">加入</button>
+          </div>
+          <div id="room-url-hint" class="room-hint" hidden>
+            <span id="room-url-text"></span>
+            <button id="quick-join-btn" class="link-btn" type="button">一键加入</button>
+          </div>
+        </div>
+        <div class="home-footer">11 分制 · 领先 2 分获胜 · 15 分封顶</div>
+      </div>
+    </section>
+
+    <!-- 等房弹窗 -->
+    <div id="waiting-modal" class="modal" hidden>
+      <div class="modal-card">
+        <div class="modal-kicker" id="waiting-kicker">好友房间</div>
+        <h2 id="waiting-title">等待对手加入</h2>
+        <p id="waiting-status" class="modal-status">将房间码发送给好友，双端即刻开战</p>
+        <div id="waiting-code-box" class="room-code-box">
+          <span class="room-code-label">房间号</span>
+          <strong id="waiting-room-code">------</strong>
+        </div>
+        <div id="waiting-link-box" class="invite-link-box" hidden>
+          <input id="waiting-invite-url" class="text-input invite-input" type="text" readonly>
+          <button id="copy-invite-btn" class="btn btn-outline btn-small" type="button">复制链接</button>
+        </div>
+        <button id="cancel-wait-btn" class="btn btn-ghost btn-block" type="button">取消</button>
+      </div>
+    </div>
+
+    <!-- 结算战报 -->
+    <section id="result-screen" class="screen result-screen" hidden>
+      <div class="result-card">
+        <div id="result-kicker" class="result-kicker">MATCH REPORT</div>
+        <h2 id="result-title" class="result-title">胜利</h2>
+        <div class="result-score">
+          <span id="result-score-near">11</span><i>:</i><span id="result-score-far">8</span>
+        </div>
+        <div class="stats-grid">
+          <div class="stat-item"><strong id="stat-smashes">0</strong><span>重杀</span></div>
+          <div class="stat-item"><strong id="stat-perfects">0</strong><span>完美击球</span></div>
+          <div class="stat-item"><strong id="stat-parries">0</strong><span>极限弹反</span></div>
+          <div class="stat-item"><strong id="stat-longest">0</strong><span>最长多拍</span></div>
+        </div>
+        <div class="result-actions">
+          <button id="rematch-btn" class="btn btn-primary" type="button">再来一局</button>
+          <button id="back-home-btn" class="btn btn-ghost" type="button">返回首页</button>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

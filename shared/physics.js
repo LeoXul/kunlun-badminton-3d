@@ -1,0 +1,309 @@
+// 球场坐标用米，速度用 m/s，dt 用秒。near 向 -Z 击球，far 向 +Z 击球。
+export const COURT = Object.freeze({
+  LENGTH: 13.4, HALF_LENGTH: 6.7,
+  SINGLES_WIDTH: 5.18, HALF_SINGLES_WIDTH: 2.59,
+  DOUBLES_WIDTH: 6.10, HALF_DOUBLES_WIDTH: 3.05,
+  NET_HEIGHT_CENTER: 1.524, NET_HEIGHT_POST: 1.55,
+  SHORT_SERVICE_LINE: 1.98, LONG_SERVICE_DOUBLES: 5.94,
+});
+
+export const PHYSICS = Object.freeze({
+  DT: 1 / 120, GRAVITY: 9.81, DRAG_K: 0.22, SHUTTLE_RADIUS: 0.035,
+  PLAYER_REACH_X: 1.55, PLAYER_REACH_Z: 1.45, PLAYER_REACH_Y: 2.95,
+  PLAYER_SPEED: 5.4, MATCH_WIN_SCORE: 11, MATCH_MAX_SCORE: 15,
+});
+
+export const SHOT_TYPES = Object.freeze(['clear', 'drive', 'drop', 'smash', 'serve']);
+
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const sideSign = side => side === 'near' ? 1 : -1;
+const opponent = side => side === 'near' ? 'far' : 'near';
+const sideAt = z => z > 0 ? 'near' : 'far';
+const magnitude = v => Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+
+export function getNetHeightAt(x) {
+  const t = clamp(x / COURT.HALF_DOUBLES_WIDTH, -1, 1);
+  return COURT.NET_HEIGHT_CENTER + (COURT.NET_HEIGHT_POST - COURT.NET_HEIGHT_CENTER) * t * t;
+}
+
+export function createShuttleState(overrides = {}) {
+  const pos = { x: 0, y: 1.1, z: 3, ...overrides.pos };
+  const vel = { x: 0, y: 0, z: 0, ...overrides.vel };
+  return {
+    inFlight: false, lastHitter: null, shotType: null, quality: 0,
+    hitTime: 0, speed: magnitude(vel), touchedNet: false, ...overrides, pos, vel,
+  };
+}
+
+export function createPlayerState(side) {
+  const sign = sideSign(side);
+  return {
+    side, x: 0, z: sign * 3.6, vx: 0, vz: 0, facing: -sign,
+    swingTimer: 0, swingType: null, stamina: 1,
+  };
+}
+
+export function createMatchState(options = {}) {
+  return {
+    score: { near: 0, far: 0, ...options.score },
+    winScore: options.winScore ?? PHYSICS.MATCH_WIN_SCORE,
+    maxScore: options.maxScore ?? PHYSICS.MATCH_MAX_SCORE,
+    server: options.server ?? 'near', phase: 'serve', winner: null, rallyCount: 0,
+    stats: { nearSmashes: 0, nearPerfects: 0, nearParries: 0, longestRally: 0 },
+  };
+}
+
+// 保留不足一个物理帧的时间，避免渲染帧率改变轨迹或给网络消息添加字段。
+const remainders = new WeakMap();
+
+export function resetForServe(matchState, nearPlayer, farPlayer, shuttle) {
+  const server = matchState.server === 'near' ? nearPlayer : farPlayer;
+  const serviceX = matchState.score[server.side] % 2 === 0 ? 0.8 : -0.8;
+  for (const player of [nearPlayer, farPlayer]) {
+    const sign = sideSign(player.side);
+    Object.assign(player, createPlayerState(player.side), {
+      x: sign * serviceX, z: sign * (player === server ? 3.05 : 3.85),
+    });
+  }
+  Object.assign(shuttle, createShuttleState({
+    pos: { x: server.x, y: 1.1, z: server.z - sideSign(server.side) * 0.35 },
+  }));
+  remainders.delete(shuttle);
+  matchState.phase = 'serve';
+  matchState.rallyCount = 0;
+}
+
+export function isInBounds(x, z, side) {
+  return Math.abs(x) <= COURT.HALF_SINGLES_WIDTH && Math.abs(z) <= COURT.HALF_LENGTH
+    && (!side || z * sideSign(side) > 0);
+}
+
+// 半步重力 + 整步二次阻力 + 半步重力。纯阻力段的解析解
+// v(t) = v0 / (1 + k|v0|t) 同时给出位移，重杀初速很高时也不会反向。
+const halfGravity = PHYSICS.GRAVITY * PHYSICS.DT / 2;
+function integrate(p, v) {
+  v.y -= halfGravity;
+  const drag = PHYSICS.DRAG_K * magnitude(v);
+  const factor = 1 + drag * PHYSICS.DT;
+  const travel = drag ? Math.log1p(drag * PHYSICS.DT) / drag : PHYSICS.DT;
+  p.x += v.x * travel;
+  p.y += v.y * travel;
+  p.z += v.z * travel;
+  v.x /= factor;
+  v.y = v.y / factor - halfGravity;
+  v.z /= factor;
+}
+
+// 预测和实飞共用事件检测。按子步内先后顺序处理网面和地面交点。
+function advance(p, v, steps, result) {
+  let apexY = p.y;
+  for (let i = 0; i < steps; i++) {
+    const x = p.x, y = p.y, z = p.z;
+    integrate(p, v);
+    apexY = Math.max(apexY, p.y);
+    const ground = p.y <= 0 ? y / (y - p.y) : Infinity;
+    if ((z > 0 && p.z <= 0) || (z < 0 && p.z >= 0)) {
+      const net = z / (z - p.z);
+      if (net <= ground) {
+        const netX = x + (p.x - x) * net;
+        const netY = y + (p.y - y) * net;
+        const height = getNetHeightAt(netX);
+        if (Math.abs(netX) <= COURT.HALF_DOUBLES_WIDTH && netY <= height + PHYSICS.SHUTTLE_RADIUS) {
+          result.hitNet = true;
+          result.netClip = netY >= height - PHYSICS.SHUTTLE_RADIUS;
+          Object.assign(p, { x: netX, y: netY, z: 0 });
+          // 触网即死球，调用方统一在 landed 时结算。
+          result.landed = true;
+          result.landPos = { ...p };
+          return { time: (i + net) * PHYSICS.DT, apexY };
+        }
+        result.crossedNet = true;
+      }
+    }
+    if (ground <= 1) {
+      p.x = x + (p.x - x) * ground;
+      p.z = z + (p.z - z) * ground;
+      p.y = 0;
+      result.landed = true;
+      result.landPos = { ...p };
+      return { time: (i + ground) * PHYSICS.DT, apexY };
+    }
+  }
+  return { time: steps * PHYSICS.DT, apexY };
+}
+
+function emptyResult() {
+  return { landed: false, landPos: null, hitNet: false, netClip: false, crossedNet: false };
+}
+
+export function stepShuttle(shuttle, dt = PHYSICS.DT) {
+  const result = emptyResult();
+  if (!shuttle.inFlight || !(dt > 0) || !Number.isFinite(dt)) return result;
+  const elapsed = (remainders.get(shuttle) ?? 0) + dt;
+  const steps = Math.floor(elapsed / PHYSICS.DT + 1e-10);
+  remainders.set(shuttle, elapsed - steps * PHYSICS.DT);
+  advance(shuttle.pos, shuttle.vel, steps, result);
+  if (result.hitNet || result.landed) {
+    shuttle.inFlight = false;
+    shuttle.touchedNet = result.hitNet;
+    Object.assign(shuttle.vel, { x: 0, y: 0, z: 0 });
+    remainders.delete(shuttle);
+  }
+  shuttle.speed = magnitude(shuttle.vel);
+  return result;
+}
+
+export function predictLandingPoint(shuttle, maxTime = 8) {
+  const p = { ...shuttle.pos };
+  const result = emptyResult();
+  const steps = shuttle.inFlight ? Math.max(0, Math.floor(maxTime / PHYSICS.DT)) : 0;
+  const { time, apexY } = advance(p, { ...shuttle.vel }, steps, result);
+  const side = p.z === 0 ? null : sideAt(p.z);
+  return {
+    x: p.x, z: p.z, time, side, apexY,
+    inBounds: result.landed && !result.hitNet && isInBounds(p.x, p.z),
+    crossesNet: result.crossedNet,
+  };
+}
+
+// depth 为对方半场的落点深度。rise 表示沿初始切线外推至落点时离地的高度，
+// 同一距离下该值越小，允许重力造成的下沉越少，球速越快。
+const trajectories = {
+  clear:   { depth: 6.12, rise: 9.2, net: 2.6 },
+  drive:   { depth: 5.05, rise: 1.85, net: 1.83 },
+  drop:    { depth: 1.32, rise: 2.35, net: 1.73 },
+  smash:   { depth: 4.45, rise: 0.52, net: 1.69 },
+  perfect: { depth: 4.95, rise: 0.24, net: 1.63 },
+  parry:   { depth: 5.65, rise: 0.9, net: 1.68 },
+  serve:   { depth: 5.55, rise: 6.2, net: 2.1 },
+};
+
+// 在球路所在的竖直平面上用同一积分器试射，比较落地和到达目标的先后。
+function reaches(distance, height, slope, horizontalSpeed) {
+  const p = { x: 0, y: height, z: 0 };
+  const v = { x: horizontalSpeed, y: horizontalSpeed * slope, z: 0 };
+  while (p.y > 0 && p.x < distance) {
+    const x = p.x, y = p.y;
+    integrate(p, v);
+    if (p.y <= 0) return x + (p.x - x) * y / (y - p.y) >= distance;
+  }
+  return p.x >= distance;
+}
+
+export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, quality = 0.7) {
+  const type = quality === 'parry' || quality >= 1.15 ? 'parry'
+    : shotType === 'smash' && (quality === 'perfect' || quality >= 0.98) ? 'perfect' : shotType;
+  const profile = trajectories[type] ?? trajectories.clear;
+  const y = Math.max(originPos.y, 0.01);
+  const fromNet = Math.max(0.01, Math.abs(originPos.z));
+  // 贴网低位挑球时让球贴近网带通过，必要时收短落点，避免近乎竖直的超高速出拍。
+  const net = Math.min(profile.net, 1.64 + Math.max(0, fromNet + y - 1.85) * 0.45);
+  const depth = y < net ? Math.min(profile.depth, 10 * fromNet / (net - y)) : profile.depth;
+  const dx = clamp(aimX, -1, 1) * (COURT.HALF_SINGLES_WIDTH - 0.12) - originPos.x;
+  const dz = -sideSign(hitterSide) * depth - originPos.z;
+  const distance = Math.hypot(dx, dz);
+  // 用水平阻力估算重力下沉量的上界比例。令 s 为水平距离，
+  // d²y/ds² = -g / v_horizontal²，纯水平阻力时下沉量正比于 exp(2ks)-1-2ks。
+  // 竖直速度会进一步增加后段减速，实际过网点相对切线下沉得更少。
+  const f = fromNet / (fromNet + depth);
+  const u = 2 * PHYSICS.DRAG_K * distance;
+  const sagFraction = (Math.expm1(u * f) - u * f) / (Math.expm1(u) - u);
+  const requiredRise = (net - y * (1 - f)) / (f - sagFraction);
+  const slope = (Math.max(profile.rise, requiredRise) - y) / distance;
+  let low = 0, high = 32;
+  while (high < 512 && !reaches(distance, y, slope, high)) high *= 2;
+  for (let i = 0; i < 18; i++) {
+    const mid = (low + high) / 2;
+    if (reaches(distance, y, slope, mid)) high = mid;
+    else low = mid;
+  }
+  return { vx: high * dx / distance, vy: high * slope, vz: high * dz / distance };
+}
+
+export function evaluateHitWindow(player, shuttle, matchState) {
+  const { pos, vel } = shuttle;
+  const dx = Math.abs(pos.x - player.x), dz = Math.abs(pos.z - player.z);
+  const distance = Math.hypot(dx, dz);
+  const serving = matchState?.phase === 'serve' && matchState.server === player.side && !shuttle.inFlight;
+  const incoming = (!matchState || matchState.phase === 'rally') && shuttle.inFlight
+    && shuttle.lastHitter !== player.side && pos.z * sideSign(player.side) > 0;
+  const canHit = serving || (incoming && dx <= PHYSICS.PLAYER_REACH_X
+    && dz <= PHYSICS.PLAYER_REACH_Z && pos.y > 0 && pos.y <= PHYSICS.PLAYER_REACH_Y);
+  const descending = canHit && incoming && vel.y <= 0;
+  const isParryWindow = descending && shuttle.shotType === 'smash' && pos.y <= 1.25;
+  const isPerfectWindow = descending && pos.y >= 2.1 && dx <= 1.15 && dz <= 1.1;
+  const targetY = isParryWindow ? 0.8 : 2.5;
+  const timingScore = canHit ? clamp(1 - distance * 0.18 - Math.abs(pos.y - targetY) * 0.24, 0, 1) : 0;
+  const recommendedShot = serving ? 'serve' : isParryWindow ? 'drive' : isPerfectWindow ? 'smash'
+    : pos.y < 1.35 ? 'clear' : 'drive';
+  return { canHit, distance, timingScore, isPerfectWindow, isParryWindow, recommendedShot };
+}
+
+export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, matchState) {
+  const isServe = matchState ? matchState.phase === 'serve' : shotType === 'serve' && !shuttle.inFlight;
+  const hit = evaluateHitWindow(player, shuttle, matchState);
+  if (isServe) shotType = 'serve';
+  if ((!hit.canHit && !(isServe && !matchState)) || !SHOT_TYPES.includes(shotType)
+      || (!isServe && shotType === 'serve')) {
+    return { ok: false, quality: null, shotType, pos: null, vel: null, speed: 0, hitTime: nowMs, isServe };
+  }
+  const perfect = hit.isPerfectWindow && shotType === 'smash';
+  const quality = hit.isParryWindow ? 1.2 : perfect ? 1 : 0.55 + hit.timingScore * 0.3;
+  if (hit.isParryWindow) shotType = 'drive';
+  if (isServe) {
+    const sign = sideSign(player.side);
+    shuttle.pos = { x: player.x, y: 1.1, z: sign * Math.max(0.4, sign * player.z - 0.35) };
+  }
+  const { vx, vy, vz } = computeShotVelocity(player.side, shuttle.pos, shotType, aimX, quality);
+  const vel = { x: vx, y: vy, z: vz };
+  const speed = magnitude(vel);
+  Object.assign(shuttle, {
+    vel, speed, quality, shotType, hitTime: nowMs, lastHitter: player.side,
+    inFlight: true, touchedNet: false,
+  });
+  remainders.delete(shuttle);
+  player.swingTimer = 0.28;
+  player.swingType = shotType;
+  if (matchState) {
+    matchState.phase = 'rally';
+    matchState.rallyCount++;
+    const stats = matchState.stats;
+    stats.longestRally = Math.max(stats.longestRally, matchState.rallyCount);
+    if (player.side === 'near') {
+      if (shotType === 'smash') stats.nearSmashes++;
+      if (perfect) stats.nearPerfects++;
+      if (hit.isParryWindow) stats.nearParries++;
+    }
+  }
+  return { ok: true, quality, shotType, pos: { ...shuttle.pos }, vel: { vx, vy, vz }, speed, hitTime: nowMs, isServe };
+}
+
+export function resolvePoint(matchState, landingResult, shuttle) {
+  const hitter = shuttle.lastHitter;
+  const pos = landingResult.landPos ?? shuttle.pos;
+  const net = landingResult.hitNet || shuttle.touchedNet;
+  const good = !net && isInBounds(pos.x, pos.z, opponent(hitter));
+  const scorer = good ? hitter : opponent(hitter);
+  const reason = net ? 'net' : good ? 'in' : 'out';
+  if (matchState.phase !== 'match_over') {
+    const points = ++matchState.score[scorer];
+    matchState.server = scorer;
+    const won = points >= matchState.maxScore
+      || (points >= matchState.winScore && points - matchState.score[opponent(scorer)] >= 2);
+    matchState.phase = won ? 'match_over' : 'point_over';
+    if (won) matchState.winner = scorer;
+  }
+  return { scorer, reason, matchOver: matchState.phase === 'match_over', winner: matchState.winner };
+}
+
+export function updatePlayerMovement(player, inputX, inputZ, dt) {
+  const sign = sideSign(player.side);
+  const scale = PHYSICS.PLAYER_SPEED / Math.max(1, Math.hypot(inputX, inputZ));
+  const x = clamp(player.x + inputX * scale * dt, -COURT.HALF_DOUBLES_WIDTH, COURT.HALF_DOUBLES_WIDTH);
+  const z = sign * clamp(sign * (player.z + inputZ * scale * dt), 0.3, COURT.HALF_LENGTH);
+  player.vx = dt > 0 ? (x - player.x) / dt : 0;
+  player.vz = dt > 0 ? (z - player.z) / dt : 0;
+  player.x = x;
+  player.z = z;
+  player.swingTimer = Math.max(0, player.swingTimer - dt);
+}

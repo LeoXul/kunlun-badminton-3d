@@ -1,0 +1,129 @@
+import {
+  PHYSICS, createShuttleState, evaluateHitWindow, predictLandingPoint, stepShuttle,
+} from '../shared/physics.js';
+
+export const AI_PRESETS = Object.freeze({
+  rookie: {
+    id: 'rookie', name: '新秀', desc: '反应较慢，偏爱高远球',
+    moveSpeedScale: 0.64, reactionDelayMs: 320, errorRadius: 0.94,
+    smashChance: 0.09, dropChance: 0.1, perfectChance: 0.05,
+  },
+  club: {
+    id: 'club', name: '社团', desc: '稳健跑位，平抽结合劈吊',
+    moveSpeedScale: 0.8, reactionDelayMs: 210, errorRadius: 0.6,
+    smashChance: 0.25, dropChance: 0.2, perfectChance: 0.3,
+  },
+  provincial: {
+    id: 'provincial', name: '省队', desc: '快速抢点，善用变线进攻',
+    moveSpeedScale: 0.93, reactionDelayMs: 125, errorRadius: 0.32,
+    smashChance: 0.45, dropChance: 0.24, perfectChance: 0.62,
+  },
+  master: {
+    id: 'master', name: '宗师', desc: '预判落点，积极抢杀与弹反',
+    moveSpeedScale: 1, reactionDelayMs: 65, errorRadius: 0.12,
+    smashChance: 0.64, dropChance: 0.29, perfectChance: 0.9,
+  },
+});
+
+const idle = () => ({ moveX: 0, moveZ: 0, wantHit: false, shotType: null, aimX: 0 });
+
+function approach(player, target, scale, dt) {
+  const dx = target.x - player.x, dz = target.z - player.z;
+  const distance = Math.hypot(dx, dz);
+  if (distance < 0.025) return idle();
+  const factor = Math.min(scale / distance, 1 / (dt * PHYSICS.PLAYER_SPEED));
+  return { ...idle(), moveX: dx * factor, moveZ: dz * factor };
+}
+
+// 每拍只预判一次。在落地前拦截，误差在整段移动中保持不变，避免逐帧抖动。
+function planReturn(shuttle, player, preset) {
+  const landing = predictLandingPoint(shuttle);
+  if (!landing.inBounds || landing.side !== player.side) return null;
+  const intercept = createShuttleState(shuttle);
+  const delay = landing.time * (0.72 + preset.errorRadius * 0.09);
+  stepShuttle(intercept, delay);
+  const angle = Math.random() * Math.PI * 2;
+  const error = preset.errorRadius * Math.sqrt(Math.random());
+  // 快球留给引拍的时间短，预判偏晚会错过击球点。
+  const timingError = shuttle.shotType === 'serve' ? 0
+    : (2 * Math.random() - 1) * preset.errorRadius * 0.28;
+  return {
+    x: intercept.pos.x + Math.cos(angle) * error,
+    z: intercept.pos.z + Math.sin(angle) * error,
+    delay: delay + timingError, perfect: Math.random() < preset.perfectChance,
+  };
+}
+
+function selectShot(preset, human, shuttle, hit, plan) {
+  const deep = Math.abs(human.z) > 4.4;
+  const atNet = Math.abs(human.z) < 2.2;
+  if (hit.isParryWindow) return 'drive';
+  if (atNet || shuttle.pos.y < 1.05) return 'clear';
+  if (deep && Math.random() < preset.dropChance * 2) return 'drop';
+  if (shuttle.pos.y >= 1.85 && Math.random() < preset.smashChance) {
+    if (!hit.isPerfectWindow || plan.perfect) return 'smash';
+  }
+  if (Math.random() < preset.dropChance) return 'drop';
+  return Math.random() < preset.moveSpeedScale ** 3 * 0.75 ? 'drive' : 'clear';
+}
+
+export function createAIController(difficultyId = 'club') {
+  let preset, phase, hitTime, lastHitter, elapsed, plan, startMs;
+
+  function reset() {
+    phase = hitTime = lastHitter = startMs = null;
+    plan = undefined;
+    elapsed = 0;
+  }
+
+  function setDifficulty(id) {
+    preset = Object.hasOwn(AI_PRESETS, id) ? AI_PRESETS[id] : AI_PRESETS.club;
+    reset();
+  }
+  setDifficulty(difficultyId);
+
+  function update(dt, aiPlayer, humanPlayer, shuttle, matchState, nowMs) {
+    if (phase !== matchState.phase || hitTime !== shuttle.hitTime || lastHitter !== shuttle.lastHitter) {
+      reset();
+      phase = matchState.phase;
+      hitTime = shuttle.hitTime;
+      lastHitter = shuttle.lastHitter;
+      startMs = nowMs;
+    }
+    elapsed += dt;
+    if (Number.isFinite(nowMs) && Number.isFinite(startMs)) {
+      elapsed = Math.max(elapsed, (nowMs - startMs) / 1000);
+    }
+    const reaction = preset.reactionDelayMs / 1000;
+    if (phase === 'serve' && matchState.server === aiPlayer.side) {
+      return {
+        ...idle(), wantHit: elapsed >= reaction + 0.43, shotType: 'serve',
+        aimX: -Math.sign(aiPlayer.x) * 0.43,
+      };
+    }
+    if (phase !== 'rally' || !shuttle.inFlight) return idle();
+    if (shuttle.lastHitter === aiPlayer.side) {
+      const base = { x: 0, z: aiPlayer.side === 'near' ? 3.4 : -3.4 };
+      return approach(aiPlayer, base, preset.moveSpeedScale, dt);
+    }
+    if (elapsed < reaction) return idle();
+    if (plan === undefined) {
+      plan = planReturn(shuttle, aiPlayer, preset);
+      if (plan) plan.delay += elapsed;
+    }
+    if (!plan) return idle();
+
+    const hit = evaluateHitWindow(aiPlayer, shuttle, matchState);
+    const earlyAttack = (hit.isPerfectWindow || hit.isParryWindow) && plan.perfect;
+    if (!hit.canHit || (elapsed < plan.delay && !earlyAttack)) {
+      return approach(aiPlayer, plan, preset.moveSpeedScale, dt);
+    }
+    const shotType = selectShot(preset, humanPlayer, shuttle, hit, plan);
+    const direction = Math.abs(humanPlayer.x) > 0.45 ? -Math.sign(humanPlayer.x)
+      : Math.random() < 0.5 ? -1 : 1;
+    const width = (0.45 + 0.4 * Math.random()) * preset.moveSpeedScale ** 2;
+    return { ...idle(), wantHit: true, shotType, aimX: direction * width };
+  }
+
+  return { setDifficulty, getDifficulty: () => preset.id, reset, update };
+}

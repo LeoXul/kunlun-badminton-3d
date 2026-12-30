@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { chromium } from '/workspace/know-your-schedule-upgrade/05_应用程序/node_modules/playwright/index.mjs';
+import { createGameServer } from '../server/index.js';
+
+const game = createGameServer();
+const title = '羽刃：极速对决';
+const errors = [];
+const report = message => {
+  errors.push(message);
+  console.error(message);
+};
+game.wss.on('error', e => report('WS server: ' + e.message));
+game.wss.on('connection', socket => socket.on('error', e => report('WS client: ' + e.message)));
+
+function observe(page, name) {
+  const log = { sent: [], received: [], sockets: [], closing: false };
+  const fail = message => report(`[${name}] ${message}`);
+  page.on('console', msg => {
+    if (msg.type() === 'error') fail(`console.error ${msg.location().url} ${msg.text()}`);
+  });
+  page.on('pageerror', e => fail('pageerror ' + e.stack));
+  page.on('requestfailed', r => fail(`requestfailed ${r.url()} ${r.failure()?.errorText}`));
+  page.on('response', r => { if (r.status() >= 400) fail(`HTTP ${r.status()} ${r.url()}`); });
+  page.on('crash', () => fail('page crashed'));
+  page.on('websocket', ws => {
+    log.sockets.push(ws);
+    ws.on('socketerror', e => fail(`WS ${ws.url()} ${e}`));
+    ws.on('close', () => { if (!log.closing) fail('WS 意外断开 ' + ws.url()); });
+    for (const [event, frames] of [['framesent', log.sent], ['framereceived', log.received]]) {
+      ws.on(event, ({ payload }) => {
+        try {
+          const msg = JSON.parse(payload);
+          if (msg.type === 'error') fail('WS ' + payload);
+          frames.push(msg);
+        } catch { fail('WS 无效消息 ' + payload); }
+      });
+    }
+  });
+  return log;
+}
+
+async function checkCanvas(page) {
+  // 在游戏渲染后的同一帧采样，避免 WebGL 默认在合成后清空帧缓冲区。
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('#game-canvas');
+    const gl = canvas.getContext('webgl2');
+    if (!gl || gl.isContextLost() || !gl.drawingBufferWidth || !gl.drawingBufferHeight) return false;
+    const sample = new OffscreenCanvas(64, 64).getContext('2d');
+    sample.drawImage(canvas, 0, 0, 64, 64);
+    const { data } = sample.getImageData(0, 0, 64, 64);
+    let court = 0, bright = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const [r, g, b] = data.subarray(i, i + 3);
+      if (g > 40 && g > r * 1.4 && g > b * 1.1) court++;
+      if (r + g + b > 360) bright++;
+    }
+    return court > 150 && bright > 5;
+  });
+}
+
+async function checkLayout(page, { width, height }, mobile) {
+  async function box(selector) {
+    const b = await page.locator(selector).boundingBox();
+    assert(b && b.width > 0 && b.height > 0 && b.x >= 0 && b.y >= 0 &&
+      b.x + b.width <= width && b.y + b.height <= height, selector + ' 越界或不可见 ' + JSON.stringify(b));
+    return b;
+  }
+  const hud = await box('#hud');
+  assert(hud.y < height / 5);
+  for (const selector of ['.hud-score', '#hud-rally', '#hud-mute-btn', '#hud-exit-btn']) await box(selector);
+  if (!mobile) return;
+  const controls = ['.joy-base', ...['clear', 'drive', 'drop', 'smash'].map(s => `[data-shot="${s}"]`)];
+  const boxes = await Promise.all(controls.map(box));
+  boxes.forEach((a, i) => {
+    assert(a.y > height / 2 && (i === 0 ? a.x + a.width <= width / 2 : a.x >= width / 2), controls[i]);
+    for (let j = 0; j < i; j++) {
+      const b = boxes[j];
+      assert(a.x + a.width <= b.x || b.x + b.width <= a.x ||
+        a.y + a.height <= b.y || b.y + b.height <= a.y, controls[i] + ' 与 ' + controls[j] + ' 重叠');
+    }
+  });
+  console.log('✓ HUD、摇杆和四个击球键均在视口内，控件两两无重叠');
+  return boxes;
+}
+
+const state = page => page.evaluate(() => window.__game.getState());
+
+async function rally(page, boxes) {
+  const mobile = Boolean(boxes);
+  const touch = mobile && await page.context().newCDPSession(page);
+  const tap = b => page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  if (mobile) await tap(boxes[4]);
+  else await page.keyboard.press('Space');
+  await page.waitForFunction(() => {
+    const s = window.__game.getState();
+    return s.phase === 'rally' && s.rallyCount === 1 && s.shuttle.inFlight &&
+      s.shuttle.shotType === 'serve' && s.shuttle.lastHitter === 'near' && s.shuttle.vel.z < 0;
+  });
+  const start = await page.evaluate(() => performance.now());
+
+  // 仅从 getState 读取落点和击球窗口，走位和击球全部通过浏览器输入。
+  for (let count = 2; count <= 8; count += 2) {
+    await page.waitForFunction(n => {
+      const s = window.__game.getState();
+      return s.phase !== 'rally' || (s.rallyCount === n && s.landing?.side === 'near');
+    }, count);
+    const { phase, shuttle, nearPlayer, landing } = await state(page);
+    assert.equal(phase, 'rally', '未等到 AI 回球');
+    assert.equal(shuttle.lastHitter, 'far');
+    assert(shuttle.inFlight && shuttle.vel.z > 0);
+    const dx = landing.x - nearPlayer.x;
+    const dz = Math.max(0.7, landing.z - 0.65) - nearPlayer.z;
+    const distance = Math.hypot(dx, dz);
+    const keys = [];
+    if (Math.abs(dx) > 0.65) keys.push(dx > 0 ? 'd' : 'a');
+    if (Math.abs(dz) > 0.65) keys.push(dz > 0 ? 's' : 'w');
+    if (mobile && distance > 0.65) {
+      const { x, y, width } = boxes[0];
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{
+        x: x + width / 2 + 42 * dx / distance, y: y + width / 2 + 42 * dz / distance,
+      }] });
+    } else if (!mobile) {
+      for (const key of keys) await page.keyboard.down(key);
+    }
+    await page.waitForFunction(({ x, z, dx, dz, distance }) => {
+      const s = window.__game.getState();
+      const p = s.nearPlayer;
+      return s.phase !== 'rally' || s.hitWindow.canHit ||
+        (p.x - x) * dx + (p.z - z) * dz >= distance * (distance - 0.65);
+    }, { ...nearPlayer, dx, dz, distance });
+    if (mobile && distance > 0.65) {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else if (!mobile) {
+      for (const key of keys) await page.keyboard.up(key);
+    }
+    await page.waitForFunction(() => {
+      const s = window.__game.getState();
+      return s.phase !== 'rally' || s.hitWindow.canHit;
+    });
+    if (mobile) await tap(boxes[1]);
+    else await page.keyboard.press('j');
+    const shot = await state(page);
+    assert.equal(shot.rallyCount, count + 1, '玩家未能在击球窗口回击');
+    assert.equal(shot.shuttle.lastHitter, 'near');
+    assert(shot.shuttle.inFlight && shot.shuttle.vel.z < 0);
+    if (count === 2) {
+      assert(Math.hypot(shot.nearPlayer.x - nearPlayer.x, shot.nearPlayer.z - nearPlayer.z) > 0.1,
+        '走位输入未生效');
+    }
+    console.log(`  第 ${count} 拍 AI ${shuttle.shotType} → 第 ${count + 1} 拍玩家 ${shot.shuttle.shotType}`);
+
+    // 快速设备上若 AI 提前回球，继续接下一拍。只在本方回击后、HUD 已刷新时截屏。
+    const ready = await page.waitForFunction(({ start, count }) => {
+      const s = window.__game.getState();
+      if (s.phase !== 'rally') return 'ended';
+      if (s.rallyCount > count + 1) return 'next';
+      const elapsed = performance.now() - start;
+      const hud = parseInt(document.querySelector('#hud-rally').textContent, 10);
+      if (elapsed >= 3000 && s.shuttle.inFlight && s.shuttle.pos.y > 1 && hud === s.rallyCount) {
+        return Math.round(elapsed);
+      }
+    }, { start, count });
+    const result = await ready.jsonValue();
+    assert.notEqual(result, 'ended', '截屏前回合结束');
+    if (result === 'next') continue;
+    console.log(`✓ 连续 ${count + 1} 拍，发球后对打 ${result} ms`);
+    return;
+  }
+  assert.fail('没有捕获到持续至少 3 秒的多拍回合');
+}
+
+async function room(page, log, origin) {
+  await page.locator('#hud-exit-btn').tap();
+  await page.locator('#home-screen').waitFor();
+  await page.getByRole('button', { name: '创建好友房' }).tap();
+  const label = page.locator('#waiting-modal #waiting-room-code');
+  await label.waitFor();
+  const code = await label.innerText();
+  assert.match(code, /^[A-HJ-NP-Z2-9]{6}$/);
+  const s = await state(page);
+  assert(s.connected && s.roomId === code);
+  assert.equal(log.sockets.length, 1);
+  assert.equal(log.sockets[0].url(), origin.replace('http:', 'ws:') + '/ws');
+  assert(!log.sockets[0].isClosed());
+  assert(log.sent.some(m => m.type === 'create_room'));
+  assert(log.received.some(m => m.type === 'room_created' && m.roomId === code));
+  assert.equal(game.getStats().rooms, 1);
+  console.log('✓ WebSocket 已连接，服务端与等待弹窗房间码一致', code);
+}
+
+async function run(origin, name, viewport) {
+  const mobile = name === 'mobile';
+  const deviceScaleFactor = 2;
+  const browser = await chromium.launch({
+    channel: existsSync(chromium.executablePath()) ? 'chromium' : 'chrome',
+    args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--no-zygote',
+      ...(process.env.E2E_SINGLE_PROCESS === '1' ? ['--single-process'] : [])],
+  });
+  let log;
+  try {
+    const page = await browser.newPage({ viewport, deviceScaleFactor, hasTouch: mobile, isMobile: mobile });
+    page.setDefaultTimeout(45000);
+    log = observe(page, name);
+    await page.goto(origin);
+    await page.waitForFunction(() => !!window.__game);
+    assert.deepEqual(await page.evaluate(() => ({ width: innerWidth, height: innerHeight })), viewport);
+    assert.equal(await page.title(), title);
+    await page.getByRole('heading', { name: title, exact: true }).waitFor();
+    for (const text of ['开始对决', '创建好友房', '快速匹配', '加入']) {
+      await page.getByRole('button', { name: text, exact: true }).waitFor();
+    }
+    const click = selector => mobile ? page.locator(selector).tap() : page.locator(selector).click();
+    await click('[data-difficulty="club"]');
+    await click('#start-single-btn');
+    await page.locator('#hud').waitFor();
+    const initial = await state(page);
+    assert.equal(initial.mode, 'single');
+    assert.equal(initial.difficulty, 'club');
+    assert.equal(initial.phase, 'serve');
+    assert.equal(initial.rallyCount, 0);
+    assert(!initial.shuttle.inFlight);
+    await checkCanvas(page);
+    console.log(`✓ ${name} ${viewport.width}×${viewport.height} 首页、社团难度、WebGL 画布`);
+    assert.deepEqual(errors, []);
+    const boxes = await checkLayout(page, viewport, mobile);
+    await rally(page, boxes);
+    assert.equal(await page.locator('#home-screen:visible, #waiting-modal:visible, #result-screen:visible').count(), 0);
+    assert.equal(await page.locator('#hud:visible, #game-canvas:visible, .shot-btn:visible').count(), 6);
+    if (mobile) assert(await page.locator('.joy-base').isVisible());
+    const png = await page.screenshot({ type: 'png', scale: 'device' });
+    const after = await state(page);
+    assert(after.phase === 'rally' && after.shuttle.inFlight && after.rallyCount >= 3, '截屏期间回合结束');
+    assert.equal(png.readUInt32BE(16), viewport.width * deviceScaleFactor);
+    assert.equal(png.readUInt32BE(20), viewport.height * deviceScaleFactor);
+    assert(png.length > 50 * 1024, '截图异常小');
+    await writeFile(new URL(name + '.png', import.meta.url), png);
+    console.log(`✓ ${name}.png ${png.readUInt32BE(16)}×${png.readUInt32BE(20)}，${png.length} bytes`);
+    if (mobile) await room(page, log, origin);
+  } finally {
+    if (log) log.closing = true;
+    await browser.close();
+  }
+  assert.deepEqual(errors, []);
+  console.log(`✓ ${name} console.error / pageerror / requestfailed / WS error = 0 / 0 / 0 / 0`);
+}
+
+try {
+  const { port } = await game.start(0, '127.0.0.1');
+  const origin = 'http://127.0.0.1:' + port;
+  console.log('E2E', origin);
+  await run(origin, 'mobile', { width: 390, height: 844 });
+  await run(origin, 'desktop', { width: 1280, height: 720 });
+} finally {
+  await game.close();
+}
+assert.equal(game.server.listening, false);
+assert.deepEqual(game.getStats(), { connections: 0, rooms: 0, waiting: 0 });
+assert.deepEqual(errors, []);
+console.log('✓ 双端 E2E 通过，浏览器和服务已关闭');

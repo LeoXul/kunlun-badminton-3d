@@ -1,0 +1,15 @@
+{
+  "name": "shuttle-blade-3d",
+  "version": "1.0.0",
+  "description": "《羽刃：极速对决》Shuttle Blade 3D - 手机竖屏优先3D羽毛球单机/联机对战游戏",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "test:physics": "node verify/physics_test.mjs",
+    "test:multiplayer": "node verify/multiplayer_test.mjs",
+    "test:e2e": "node verify/e2e_playwright.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

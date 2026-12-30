@@ -1,0 +1,6 @@
+node_modules/
+.prompts/
+*.log
+*.out
+*.rc
+.DS_Store
