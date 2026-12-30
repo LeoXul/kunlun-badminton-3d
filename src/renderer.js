@@ -149,6 +149,109 @@ export function createRenderer(canvas) {
   const courtScene = buildCourtScene(THREE);
   scene.add(courtScene.group);
 
+  // Theme lighting presets synchronized with courtScene.setTheme(themeId)
+  const THEME_LIGHTING = {
+    open: {
+      background: 0x0b1320,
+      fogColor: 0x0b1320,
+      fogDensity: 0.0135,
+      hemiSky: 0xe0f2fe,
+      hemiGround: 0x163d2d,
+      hemiIntensity: 0.85,
+      mainColor: 0xfffaf2,
+      mainIntensity: 1.48,
+      mainPos: [5.5, 16.5, 7.5],
+      rimColor: 0x7dd3fc,
+      rimIntensity: 0.52,
+      rimPos: [-7.5, 10.5, -10.5],
+      fillColor: 0xe6f7ff,
+      fillIntensity: 18,
+      envIntensity: 0.55,
+      exposurePmrem: 1.04,
+      exposureDirect: 1.12,
+    },
+    neon: {
+      background: 0x050714,
+      fogColor: 0x070a1c,
+      fogDensity: 0.0165,
+      hemiSky: 0x7dd3fc,
+      hemiGround: 0x2a1040,
+      hemiIntensity: 0.64,
+      mainColor: 0xdbeafe,
+      mainIntensity: 1.24,
+      mainPos: [5.0, 16.0, 7.0],
+      rimColor: 0xe879f9,
+      rimIntensity: 0.96,
+      rimPos: [-8.0, 9.5, -9.5],
+      fillColor: 0x38bdf8,
+      fillIntensity: 22,
+      envIntensity: 0.38,
+      exposurePmrem: 1.06,
+      exposureDirect: 1.14,
+    },
+    campus: {
+      background: 0x2b241d,
+      fogColor: 0x3a2f24,
+      fogDensity: 0.0088,
+      hemiSky: 0xfff4dc,
+      hemiGround: 0x8c5e34,
+      hemiIntensity: 1.02,
+      mainColor: 0xffe5b8,
+      mainIntensity: 1.52,
+      mainPos: [-7.2, 15.0, 6.2],
+      rimColor: 0xffd9a0,
+      rimIntensity: 0.48,
+      rimPos: [8.5, 10.5, -8.5],
+      fillColor: 0xfff1d6,
+      fillIntensity: 14,
+      envIntensity: 0.42,
+      exposurePmrem: 0.98,
+      exposureDirect: 1.05,
+    },
+  };
+
+  function setTheme(themeId) {
+    const activeTheme = courtScene.setTheme?.(themeId) || 'open';
+    const preset = THEME_LIGHTING[activeTheme] || THEME_LIGHTING.open;
+
+    if (scene.background?.isColor) {
+      scene.background.setHex(preset.background);
+    } else {
+      scene.background = new THREE.Color(preset.background);
+    }
+
+    if (scene.fog) {
+      scene.fog.color.setHex(preset.fogColor);
+      if ('density' in scene.fog) {
+        scene.fog.density = preset.fogDensity;
+      }
+    }
+
+    hemiLight.color.setHex(preset.hemiSky);
+    hemiLight.groundColor.setHex(preset.hemiGround);
+    hemiLight.intensity = preset.hemiIntensity;
+
+    mainLight.color.setHex(preset.mainColor);
+    mainLight.intensity = preset.mainIntensity;
+    mainLight.position.set(preset.mainPos[0], preset.mainPos[1], preset.mainPos[2]);
+
+    rimLight.color.setHex(preset.rimColor);
+    rimLight.intensity = preset.rimIntensity;
+    rimLight.position.set(preset.rimPos[0], preset.rimPos[1], preset.rimPos[2]);
+
+    courtFill.color.setHex(preset.fillColor);
+    courtFill.intensity = preset.fillIntensity;
+
+    scene.environmentIntensity = preset.envIntensity;
+    renderer.toneMappingExposure = pmremTarget ? preset.exposurePmrem : preset.exposureDirect;
+
+    return activeTheme;
+  }
+
+  function getTheme() {
+    return courtScene.getTheme?.() || 'open';
+  }
+
   // 2. Players
   const playerColors = {
     near: { primary: 0x0ea5e9, accent: 0xf8fafc },
@@ -724,6 +827,39 @@ export function createRenderer(canvas) {
     renderer.render(scene, camera);
   }
 
+  // Reusable vector for zero-allocation 3D-to-CSS head projection
+  const headProjectVec = new THREE.Vector3();
+
+  function projectPlayerHead(side) {
+    const width = Math.max(1, Number(canvas?.clientWidth) || camState.width || 390);
+    const height = Math.max(1, Number(canvas?.clientHeight) || camState.height || 844);
+    const playerMesh =
+      side === 'far' ? farPlayerMesh : side === 'near' ? nearPlayerMesh : null;
+
+    if (!playerMesh || !playerMesh.group) {
+      return { x: width * 0.5, y: height * 0.5, visible: false };
+    }
+
+    camera.updateMatrixWorld();
+    const pos = playerMesh.group.position;
+    headProjectVec.set(Number(pos.x) || 0, 2.25, Number(pos.z) || 0);
+    headProjectVec.project(camera);
+
+    const x = (headProjectVec.x * 0.5 + 0.5) * width;
+    const y = (-headProjectVec.y * 0.5 + 0.5) * height;
+    const visible =
+      headProjectVec.z >= -1 &&
+      headProjectVec.z <= 1 &&
+      Number.isFinite(x) &&
+      Number.isFinite(y) &&
+      x >= 0 &&
+      x <= width &&
+      y >= 0 &&
+      y <= height;
+
+    return { x, y, visible };
+  }
+
   function getCameraInfo() {
     return {
       mode: camState.mode,
@@ -749,6 +885,7 @@ export function createRenderer(canvas) {
     if (disposed) return;
     disposed = true;
     vfx.dispose();
+    courtScene.dispose?.();
     scene.environment = null;
     pmremTarget?.dispose();
     // Court fixtures and player parts share geometry, materials and textures.
@@ -786,6 +923,9 @@ export function createRenderer(canvas) {
     resize,
     render,
     setPlayerColors,
+    setTheme,
+    getTheme,
+    projectPlayerHead,
     triggerPlayerSwing,
     triggerHitEffect,
     triggerSmashImpact,

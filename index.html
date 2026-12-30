@@ -33,6 +33,8 @@
       </div>
       <div class="hud-actions">
         <button id="hud-mute-btn" class="hud-icon-btn" type="button" aria-label="静音开关" title="静音开关"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg></button>
+        <button id="hud-bgm-btn" class="hud-icon-btn" type="button" aria-label="背景音乐开关" title="背景音乐">♪</button>
+        <button id="hud-emote-btn" class="hud-icon-btn" type="button" aria-label="快捷表情" title="快捷表情" aria-haspopup="menu" aria-expanded="false">💬</button>
         <button id="hud-settings-btn" class="hud-icon-btn" type="button" aria-label="操控设置" title="操控设置">⚙</button>
         <button id="hud-exit-btn" class="hud-icon-btn" type="button" aria-label="退出比赛" title="退出比赛">✕</button>
       </div>
@@ -53,6 +55,29 @@
     <!-- 中央轻量浮字播报 -->
     <div id="announcement" class="announcement" aria-live="polite"></div>
     <div id="hit-feedback" class="hit-feedback" aria-live="polite"></div>
+
+    <!-- v1.4 快捷表情弹窗条与浮动气泡 -->
+    <div id="emote-picker" class="emote-picker" role="menu" aria-label="快捷表情" hidden>
+      <button class="emote-option" type="button" data-emote="nice" role="menuitem">👏 好球!</button>
+      <button class="emote-option" type="button" data-emote="steady" role="menuitem">💪 稳住!</button>
+      <button class="emote-option" type="button" data-emote="again" role="menuitem">🔁 再来!</button>
+      <button class="emote-option" type="button" data-emote="fire" role="menuitem">🔥 燃起来!</button>
+    </div>
+    <div id="emote-bubble-near" class="emote-bubble emote-bubble-near" hidden></div>
+    <div id="emote-bubble-far" class="emote-bubble emote-bubble-far" hidden></div>
+
+    <!-- v1.4 15 秒交互式新手引导浮层（默认隐藏，仅跳过按钮可点击） -->
+    <div id="tutorial-overlay" class="tutorial-overlay" hidden>
+      <div class="tutorial-card">
+        <div class="tutorial-head">
+          <span id="tutorial-step" class="tutorial-step">第 1 / 3 步</span>
+          <button id="tutorial-skip-btn" class="tutorial-skip-btn" type="button">跳过引导</button>
+        </div>
+        <h3 id="tutorial-title" class="tutorial-title">走位移动</h3>
+        <p id="tutorial-desc" class="tutorial-desc">拖动摇杆、划屏或按 WASD，移动到接球位置。</p>
+        <div class="tutorial-progress-track"><div id="tutorial-progress" class="tutorial-progress-fill" style="width:0%"></div></div>
+      </div>
+    </div>
 
     <!-- 首页 -->
     <section id="home-screen" class="screen home-screen">
@@ -210,11 +235,22 @@
           <input id="setting-sensitivity" class="setting-range" type="range" min="0.7" max="1.5" step="0.1" value="1.0">
         </div>
 
+        <div class="setting-group setting-group-theme">
+          <div class="field-label">球馆主题</div>
+          <div class="setting-btn-row" role="group" aria-label="球馆主题">
+            <button class="btn btn-ghost is-selected" type="button" data-setting-theme="open" aria-pressed="true"><i class="theme-dot theme-dot-open" aria-hidden="true"></i>公开赛馆</button>
+            <button class="btn btn-ghost" type="button" data-setting-theme="neon" aria-pressed="false"><i class="theme-dot theme-dot-neon" aria-hidden="true"></i>东京霓虹</button>
+            <button class="btn btn-ghost" type="button" data-setting-theme="campus" aria-pressed="false"><i class="theme-dot theme-dot-campus" aria-hidden="true"></i>校园木馆</button>
+          </div>
+        </div>
+
         <div class="setting-group setting-toggles">
           <label class="setting-toggle"><span>智能走位微吸附</span><input id="setting-soft-assist" type="checkbox" checked></label>
           <label class="setting-toggle"><span>手机震动反馈</span><input id="setting-haptics" type="checkbox" checked></label>
+          <label class="setting-toggle"><span>球馆氛围音乐 (BGM)</span><input id="setting-bgm" type="checkbox" checked></label>
         </div>
 
+        <button id="replay-tutorial-btn" class="btn btn-ghost btn-block" type="button">重看 15 秒新手引导</button>
         <button id="close-settings-btn" class="btn btn-primary btn-block" type="button">完成</button>
       </div>
     </div>
@@ -233,11 +269,17 @@
           <div class="stat-item"><strong id="stat-parries">0</strong><span>极限弹反</span></div>
           <div class="stat-item"><strong id="stat-longest">0</strong><span>最长多拍</span></div>
         </div>
+        <div class="stats-grid stats-grid-speed">
+          <div class="stat-item stat-speed"><strong id="stat-avg-speed">0 km/h</strong><span>平均拍速</span></div>
+          <div class="stat-item stat-speed"><strong id="stat-max-speed">0 km/h</strong><span>最高球速</span></div>
+        </div>
         <div id="result-extra" class="result-extra" hidden></div>
+        <div id="result-rally-chart" class="result-rally-chart" hidden></div>
         <div class="result-actions">
           <button id="next-round-btn" class="btn btn-primary" type="button" hidden>晋级下一轮</button>
           <button id="rematch-btn" class="btn btn-primary" type="button">再来一局</button>
           <button id="back-home-btn" class="btn btn-ghost" type="button">返回首页</button>
+          <button id="copy-report-btn" class="btn btn-outline" type="button">复制战绩</button>
         </div>
       </div>
     </section>

@@ -27,6 +27,14 @@ import {
   getCombinedLoadoutStats, loadProfile, setLoadout, recordMatchResult
 } from './profile.js';
 
+const EMOTE_LABELS = { nice: '好球!', steady: '稳住!', again: '再来!', fire: '燃起来!' };
+const TUTORIAL_STEPS = [
+  { title: '走位移动', desc: '拖动摇杆、划屏或按 WASD，移动到接球位置。' },
+  { title: '挥拍回球', desc: '按下击球键或划屏出拍，试试把球打过网。' },
+  { title: '黄金重杀', desc: '抓住金光闪现的时机，按下重杀打出完美重杀！' }
+];
+const TUTORIAL_STEP_MS = 5000;
+
 let settings = loadSettings();
 let profile = loadProfile();
 
@@ -35,6 +43,13 @@ const renderer = createRenderer(canvas);
 const audio = createAudio();
 const ui = createUI({
   onSettingsChange: updateSettings,
+  onToggleBgm: () => {
+    audio.unlock();
+    updateSettings({ bgmEnabled: settings.bgmEnabled === false });
+  },
+  onEmote: sendEmote,
+  onReplayTutorial: replayTutorial,
+  onSkipTutorial: finishTutorial,
   onLoadoutChange: selectLoadout,
   onStartTournament: startTournament,
   onStartTraining: startTraining,
@@ -91,7 +106,11 @@ let posThrottle = 0;
 let hudThrottle = 0;
 let lastFrameTime = performance.now();
 let accumulator = 0;
-let stats = freshStats();
+let matchStats = freshStats();
+let emoteReplyTimer = null;
+let tutorial = null;
+let lastSqueakMs = -Infinity;
+let lastFastMove = null;
 
 function renderProfile() {
   ui.renderProfile(profile, getRankForPoints(profile.rankPoints));
@@ -116,6 +135,11 @@ function resetRally() {
   const nearStamina = nearPlayer.stamina;
   const farStamina = farPlayer.stamina;
   resetForServe(matchState, nearPlayer, farPlayer, shuttle);
+  lastFastMove = null;
+  if (tutorial?.step === 1) {
+    tutorial.x = nearPlayer.x;
+    tutorial.z = nearPlayer.z;
+  }
   if (mode === 'training') {
     nearPlayer.stamina = nearStamina;
     farPlayer.stamina = farStamina;
@@ -125,7 +149,7 @@ function resetRally() {
 }
 
 function freshStats() {
-  return { smashes: 0, perfects: 0, parries: 0, longestRally: 0 };
+  return { smashes: 0, perfects: 0, parries: 0, longestRally: 0, rallyHistory: [], speedSamples: [] };
 }
 
 function clamp(v, lo, hi) {
@@ -148,6 +172,86 @@ function safeCall(fn, ...args) {
     try { return fn(...args); } catch (_) { return undefined; }
   }
   return undefined;
+}
+
+function showEmote(side, key) {
+  if (mode === 'idle' || resultRecorded || !Object.hasOwn(EMOTE_LABELS, key)) return;
+  ui.showEmoteBubble?.(side, EMOTE_LABELS[key], renderer.projectPlayerHead?.(side));
+  audio.playEmote?.();
+}
+
+function sendEmote(key) {
+  if (mode === 'idle' || resultRecorded || !Object.hasOwn(EMOTE_LABELS, key)) return;
+  showEmote('near', key);
+  if (mode === 'online') {
+    safeCall(() => netClient?.sendEmote?.(key));
+  } else if (aiController && Math.random() < 0.55) {
+    clearTimeout(emoteReplyTimer);
+    emoteReplyTimer = setTimeout(() => {
+      const keys = Object.keys(EMOTE_LABELS);
+      showEmote('far', keys[Math.floor(Math.random() * keys.length)]);
+    }, 800);
+  }
+}
+
+function receiveEmote(data) {
+  if (mode !== 'online') return;
+  showEmote('far', typeof data === 'string' ? data : data?.key ?? data?.emote);
+}
+
+function cancelTutorial() {
+  if (!tutorial) return;
+  clearTimeout(tutorial.timer);
+  tutorial = null;
+  ui.hideTutorial?.();
+}
+
+function finishTutorial() {
+  if (!tutorial) return;
+  cancelTutorial();
+  updateSettings({ tutorialSeen: true });
+}
+
+function replayTutorial() {
+  if (mode === 'idle' || resultRecorded) {
+    startSinglePlayer();
+    if (tutorial) return;
+  }
+  startTutorial();
+}
+
+function startTutorial() {
+  cancelTutorial();
+  tutorial = { step: 1, start: performance.now(), x: nearPlayer.x, z: nearPlayer.z };
+  updateTutorial();
+}
+
+// 使用真实时间，慢动作不延长引导。掉帧时按原定截止时间补进度。
+function updateTutorial(hit = false) {
+  if (!tutorial) return;
+  const now = performance.now();
+  const moved = Math.hypot(nearPlayer.x - tutorial.x, nearPlayer.z - tutorial.z) > 0.6;
+  let completed = tutorial.step === 1 ? moved : hit;
+  while (completed || now >= tutorial.start + TUTORIAL_STEP_MS) {
+    if (tutorial.step === TUTORIAL_STEPS.length) return finishTutorial();
+    clearTimeout(tutorial.timer);
+    tutorial.timer = null;
+    tutorial.step++;
+    tutorial.start = Math.min(now, tutorial.start + TUTORIAL_STEP_MS);
+    completed = false;
+  }
+  const elapsed = now - tutorial.start;
+  if (!tutorial.timer) {
+    tutorial.timer = setTimeout(() => {
+      tutorial.timer = null;
+      updateTutorial();
+    }, TUTORIAL_STEP_MS - elapsed);
+  }
+  const { step } = tutorial;
+  ui.showTutorial?.({
+    step, total: TUTORIAL_STEPS.length, ...TUTORIAL_STEPS[step - 1],
+    progress: (step - 1 + elapsed / TUTORIAL_STEP_MS) / TUTORIAL_STEPS.length
+  });
 }
 
 function ensureNet() {
@@ -178,7 +282,7 @@ function ensureNet() {
       const rival = info.opponentName || info.rivalName || info.peerName || '线上对手';
       startMatch({ mode: 'online', difficulty: 'club', farName: rival, resetScore: true });
       ui.announce('比赛开始', 'serve');
-      if (info.score) applyAuthoritativeScore(info);
+      if (info.score) applyAuthoritativeScore(info, true);
     },
     onMatchAI: (data) => {
       const info = data && typeof data === 'object' ? data : {};
@@ -201,6 +305,8 @@ function ensureNet() {
       const hit = data.hit || data;
       applyRemoteHit(hit);
     },
+    onPeerEmote: receiveEmote,
+    onEmote: receiveEmote,
     onScoreUpdate: (data) => {
       if (!data) return;
       applyAuthoritativeScore(data);
@@ -248,6 +354,16 @@ function effectQuality(shotType, quality) {
 
 function showHit(player, shotType, quality, pos) {
   const q = effectQuality(shotType, quality);
+  // 发球、双方回击和联机同步均在首个物理步衰减之前采样。
+  const { x, y, z } = shuttle.vel;
+  const speed = Math.hypot(x, y, z);
+  if (Number.isFinite(speed)) {
+    matchStats.speedSamples.push(speed * 3.6);
+    if (shotType === 'smash' || q === 'burst' || (shotType === 'drive' && speed >= 35)) {
+      audio.playWhoosh?.(clamp(speed / 80, 0, 1));
+    }
+  }
+  if (player.side === 'near' && tutorial) updateTutorial(true);
   const stretched = Math.hypot(pos.x - player.x, pos.z - player.z) > 1.05;
   const poseHint = q === 'burst' ? 'jump_smash' : q === 'parry' || stretched ? 'dive_save'
     : shotType === 'smash' || q === 'perfect' ? 'jump_smash' : undefined;
@@ -270,13 +386,17 @@ function isMatchPoint() {
   return lead >= maxScore - 1 || (lead >= winScore - 1 && near !== far);
 }
 
-function cheerPoint(wasMatchPoint) {
+function recordPoint(scorer, wasMatchPoint) {
+  matchStats.rallyHistory.push(matchState.rallyCount);
+  const perfectWinner = scorer === shuttle.lastHitter && shuttle.shotType === 'smash'
+    && effectQuality(shuttle.shotType, shuttle.quality) === 'perfect';
+  if (matchState.rallyCount >= 6 || perfectWinner) audio.playCrowdCheer?.(0.9);
   const big = shuttle.shotType === 'smash' || shuttle.quality === 'burst' || shuttle.quality === 'perfect' ||
     wasMatchPoint || isMatchPoint() || matchState.phase === 'match_over';
   renderer.triggerAudienceCheer?.(big ? 1.2 : 0.7);
 }
 
-function applyAuthoritativeScore(data) {
+function applyAuthoritativeScore(data, initial = false) {
   if (mode !== 'online' || resultRecorded) return;
   const previousTotal = matchState.score.near + matchState.score.far;
   const wasMatchPoint = isMatchPoint();
@@ -289,9 +409,13 @@ function applyAuthoritativeScore(data) {
   if (data.phase) matchState.phase = data.phase;
   if (data.rallyCount !== undefined) matchState.rallyCount = data.rallyCount;
   // 本地已判分时，服务端确认同一分不再欢呼。
-  if (matchState.score.near + matchState.score.far > previousTotal) {
-    cheerPoint(wasMatchPoint);
+  const newPoint = matchState.score.near + matchState.score.far > previousTotal;
+  if (!initial && newPoint) {
+    recordPoint(data.scorer || matchState.server, wasMatchPoint);
     if (matchState.phase === 'point_over') scheduleNextServe();
+  }
+  if ((initial || newPoint) && matchState.phase === 'serve' && isMatchPoint()) {
+    audio.playMatchPointHeartbeat?.();
   }
   if (matchState.phase === 'match_over') {
     audio.playWhistle();
@@ -303,6 +427,7 @@ function applyAuthoritativeScore(data) {
 
 function applyRemoteHit(hit) {
   if (!hit || matchState.phase === 'match_over') return;
+  const before = matchState.rallyCount;
   const shotType = hit.quality === 'burst' ? 'burst' : hit.shotType || 'drive';
   const quality = hit.quality ?? (hit.isParry ? 1.2 : hit.isPerfect ? 1 : 0.6);
   const q = hit.isParry ? 'parry' : hit.isPerfect ? 'perfect' : effectQuality(shotType, quality);
@@ -319,12 +444,12 @@ function applyRemoteHit(hit) {
     shuttle.speed = Math.hypot(vel.vx, vel.vy, vel.vz);
     shuttle.touchedNet = false;
   } else {
-    safeCall(() => executeHit(shuttle, farPlayer, shotType, hit.aimX, performance.now(), matchState));
+    const res = safeCall(() => executeHit(shuttle, farPlayer, shotType, hit.aimX, performance.now(), matchState));
+    if (!res || res.ok === false) return;
   }
   if (hit.isServe || matchState.phase === 'serve') matchState.phase = 'rally';
-  const before = matchState.rallyCount;
   if (matchState.rallyCount === before) matchState.rallyCount += 1;
-  stats.longestRally = Math.max(stats.longestRally, matchState.rallyCount);
+  matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);
   matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
 
   const isParry = q === 'parry';
@@ -340,6 +465,10 @@ function applyRemoteHit(hit) {
 
 function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival = '对手', resetScore = true, round = null, challenge = null } = {}) {
   clearServeTimer();
+  clearTimeout(emoteReplyTimer);
+  cancelTutorial();
+  lastFastMove = null;
+  lastSqueakMs = -Infinity;
   bufferedShot = null;
   mode = newMode;
   tournamentRound = round;
@@ -361,7 +490,7 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   renderer.setPlayerColors('far', round?.opponentColor ?? 0xe11d48, 0xf8fafc);
   landing = null;
   hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
-  stats = freshStats();
+  matchStats = freshStats();
   accumulator = 0;
   slowMoStart = -Infinity;
   singleTimeMs = performance.now();
@@ -374,7 +503,9 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   ui.updateHUD({ score: matchState.score, server: matchState.server, rallyCount: 0, pingMs });
   controls.setVisible(true);
   audio.unlock();
+  audio.startBgm?.();
   audio.playWhistle();
+  if (mode === 'single' && !settings.tutorialSeen) startTutorial();
 }
 
 function startSinglePlayer(diffId) {
@@ -426,6 +557,8 @@ function finishMatch() {
   if (resultRecorded) return;
   resultRecorded = true;
   clearServeTimer();
+  clearTimeout(emoteReplyTimer);
+  cancelTutorial();
   controls.setVisible(false);
   const won = matchState.winner === 'near';
   const tournamentWon = won && tournamentRound?.index === TOURNAMENT_ROUNDS.length - 1;
@@ -443,7 +576,11 @@ function finishMatch() {
   else if (showNextRound) extraText = `${tournamentRound.name} 胜利 · ${extraText}`;
   else if (mode === 'daily') extraText = `${modeBadge()} ${won ? '已通关' : '未通关'} · ${extraText}`;
   else if (mode === 'training') extraText = `接杀特训 · 最高连击 ${bestTrainingStreak} · 生涯最佳 ${profile.bestTrainingStreak}`;
-  ui.showResult({ won, score: matchState.score, stats: summary, extraText, showNextRound });
+  const { avgSpeedKmh, maxSpeedKmh, rallyHistory } = summary;
+  ui.showResult({
+    won, score: matchState.score, stats: summary, extraText, showNextRound,
+    avgSpeedKmh, maxSpeedKmh, rallyHistory
+  });
 }
 
 function createOnlineRoom() {
@@ -476,6 +613,9 @@ function cancelWaiting() {
 
 function backHome() {
   clearServeTimer();
+  clearTimeout(emoteReplyTimer);
+  cancelTutorial();
+  audio.stopBgm?.();
   if (netClient) safeCall(() => netClient.leaveRoom());
   bufferedShot = null;
   mode = 'idle';
@@ -560,19 +700,19 @@ function attemptPlayerShot(shotType, aimX, force = false) {
   const isPerfect = effect === 'perfect';
 
   if (matchState.rallyCount === beforeRally) matchState.rallyCount += 1;
-  stats.longestRally = Math.max(stats.longestRally, matchState.rallyCount);
+  matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);
 
   if (effectiveShot === 'smash' && matchState.stats.nearSmashes === beforeStats.nearSmashes) {
     matchState.stats.nearSmashes += 1;
-    stats.smashes += 1;
+    matchStats.smashes += 1;
   }
   if (isPerfect && matchState.stats.nearPerfects === beforeStats.nearPerfects) {
     matchState.stats.nearPerfects += 1;
-    stats.perfects += 1;
+    matchStats.perfects += 1;
   }
   if (isParry && matchState.stats.nearParries === beforeStats.nearParries) {
     matchState.stats.nearParries += 1;
-    stats.parries += 1;
+    matchStats.parries += 1;
   }
   matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
 
@@ -600,14 +740,22 @@ const controls = createControls({
   onServe: () => doServe()
 });
 
-function applySettings() {
+function applySettings(previous) {
   controls.applySettings?.(settings);
   ui.applySettingsUI?.(settings);
+  if (!previous || previous.courtTheme !== settings.courtTheme) {
+    renderer.setTheme?.(settings.courtTheme || 'open');
+  }
+  if (!previous || previous.bgmEnabled !== settings.bgmEnabled) {
+    audio.setBgmEnabled?.(settings.bgmEnabled !== false);
+    ui.setBgmEnabled?.(settings.bgmEnabled !== false);
+  }
 }
 
 function updateSettings(patch) {
+  const previous = settings;
   settings = saveSettings(patch);
-  applySettings();
+  applySettings(previous);
   return { ...settings };
 }
 
@@ -622,8 +770,10 @@ function scheduleNextServe() {
     if (mode === 'idle' || matchState.phase === 'match_over') return;
     resetRally();
     audio.playWhistle();
-    if (isMatchPoint()) ui.announce('赛点', 'warn', 1000);
-    else if (matchState.server === 'near') ui.announce('我方发球', 'serve', 900);
+    if (isMatchPoint()) {
+      audio.playMatchPointHeartbeat?.();
+      ui.announce('赛点', 'warn', 1000);
+    } else if (matchState.server === 'near') ui.announce('我方发球', 'serve', 900);
     else ui.announce('对手准备发球', 'serve', 900);
   }, 1250);
 }
@@ -635,6 +785,7 @@ function handleLanded(result) {
   }
   if (matchState.phase === 'point_over' || matchState.phase === 'match_over') return;
   if (mode === 'training') {
+    matchStats.rallyHistory.push(matchState.rallyCount);
     if (shuttle.lastHitter === 'far') trainingStreak = 0;
     matchState.server = 'far';
     resetRally();
@@ -643,9 +794,9 @@ function handleLanded(result) {
   const wasMatchPoint = isMatchPoint();
   const point = resolvePoint(matchState, result, shuttle);
   if (!point) return;
-  cheerPoint(wasMatchPoint);
+  recordPoint(point.scorer, wasMatchPoint);
   matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
-  stats.longestRally = Math.max(stats.longestRally, matchState.rallyCount);
+  matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);
   matchState.phase = point.matchOver ? 'match_over' : 'point_over';
 
   const mine = point.scorer === 'near';
@@ -670,6 +821,18 @@ function handleLanded(result) {
   }
 }
 
+function checkDirectionChange(now) {
+  const { vx, vz } = nearPlayer;
+  const speed = Math.hypot(vx, vz);
+  // 允许摇杆短暂经过中心，只在速度方向反转超过 120° 时触发。
+  if (lastFastMove && now - lastFastMove.time <= 150 && now - lastSqueakMs >= 450
+      && speed > 1 && vx * lastFastMove.vx + vz * lastFastMove.vz < -0.5 * speed * lastFastMove.speed) {
+    audio.playShoeSqueak?.(0.65);
+    lastSqueakMs = now;
+  }
+  if (speed >= 3) lastFastMove = { vx, vz, speed, time: now };
+}
+
 function stepSimulation(dt, now) {
   const move = controls.getMoveVector();
   let { x: moveX, z: moveZ } = move;
@@ -677,7 +840,11 @@ function stepSimulation(dt, now) {
     ({ moveX, moveZ } = applySoftMoveAssist(nearPlayer, move.x, move.z, shuttle, landing));
   }
   updatePlayerStamina(nearPlayer, moveX, moveZ, dt);
-  if (moveX !== 0 || moveZ !== 0) updatePlayerMovement(nearPlayer, moveX, moveZ, dt);
+  if (moveX !== 0 || moveZ !== 0) {
+    updatePlayerMovement(nearPlayer, moveX, moveZ, dt);
+    checkDirectionChange(performance.now());
+  }
+  if (tutorial) updateTutorial();
 
   if (aiController) {
     const cmd = aiController.update(dt, farPlayer, nearPlayer, shuttle, matchState, now);
@@ -692,7 +859,7 @@ function stepSimulation(dt, now) {
           const res = executeHit(shuttle, farPlayer, cmd.shotType || hw.recommendedShot || 'drive', cmd.aimX, now, matchState);
           if (res && res.ok !== false) {
             if (matchState.rallyCount === beforeRally) matchState.rallyCount += 1;
-            stats.longestRally = Math.max(stats.longestRally, matchState.rallyCount);
+            matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);
             matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
             const q = res.quality || 0.6;
             showHit(farPlayer, res.shotType || cmd.shotType, q, res.pos || shuttle.pos);
@@ -826,7 +993,11 @@ function getState() {
     maxScore: matchState.maxScore,
     score: { near: matchState.score.near, far: matchState.score.far },
     rallyCount: matchState.rallyCount,
-    matchStats: { ...matchState.stats },
+    matchStats: {
+      ...matchState.stats,
+      rallyHistory: [...matchStats.rallyHistory],
+      speedSamples: [...matchStats.speedSamples]
+    },
     stats: getMatchStats(),
     hitstopMs: lastHitstopMs,
     nearPlayer: { ...nearPlayer },
@@ -847,14 +1018,20 @@ function getState() {
 }
 
 function getMatchStats() {
+  const { speedSamples, rallyHistory } = matchStats;
+  const totalSpeed = speedSamples.reduce((sum, speed) => sum + speed, 0);
   return {
+    avgSpeedKmh: speedSamples.length ? totalSpeed / speedSamples.length : 0,
+    maxSpeedKmh: Math.max(0, ...speedSamples),
+    rallyHistory: [...rallyHistory],
+    speedSamples: [...speedSamples],
     nearSmashes: matchState.stats.nearSmashes || 0,
     nearPerfects: matchState.stats.nearPerfects || 0,
     nearParries: matchState.stats.nearParries || 0,
-    longestRally: Math.max(matchState.stats.longestRally || 0, stats.longestRally),
-    smashes: stats.smashes || matchState.stats.nearSmashes || 0,
-    perfects: stats.perfects || matchState.stats.nearPerfects || 0,
-    parries: stats.parries || matchState.stats.nearParries || 0,
+    longestRally: Math.max(matchState.stats.longestRally || 0, matchStats.longestRally),
+    smashes: matchStats.smashes || matchState.stats.nearSmashes || 0,
+    perfects: matchStats.perfects || matchState.stats.nearPerfects || 0,
+    parries: matchStats.parries || matchState.stats.nearParries || 0,
     rallyCount: matchState.rallyCount,
     score: { near: matchState.score.near, far: matchState.score.far }
   };

@@ -1524,3 +1524,306 @@ button { cursor: pointer; }
   #hit-feedback, .hit-feedback { right: max(20px, calc(50% - 300px)); }
   .panel { max-width: 460px; margin: 0 auto; }
 }
+
+/* ==================================================================
+   v1.4 新增：快捷表情 / 球馆主题 / BGM 开关 / 新手引导 / 战报增强
+   （适配 390×844 竖屏与 1280×720 宽屏，浮层不遮挡球场中心与操控区）
+   ================================================================== */
+
+/* -------- HUD 音乐 / 表情按钮 -------- */
+#hud-bgm-btn { font-size: 14px; font-weight: 900; }
+#hud-emote-btn { font-size: 12.5px; }
+.hud-icon-btn.is-active {
+  color: #a9ffd6;
+  border-color: rgba(61, 240, 166, 0.62);
+  background: rgba(10, 61, 44, 0.85);
+  box-shadow: 0 0 12px rgba(18, 217, 138, 0.38);
+}
+
+/* -------- 快捷表情弹窗条（默认 hidden，锚定 HUD 操作栏右下方） -------- */
+.emote-picker {
+  position: absolute;
+  top: calc(var(--safe-top) + 70px);
+  right: 10px;
+  z-index: 48;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px;
+  border-radius: 16px;
+  background: linear-gradient(165deg, rgba(14, 51, 82, 0.95), rgba(6, 22, 38, 0.96));
+  border: 1px solid rgba(94, 201, 224, 0.32);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(10px);
+  transform-origin: top right;
+  animation: emote-picker-pop 0.24s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.emote-picker::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: 30px;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: #0e3352;
+  border-top: 1px solid rgba(94, 201, 224, 0.4);
+  border-left: 1px solid rgba(94, 201, 224, 0.4);
+  transform: rotate(45deg);
+}
+.emote-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(120, 178, 210, 0.3);
+  background: rgba(18, 55, 85, 0.66);
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+  transition: transform 0.1s ease, border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.emote-option:active { transform: scale(0.9); }
+.emote-option[data-emote="nice"]   { color: #b8ffe2; border-color: rgba(61, 240, 166, 0.5);   background: rgba(10, 84, 58, 0.55); }
+.emote-option[data-emote="steady"] { color: #c2f2ff; border-color: rgba(75, 232, 255, 0.5);   background: rgba(10, 64, 92, 0.6); }
+.emote-option[data-emote="again"]  { color: #e2d4ff; border-color: rgba(179, 136, 255, 0.55); background: rgba(58, 42, 105, 0.6); }
+.emote-option[data-emote="fire"]   { color: #ffe3a6; border-color: rgba(255, 184, 48, 0.55);  background: rgba(96, 60, 14, 0.62); }
+@keyframes emote-picker-pop {
+  0% { opacity: 0; transform: scale(0.6) translateY(-8px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* -------- 浮动表情气泡（JS 按球员头部投影内联定位，底部小三角 + 弹出动画） -------- */
+.emote-bubble {
+  position: absolute;
+  left: 50%;
+  z-index: 46;
+  pointer-events: none;
+  max-width: 64vw;
+  padding: 7px 14px;
+  border-radius: 14px;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: #f4fbff;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+  background: linear-gradient(165deg, rgba(16, 56, 88, 0.94), rgba(7, 27, 46, 0.95));
+  border: 1px solid rgba(94, 201, 224, 0.42);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45), 0 0 18px rgba(75, 232, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(8px);
+  transform: translate(-50%, -100%);
+  animation: emote-bubble-pop 0.3s cubic-bezier(0.2, 1.5, 0.4, 1), emote-bubble-float 1.9s ease-in-out 0.3s infinite alternate;
+}
+.emote-bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  width: 11px;
+  height: 11px;
+  margin-left: -5.5px;
+  background: #082036;
+  border-right: 1px solid rgba(94, 201, 224, 0.42);
+  border-bottom: 1px solid rgba(94, 201, 224, 0.42);
+  transform: rotate(45deg);
+  border-radius: 0 0 3px 0;
+}
+.emote-bubble-near { top: 62%; }
+.emote-bubble-far { top: 30%; }
+@keyframes emote-bubble-pop {
+  0%   { opacity: 0; transform: translate(-50%, -100%) translateY(10px) scale(0.55); }
+  62%  { opacity: 1; transform: translate(-50%, -100%) translateY(-3px) scale(1.09); }
+  100% { opacity: 1; transform: translate(-50%, -100%) translateY(0) scale(1); }
+}
+@keyframes emote-bubble-float {
+  from { transform: translate(-50%, -100%) translateY(0) scale(1); }
+  to   { transform: translate(-50%, -100%) translateY(-3px) scale(1); }
+}
+
+/* -------- 15 秒交互式新手引导浮层（整体 pointer-events: none，仅跳过按钮可点） -------- */
+#tutorial-overlay,
+.tutorial-overlay {
+  position: absolute;
+  top: calc(var(--safe-top) + 76px);
+  left: 50%;
+  z-index: 47;
+  width: min(320px, calc(100vw - 24px));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.tutorial-overlay.is-visible .tutorial-card {
+  animation: tutorial-card-in 0.34s cubic-bezier(0.2, 1.3, 0.4, 1);
+}
+.tutorial-card {
+  padding: 11px 13px 12px;
+  border-radius: 16px;
+  background: linear-gradient(165deg, rgba(13, 47, 76, 0.9), rgba(6, 22, 38, 0.93));
+  border: 1px solid rgba(94, 201, 224, 0.38);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.52), 0 0 26px rgba(75, 232, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(10px);
+}
+.tutorial-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+.tutorial-step {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  color: var(--cyan-400);
+  background: rgba(75, 232, 255, 0.12);
+  border: 1px solid rgba(75, 232, 255, 0.34);
+  font-variant-numeric: tabular-nums;
+}
+#tutorial-skip-btn,
+.tutorial-skip-btn {
+  pointer-events: auto;
+  padding: 3px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(120, 178, 210, 0.34);
+  background: rgba(18, 55, 85, 0.72);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  transition: transform 0.1s ease, color 0.14s ease, border-color 0.14s ease;
+}
+#tutorial-skip-btn:active { transform: scale(0.94); color: var(--text-main); border-color: rgba(148, 190, 216, 0.6); }
+#tutorial-title,
+.tutorial-title { margin: 0 0 3px; font-size: 14.5px; font-weight: 900; letter-spacing: 0.05em; color: #ffffff; }
+#tutorial-desc,
+.tutorial-desc { margin: 0 0 10px; font-size: 11.5px; line-height: 1.55; color: var(--text-dim); }
+.tutorial-progress-track {
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(3, 15, 28, 0.85);
+  border: 1px solid rgba(120, 178, 210, 0.22);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+#tutorial-progress,
+.tutorial-progress-fill {
+  display: block;
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--emerald-500), var(--cyan-400) 62%, var(--amber-400));
+  box-shadow: 0 0 8px rgba(75, 232, 255, 0.5);
+  transition: width 0.25s linear;
+}
+@keyframes tutorial-card-in {
+  0% { opacity: 0; transform: translateY(-10px) scale(0.92); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* -------- 设置弹窗：球馆主题 / BGM 开关 / 重看引导 -------- */
+.setting-group-theme .setting-btn-row .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 6px 4px;
+}
+.theme-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.18);
+}
+.theme-dot-open   { background: linear-gradient(135deg, #3df0a6, #4be8ff); }
+.theme-dot-neon   { background: linear-gradient(135deg, #ff2d95, #22d3ee); }
+.theme-dot-campus { background: linear-gradient(135deg, #ffc957, #b45309); }
+#replay-tutorial-btn { margin-bottom: 8px; }
+
+/* -------- 结算战报：速度数据 / 多拍趋势图 / 复制战绩 -------- */
+.stats-grid-speed { margin-bottom: 12px; }
+.stat-speed {
+  border-color: rgba(94, 201, 224, 0.26);
+  background: linear-gradient(165deg, rgba(10, 42, 66, 0.75), rgba(3, 15, 28, 0.66));
+}
+.stat-speed strong { font-size: 18px; letter-spacing: 0.01em; white-space: nowrap; }
+#stat-avg-speed { color: var(--cyan-400); text-shadow: 0 0 12px rgba(75, 232, 255, 0.4); }
+#stat-max-speed { color: var(--amber-400); text-shadow: 0 0 12px rgba(255, 184, 48, 0.45); }
+
+#result-rally-chart,
+.result-rally-chart {
+  position: relative;
+  margin: 0 0 14px;
+  padding: 12px 14px 4px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(3, 15, 28, 0.6), rgba(18, 55, 85, 0.35));
+  border: 1px solid rgba(120, 178, 210, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.rally-chart-title { color: var(--text-dim); letter-spacing: 0.06em; }
+.rally-chart-bars { min-height: 44px; }
+.rally-bar { min-width: 2px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
+
+#copy-report-btn { grid-column: 1 / -1; min-height: 40px; }
+.result-actions textarea {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin-top: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(61, 240, 166, 0.42);
+  background: rgba(3, 15, 28, 0.72);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  resize: none;
+  user-select: text;
+}
+
+/* -------- v1.4 响应式微调 -------- */
+@media (max-width: 420px) {
+  .emote-picker { top: calc(var(--safe-top) + 68px); right: 8px; padding: 6px; gap: 4px; }
+  .emote-picker::before { right: 26px; }
+  .emote-option { padding: 5px 9px; font-size: 11px; gap: 3px; }
+  .emote-bubble { font-size: 13px; padding: 6px 12px; }
+  .tutorial-overlay, #tutorial-overlay { top: calc(var(--safe-top) + 70px); }
+  .tutorial-card { padding: 9px 11px 10px; }
+  #tutorial-desc, .tutorial-desc { margin-bottom: 8px; }
+  .stat-speed strong { font-size: 16.5px; }
+}
+@media (max-width: 360px) {
+  .emote-picker { flex-wrap: wrap; justify-content: flex-end; max-width: calc(100vw - 16px); }
+}
+@media (max-height: 700px) {
+  .tutorial-overlay, #tutorial-overlay { top: calc(var(--safe-top) + 70px); width: min(300px, calc(100vw - 20px)); }
+  .tutorial-card { padding: 8px 11px 9px; }
+  .tutorial-head { margin-bottom: 5px; }
+  #tutorial-desc, .tutorial-desc { margin-bottom: 7px; font-size: 11px; }
+  .emote-picker { top: calc(var(--safe-top) + 64px); }
+  .emote-bubble { font-size: 12.5px; padding: 5px 10px; }
+}
+@media (min-aspect-ratio: 85/100) and (min-width: 700px) {
+  .emote-picker { top: calc(var(--safe-top) + 82px); right: max(10px, calc(50% - 298px)); padding: 8px; gap: 6px; }
+  .emote-picker::before { right: 36px; }
+  .emote-option { font-size: 12px; padding: 6px 12px; }
+  .emote-bubble { font-size: 15px; }
+  .tutorial-overlay, #tutorial-overlay { top: calc(var(--safe-top) + 86px); width: 360px; }
+  .tutorial-card { padding: 12px 15px 13px; }
+  .tutorial-skip-btn, #tutorial-skip-btn { font-size: 12px; }
+  .tutorial-title, #tutorial-title { font-size: 15px; }
+  .tutorial-desc, #tutorial-desc { font-size: 12px; }
+  .result-card { max-width: 420px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .emote-picker,
+  .emote-bubble,
+  .tutorial-overlay.is-visible .tutorial-card { animation: none; }
+  #tutorial-progress,
+  .tutorial-progress-fill { transition: none; }
+}

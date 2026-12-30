@@ -1,22 +1,48 @@
 // 纯 Web Audio API 合成音效，无外部音频资源
-const SHOT_PROFILES = {
-  clear: { pitch: 1260, bright: 4200, decay: 0.14, body: 540, gain: 0.40 },
-  drive: { pitch: 1010, bright: 3500, decay: 0.095, body: 440, gain: 0.44 },
-  drop:  { pitch: 760,  bright: 2400, decay: 0.075, body: 330, gain: 0.34 },
-  smash: { pitch: 1640, bright: 5600, decay: 0.11, body: 200, gain: 0.56 },
-  serve: { pitch: 910,  bright: 2900, decay: 0.085, body: 380, gain: 0.35 }
-};
-
 const MUTE_KEY = 'shuttle-blade-muted';
+const BGM_KEY = 'shuttle-blade-bgm-enabled';
+const BGM_GAIN = 0.12;
+const STEP = 60 / 112 / 2; // 112 BPM，八分音符
+// Dm9 / Bbmaj7 / Fadd9 / C6，低音与上方和弦分开编排
+const CHORDS = [
+  [73.42, 220, 261.63, 329.63, 349.23],
+  [58.27, 220, 233.08, 293.66, 349.23],
+  [87.31, 196, 220, 261.63, 349.23],
+  [65.41, 196, 220, 261.63, 329.63]
+];
+
+function level(value, max = 1, fallback = 1) {
+  return Number.isFinite(value) ? Math.max(0, Math.min(max, value)) : fallback;
+}
+
+function parseQuality(raw) {
+  const numeric = typeof raw === 'number' ? raw : raw?.value;
+  const value = level(numeric, 1.3, raw === 'parry' ? 1.2 : raw === 'perfect' ? 1 : 0.5);
+  const parry = raw === 'parry' || !!raw?.parry || value >= 1.15;
+  const perfect = parry || raw === 'perfect' || !!raw?.perfect || value >= 0.88;
+  return { value, perfect, parry };
+}
 
 export function createAudio() {
   let ctx = null;
   let master = null;
+  let whiteNoise = null;
   let muted = false;
-  try { muted = localStorage.getItem(MUTE_KEY) === '1'; } catch (_) { /* ignore */ }
+  let bgmEnabled = true;
+  let bgmRequested = true;
+  let bgmBus = null;
+  let timer = null;
+  let unlocked = false;
+
+  try {
+    muted = localStorage.getItem(MUTE_KEY) === '1';
+    const saved = localStorage.getItem(BGM_KEY);
+    bgmEnabled = saved !== '0' && saved !== 'false';
+  } catch (_) { /* 隐私模式下使用内存设置 */ }
 
   function ensureContext() {
     if (ctx) return ctx;
+    if (typeof window === 'undefined') return null;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return null;
     try {
@@ -24,121 +50,174 @@ export function createAudio() {
       master = ctx.createGain();
       master.gain.value = muted ? 0 : 0.85;
       master.connect(ctx.destination);
+      ctx.onstatechange = syncBgm;
     } catch (_) {
       ctx = null;
     }
     return ctx;
   }
 
+  // 旧接口可在手势解锁的同一帧排入哨声、击球等，保留原有行为。
   function ready() {
-    const c = ensureContext();
-    if (!c || muted) return null;
+    const c = muted ? null : ensureContext();
+    if (!c || c.state === 'closed') return null;
     if (c.state === 'suspended') c.resume().catch(() => {});
     return c;
   }
 
-  function noiseBuffer(c, duration) {
-    const len = Math.max(1, Math.floor(c.sampleRate * duration));
-    const buf = c.createBuffer(1, len, c.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-    return buf;
+  // 新增的环境音不尝试自行解锁，也不积压暂停期间的事件。
+  function active() {
+    return unlocked && !muted && ctx.state === 'running' ? ctx : null;
+  }
+
+  function unlock() {
+    const c = ensureContext();
+    if (!c || c.state === 'closed') return;
+    if (c.state === 'suspended' || c.state === 'interrupted') {
+      c.resume().then(syncBgm).catch(() => {});
+    }
+    if (!unlocked) {
+      unlocked = true;
+      // 移动端首次手势需启动一个音源。
+      const pulse = c.createOscillator();
+      const silent = c.createGain();
+      silent.gain.value = 0;
+      pulse.connect(silent).connect(master);
+      pulse.start();
+      pulse.stop(c.currentTime + 0.01);
+    }
+    syncBgm();
+  }
+
+  // 振荡器和滤波噪声共用包络。hold 用于延长和弦、人声和气流的主体。
+  function envelope(c, node, { start, duration, gain, attack = 0.003, hold = 0, bus = master }) {
+    const g = c.createGain();
+    g.gain.setValueAtTime(0, start);
+    g.gain.linearRampToValueAtTime(gain, start + attack);
+    if (hold) g.gain.linearRampToValueAtTime(gain * 0.72, start + attack + hold);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    node.connect(g).connect(bus);
+  }
+
+  function sweep(param, { freq, endFreq = freq, start, duration, glide = duration }) {
+    param.setValueAtTime(freq, start);
+    if (endFreq !== freq) param.exponentialRampToValueAtTime(endFreq, start + glide);
   }
 
   function tone(c, opts) {
-    const {
-      freq, endFreq = freq, start = c.currentTime, duration = 0.1,
-      gain = 0.2, type = 'sine', attack = 0.003
-    } = opts;
     const osc = c.createOscillator();
-    const g = c.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(20, freq), start);
-    if (endFreq !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), start + duration);
-    g.gain.setValueAtTime(0.0001, start);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, gain), start + attack);
-    g.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-    osc.connect(g).connect(master);
-    osc.start(start);
-    osc.stop(start + duration + 0.02);
+    osc.type = opts.type || 'sine';
+    sweep(osc.frequency, opts);
+    envelope(c, osc, opts);
+    osc.start(opts.start);
+    osc.stop(opts.start + opts.duration);
   }
 
   function noise(c, opts) {
-    const {
-      start = c.currentTime, duration = 0.08, gain = 0.2,
-      filter = 'bandpass', freq = 2000, endFreq = freq, q = 1.2, attack = 0.002
-    } = opts;
+    // 复用同一段白噪声，每个音源随机取样，避免鼓点和掌声反复分配缓冲区。
+    if (!whiteNoise) {
+      whiteNoise = c.createBuffer(1, c.sampleRate * 3, c.sampleRate);
+      const data = whiteNoise.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
     const src = c.createBufferSource();
-    src.buffer = noiseBuffer(c, duration + 0.02);
-    const biquad = c.createBiquadFilter();
-    biquad.type = filter;
-    biquad.Q.value = q;
-    biquad.frequency.setValueAtTime(Math.max(30, freq), start);
-    if (endFreq !== freq) biquad.frequency.exponentialRampToValueAtTime(Math.max(30, endFreq), start + duration);
-    const g = c.createGain();
-    g.gain.setValueAtTime(0.0001, start);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, gain), start + attack);
-    g.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-    src.connect(biquad).connect(g).connect(master);
-    src.start(start);
-    src.stop(start + duration + 0.02);
+    src.buffer = whiteNoise;
+    const filter = c.createBiquadFilter();
+    filter.type = opts.filter || 'bandpass';
+    filter.Q.value = opts.q ?? 1.2;
+    sweep(filter.frequency, opts);
+    src.connect(filter);
+    envelope(c, filter, opts);
+    src.start(opts.start, Math.random() * (whiteNoise.duration - opts.duration));
+    src.stop(opts.start + opts.duration);
   }
 
-  function parseQuality(raw) {
-    let value = 0.5;
-    let perfect = false;
-    let parry = false;
-    if (typeof raw === 'number' && Number.isFinite(raw)) {
-      value = Math.max(0, Math.min(1.3, raw));
-      perfect = value >= 0.88;
-      parry = value >= 1.15;
-    } else if (typeof raw === 'string') {
-      parry = raw === 'parry';
-      perfect = raw === 'perfect' || parry;
-      value = parry ? 1.2 : perfect ? 1.0 : 0.5;
-    } else if (raw && typeof raw === 'object') {
-      value = typeof raw.value === 'number' ? raw.value : 0.5;
-      perfect = !!raw.perfect || value >= 0.88;
-      parry = !!raw.parry || value >= 1.15;
-    }
-    return { value, perfect, parry };
+  function whoosh(c, start, speed) {
+    const duration = 0.34 - 0.075 * speed;
+    noise(c, {
+      start, duration, gain: 0.21 * speed, attack: duration * 0.21, hold: duration * 0.19,
+      freq: 1700 + 1250 * speed, endFreq: 380, glide: duration * 0.74, q: 0.85
+    });
+  }
+
+  function playWhoosh(speed = 1) {
+    const c = active();
+    const power = level(speed, 2);
+    if (c && power) whoosh(c, c.currentTime, power);
   }
 
   function playHit(shotType, quality) {
     const c = ready();
     if (!c) return;
-    const p = SHOT_PROFILES[shotType] || SHOT_PROFILES.drive;
-    const q = parseQuality(quality);
     const t = c.currentTime;
-    const boost = 1 + Math.min(0.35, q.value * 0.28);
-    const bright = p.bright * (1 + q.value * 0.35);
+    const { value, perfect, parry } = parseQuality(quality);
+    const power = 0.85 + value * 0.26;
+    const bright = 0.92 + value * 0.16;
+    const strike = (freq, endFreq, duration, gain, delay = 0, type = 'sine') =>
+      tone(c, { start: t + delay, freq: freq * bright, endFreq, duration, gain: gain * power, type });
+    const snap = (freq, duration, gain) =>
+      noise(c, { start: t, freq: freq * bright, endFreq: freq * 0.5, duration, gain: gain * power, attack: 0.001 });
 
-    // 清脆羽线击球瞬态：窄带噪声 + 高频谐波
-    noise(c, { start: t, duration: 0.045 + p.decay * 0.25, gain: 0.34 * p.gain * boost, filter: 'bandpass', freq: bright, endFreq: bright * 0.55, q: 1.6 });
-    noise(c, { start: t, duration: 0.022, gain: 0.24 * p.gain, filter: 'highpass', freq: bright * 0.9, q: 0.7 });
-    tone(c, { freq: p.pitch * boost, endFreq: p.pitch * 0.74, start: t, duration: p.decay, gain: 0.22 * p.gain, type: 'triangle' });
-    tone(c, { freq: p.pitch * 2.02 * boost, endFreq: p.pitch * 1.65, start: t, duration: p.decay * 0.62, gain: 0.10 * p.gain, type: 'sine' });
-    // 拍面低频共鸣
-    tone(c, { freq: p.body, endFreq: p.body * 0.62, start: t, duration: p.decay * 0.9, gain: 0.18 * p.gain, type: 'sine' });
-
-    if (shotType === 'smash' && q.perfect && !q.parry) {
-      // 完美重杀：爆破风声 + 低频冲击
-      noise(c, { start: t, duration: 0.32, gain: 0.42, filter: 'bandpass', freq: 3200, endFreq: 420, q: 0.8, attack: 0.008 });
-      noise(c, { start: t + 0.01, duration: 0.22, gain: 0.22, filter: 'highpass', freq: 1400, endFreq: 600, q: 0.6 });
-      tone(c, { freq: 130, endFreq: 44, start: t, duration: 0.26, gain: 0.5, type: 'sine', attack: 0.004 });
-      tone(c, { freq: 2100, endFreq: 2900, start: t + 0.015, duration: 0.2, gain: 0.08, type: 'sine' });
+    switch (shotType) {
+      case 'clear':
+        // 绷线高频瞬态，轻微错开的回弹泛音。
+        snap(5100, 0.065, 0.21);
+        strike(1480, 1100, 0.15, 0.105, 0, 'triangle');
+        strike(2980, 2510, 0.12, 0.056);
+        strike(570, 360, 0.14, 0.09);
+        strike(1190, 1320, 0.24, 0.056, 0.029);
+        break;
+      case 'drop':
+        // 切削摩擦之后是短促木腔双共振。
+        noise(c, { start: t, freq: 2700 * bright, endFreq: 1250, q: 2.8, attack: 0.012, duration: 0.085, gain: 0.087 * power });
+        strike(680, 515, 0.065, 0.056, 0.008, 'triangle');
+        strike(345, 270, 0.105, 0.068, 0.012);
+        break;
+      case 'serve':
+        snap(2900, 0.046, 0.13);
+        strike(910, 675, 0.085, 0.085, 0, 'triangle');
+        strike(380, 235, 0.08, 0.07);
+        break;
+      case 'smash': {
+        const force = parry ? 1.42 : perfect ? 1.28 : 1;
+        snap(5800, 0.055, 0.29);
+        strike(1720, 980, 0.1, 0.11, 0, 'triangle');
+        strike(236, 72, 0.16, 0.24);
+        tone(c, { start: t + 0.006, freq: 125, endFreq: 43, glide: 0.09, duration: 0.26 * force, gain: 0.23 * force });
+        whoosh(c, t + 0.009, 1.15 * force);
+        if (perfect) {
+          noise(c, { start: t + 0.017, freq: 2600, endFreq: 280, q: 0.65, duration: 0.34, gain: 0.22 * force });
+          strike(2050, 2980, 0.2, 0.06, 0.021);
+        }
+        break;
+      }
+      case 'burst':
+        // 上扬聚能、延迟爆破与非整数倍的金属滑音。
+        noise(c, { start: t, freq: 440, endFreq: 6100, glide: 0.09, duration: 0.21, gain: 0.32, attack: 0.07 });
+        strike(125, 640, 0.16, 0.19, 0, 'triangle');
+        tone(c, { start: t + 0.065, freq: 180, endFreq: 41, glide: 0.16, duration: 0.62, gain: 0.42 });
+        noise(c, { start: t + 0.065, freq: 4600, endFreq: 240, glide: 0.35, duration: 0.72, gain: 0.45, q: 0.6 });
+        [880, 1450, 2310, 3720].forEach((f, i) => {
+          tone(c, {
+            start: t + 0.048 + i * 0.009, freq: f * bright, endFreq: f * 1.82,
+            glide: 0.18, attack: 0.035, duration: 0.76 - i * 0.09, gain: 0.069 - i * 0.014
+          });
+        });
+        whoosh(c, t + 0.16, 1.65);
+        break;
+      case 'drive':
+      default:
+        snap(3100, 0.038, 0.18);
+        strike(960, 540, 0.072, 0.13, 0, 'triangle');
+        strike(390, 185, 0.094, 0.18);
+        strike(630, 840, 0.046, 0.063, 0.011);
     }
 
-    if (q.parry) {
-      // 极限弹反：金属清鸣（非谐波泛音簇）
-      const partials = [1860, 2940, 4430, 6180];
-      partials.forEach((f, i) => {
-        tone(c, {
-          freq: f, endFreq: f * 0.985, start: t + 0.002 * i,
-          duration: 0.52 - i * 0.07, gain: 0.115 - i * 0.02, type: 'sine', attack: 0.002
-        });
+    if (parry) {
+      [1860, 2940, 4430, 6180].forEach((f, i) => {
+        tone(c, { freq: f, endFreq: f * 0.985, start: t + 0.002 * i, duration: 0.52 - i * 0.07, gain: 0.084 - i * 0.016 });
       });
-      noise(c, { start: t, duration: 0.22, gain: 0.28, filter: 'highpass', freq: 2600, q: 0.9 });
+      noise(c, { start: t, duration: 0.16, gain: 0.15, filter: 'highpass', freq: 2600, q: 0.9 });
     }
   }
 
@@ -205,68 +284,175 @@ export function createAudio() {
     });
   }
 
-  function playCheer() {
-    const c = ready();
+  function playShoeSqueak(intensity = 0.6) {
+    const c = active();
+    const power = level(intensity, 1, 0.6);
+    if (!c || !power) return;
+    const start = c.currentTime;
+    const duration = 0.07 + 0.06 * power;
+    const freq = 1120 + 340 * power + Math.random() * 110;
+    tone(c, {
+      start, freq, endFreq: freq * 1.46, glide: duration * 0.52, duration,
+      attack: 0.009, hold: duration * 0.32, gain: 0.051 * power
+    });
+    noise(c, { start, freq: freq * 1.8, endFreq: freq, duration, attack: 0.012, q: 7, gain: 0.19 * power });
+  }
+
+  function playMatchPointHeartbeat() {
+    const c = active();
     if (!c) return;
     const t = c.currentTime;
-    // 观众欢呼声浪 + 掌声脉冲
-    noise(c, { start: t, duration: 1.7, gain: 0.24, filter: 'bandpass', freq: 700, endFreq: 1350, q: 0.55, attack: 0.28 });
-    noise(c, { start: t + 0.15, duration: 1.35, gain: 0.12, filter: 'highpass', freq: 1800, q: 0.7, attack: 0.2 });
-    [330, 392, 494, 587].forEach((f, i) => {
-      const osc = c.createOscillator();
-      const g = c.createGain();
-      const lfo = c.createOscillator();
-      const lfoGain = c.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(f * 0.92, t + 0.05 * i);
-      osc.frequency.linearRampToValueAtTime(f * 1.08, t + 0.9);
-      const lp = c.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.value = 900;
-      lfo.frequency.value = 5.5 + i;
-      lfoGain.gain.value = 0.018;
-      lfo.connect(lfoGain).connect(g.gain);
-      g.gain.setValueAtTime(0.0001, t + 0.05 * i);
-      g.gain.linearRampToValueAtTime(0.028, t + 0.35 + 0.05 * i);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.65);
-      osc.connect(lp).connect(g).connect(master);
-      osc.start(t + 0.05 * i);
-      lfo.start(t + 0.05 * i);
-      osc.stop(t + 1.68);
-      lfo.stop(t + 1.68);
+    for (const [delay, freq, gain] of [[0, 94, 0.32], [0.19, 112, 0.22]]) {
+      const start = t + delay;
+      tone(c, { start, freq, endFreq: 46, glide: 0.09, duration: 0.28, gain, attack: 0.012 });
+      tone(c, { start, freq: freq * 2, endFreq: 105, duration: 0.12, gain: gain * 0.34, attack: 0.007 });
+    }
+  }
+
+  function playCrowdCheer(intensity = 1) {
+    const c = active();
+    const power = level(intensity, 1.5);
+    if (!c || !power) return;
+    const t = c.currentTime;
+    // 低频看台声、中频人声和高频掌声错峰涌起。
+    noise(c, { start: t, duration: 2.15, gain: 0.25 * power, freq: 340, endFreq: 560, q: 0.65, attack: 0.23, hold: 0.48 });
+    noise(c, { start: t + 0.07, duration: 1.9, gain: 0.21 * power, freq: 760, endFreq: 1460, q: 0.9, attack: 0.31, hold: 0.35 });
+    noise(c, { start: t + 0.15, duration: 1.56, gain: 0.064 * power, freq: 3100, endFreq: 2100, q: 0.8, attack: 0.28, hold: 0.29 });
+    [316, 381, 453, 543, 636].forEach((freq, i) => {
+      tone(c, {
+        start: t + 0.05 * i, freq, endFreq: freq * (1.12 + Math.random() * 0.16),
+        glide: 0.67, type: 'triangle', duration: 1.48, attack: 0.23, hold: 0.22, gain: 0.021 * power
+      });
     });
-    for (let i = 0; i < 10; i++) {
+    const count = Math.ceil(20 * power);
+    for (let i = 0; i < count; i++) {
+      const phase = (i + Math.random()) / count;
       noise(c, {
-        start: t + 0.12 + i * 0.13 + Math.random() * 0.04,
-        duration: 0.045, gain: 0.09 + Math.random() * 0.05,
-        filter: 'bandpass', freq: 1800 + Math.random() * 1800, q: 0.8
+        start: t + 0.1 + phase * 1.64, duration: 0.068, attack: 0.001,
+        gain: (0.04 + 0.12 * Math.sin(phase * Math.PI)) * power,
+        freq: 1200 + Math.random() * 2100, q: 0.85
       });
     }
   }
 
+  function playEmote() {
+    const c = active();
+    if (!c) return;
+    const t = c.currentTime;
+    tone(c, { start: t, freq: 530, endFreq: 1080, glide: 0.052, duration: 0.14, gain: 0.11, attack: 0.009 });
+    tone(c, { start: t + 0.06, freq: 1190, endFreq: 1580, glide: 0.04, duration: 0.13, gain: 0.052 });
+  }
+
+  function playUiClick() {
+    const c = active();
+    if (!c) return;
+    const start = c.currentTime;
+    tone(c, { start, freq: 1160, endFreq: 680, duration: 0.044, gain: 0.065, attack: 0.002 });
+    noise(c, { start, freq: 3000, duration: 0.022, gain: 0.049, attack: 0.001 });
+  }
+
+  function musicStep(c, bus, step, start) {
+    const beat = step % 8;
+    const [bass, ...chord] = CHORDS[Math.floor(step / 8)];
+    if (beat === 0) {
+      for (const freq of chord) {
+        tone(c, { bus, start, freq, duration: STEP * 9, attack: 0.19, hold: STEP * 6, gain: 0.079 });
+      }
+    }
+    if (beat === 0 || beat === 3 || beat === 4 || beat === 6) {
+      tone(c, {
+        bus, start, freq: beat === 3 ? bass * 1.5 : bass, type: 'triangle',
+        duration: STEP * 1.8, gain: 0.17, attack: 0.017, hold: 0.11
+      });
+    }
+    if (beat === 0 || beat === 4 || step === 27) {
+      tone(c, { bus, start, freq: 132, endFreq: 49, glide: 0.075, duration: 0.29, gain: 0.43, attack: 0.005 });
+    }
+    if (beat === 2 || beat === 6) {
+      noise(c, { bus, start, freq: 1800, endFreq: 910, q: 0.7, duration: 0.16, gain: 0.24 });
+      tone(c, { bus, start, freq: 205, endFreq: 140, duration: 0.13, gain: 0.085 });
+    }
+    if (beat % 2 === 1) {
+      noise(c, { bus, start, freq: 7100, q: 1.3, duration: beat === 7 ? 0.11 : 0.068, gain: 0.095 });
+      if (beat === 3 || beat === 7) {
+        tone(c, { bus, start, freq: chord[beat === 3 ? 1 : 2] * 2, attack: 0.012, duration: 0.38, gain: 0.058 });
+      }
+    }
+  }
+
+  // 每次播放有独立总线。停止时淡出已排入的音符，快速重启也不会重新放大旧和弦。
+  function syncBgm() {
+    const c = active();
+    if (!c || !bgmEnabled || !bgmRequested) {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+        bgmBus.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
+        bgmBus = null;
+      }
+      return;
+    }
+    if (timer !== null) return;
+
+    const bus = c.createGain();
+    bgmBus = bus;
+    bus.gain.value = 0;
+    bus.gain.setTargetAtTime(BGM_GAIN, c.currentTime, 0.09);
+    bus.connect(master);
+    let step = 0;
+    let next = c.currentTime + 0.025;
+    function schedule() {
+      const now = c.currentTime;
+      // 标签页恢复时跳过错过的节拍，不在同一帧补播。
+      if (next < now) {
+        const skipped = Math.ceil((now - next) / STEP);
+        next += skipped * STEP;
+        step = (step + skipped) % (CHORDS.length * 8);
+      }
+      while (next < now + 0.12) {
+        musicStep(c, bus, step, next);
+        next += STEP;
+        step = (step + 1) % (CHORDS.length * 8);
+      }
+    }
+    schedule();
+    timer = setInterval(schedule, 40);
+  }
+
   return {
-    unlock() {
-      const c = ensureContext();
-      if (!c) return;
-      if (c.state === 'suspended') c.resume().catch(() => {});
-      // 首次手势解锁：极短静音脉冲
-      const osc = c.createOscillator();
-      const g = c.createGain();
-      g.gain.value = 0.0001;
-      osc.connect(g).connect(master);
-      osc.start();
-      osc.stop(c.currentTime + 0.01);
-    },
+    unlock,
     playHit,
     playNet,
     playWhistle,
     playScore,
-    playCheer,
+    playCheer() { playCrowdCheer(); },
+    playShoeSqueak,
+    playWhoosh,
+    playMatchPointHeartbeat,
+    playCrowdCheer,
+    playEmote,
+    playUiClick,
     setMuted(value) {
       muted = !!value;
       if (master && ctx) master.gain.setTargetAtTime(muted ? 0 : 0.85, ctx.currentTime, 0.01);
+      syncBgm();
       try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch (_) { /* ignore */ }
     },
-    isMuted() { return muted; }
+    isMuted() { return muted; },
+    setBgmEnabled(enabled) {
+      bgmEnabled = !!enabled;
+      bgmRequested = bgmEnabled;
+      syncBgm();
+      try { localStorage.setItem(BGM_KEY, bgmEnabled ? '1' : '0'); } catch (_) { /* ignore */ }
+    },
+    isBgmEnabled() { return bgmEnabled; },
+    startBgm() {
+      bgmRequested = true;
+      syncBgm();
+    },
+    stopBgm() {
+      bgmRequested = false;
+      syncBgm();
+    }
   };
 }

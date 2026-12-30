@@ -34,7 +34,59 @@ function formatSensitivity(val) {
   return Math.abs(num - rounded1) < 0.005 ? `${num.toFixed(1)}x` : `${num.toFixed(2)}x`;
 }
 
+// 旧版首页可能仍在缓存中。仅补齐缺失的控件，优先使用页面提供的结构和样式。
+function ensureMatchUI() {
+  const hud = $('hud');
+  const mute = $('hud-mute-btn');
+  if (!$('hud-bgm-btn')) mute?.insertAdjacentHTML?.('beforebegin',
+    '<button id="hud-bgm-btn" class="hud-icon-btn" type="button" aria-label="背景音乐">♫</button>');
+  if (!$('hud-emote-btn')) mute?.insertAdjacentHTML?.('beforebegin',
+    '<button id="hud-emote-btn" class="hud-icon-btn" type="button" aria-label="表情" aria-expanded="false">☺</button>');
+  if (!$('emote-picker')) hud?.insertAdjacentHTML?.('beforeend', `
+    <div id="emote-picker" hidden style="position:absolute;top:calc(100% + 6px);right:0;display:flex;gap:4px;padding:6px;background:var(--navy-900);border-radius:12px">
+      <button type="button" class="btn btn-small btn-ghost" data-emote="nice">好球!</button>
+      <button type="button" class="btn btn-small btn-ghost" data-emote="steady">稳住!</button>
+      <button type="button" class="btn btn-small btn-ghost" data-emote="again">再来!</button>
+      <button type="button" class="btn btn-small btn-ghost" data-emote="fire">燃起来!</button>
+    </div>`);
+  for (const side of ['near', 'far']) {
+    if (!$('emote-bubble-' + side)) hud?.insertAdjacentHTML?.('afterend', `
+      <div id="emote-bubble-${side}" hidden aria-live="polite" style="position:absolute;z-index:35;white-space:nowrap;padding:7px 14px;border-radius:15px;background:var(--navy-900);color:var(--${side === 'near' ? 'emerald' : 'amber'}-400);font-weight:800;border:1px solid currentColor"></div>`);
+  }
+  if (!$('tutorial-overlay')) hud?.insertAdjacentHTML?.('afterend', `
+    <aside id="tutorial-overlay" hidden style="position:absolute;z-index:34;top:calc(var(--safe-top) + 84px);left:50%;transform:translateX(-50%);width:min(92%,360px);border-radius:14px;padding:12px 14px;background:var(--glass);border:1px solid var(--glass-border);font-size:13px">
+      <button id="tutorial-skip-btn" type="button" style="float:right;background:transparent;border:0;color:var(--text-dim);padding:4px 8px">跳过</button>
+      <span id="tutorial-step" style="color:var(--emerald-400)"></span>　<strong id="tutorial-title"></strong>
+      <div id="tutorial-desc" style="margin:6px 0;line-height:1.5"></div>
+      <div style="background:#ffffff20"><div id="tutorial-progress" style="height:3px;background:var(--emerald-400)"></div></div>
+    </aside>`);
+
+  const close = $('close-settings-btn');
+  if (!document.querySelector?.('[data-setting-theme]')) close?.insertAdjacentHTML?.('beforebegin', `
+    <div class="setting-group"><div class="field-label">球场主题</div>
+      <div class="setting-btn-row" role="group" aria-label="球场主题">
+        <button type="button" class="btn" data-setting-theme="open">公开赛</button>
+        <button type="button" class="btn" data-setting-theme="neon">霓虹</button>
+        <button type="button" class="btn" data-setting-theme="campus">校园</button>
+      </div>
+    </div>`);
+  if (!$('setting-bgm')) close?.insertAdjacentHTML?.('beforebegin',
+    '<label class="setting-toggle-row">背景音乐<input id="setting-bgm" type="checkbox"></label>');
+  if (!$('replay-tutorial-btn')) close?.insertAdjacentHTML?.('beforebegin',
+    '<button id="replay-tutorial-btn" class="btn btn-ghost btn-block" type="button" style="margin-bottom:10px">重看新手引导</button>');
+
+  const grid = $('stat-longest')?.closest?.('.stats-grid');
+  for (const [id, label] of [['stat-avg-speed', '平均球速'], ['stat-max-speed', '最高球速']]) {
+    if (!$(id)) grid?.insertAdjacentHTML('beforeend',
+      `<div class="stat-item"><strong id="${id}" style="font-size:19px"></strong><span>${label}</span></div>`);
+  }
+  if (!$('result-rally-chart')) grid?.insertAdjacentHTML('afterend', '<div id="result-rally-chart" hidden></div>');
+  if (!$('copy-report-btn')) $('rematch-btn')?.parentElement?.insertAdjacentHTML?.('beforebegin',
+    '<button id="copy-report-btn" class="btn btn-ghost btn-block" type="button" style="margin-bottom:8px">复制战绩</button>');
+}
+
 export function createUI(handlers = {}) {
+  ensureMatchUI();
   const homeScreen = $('home-screen');
   const waitingModal = $('waiting-modal');
   const settingsModal = $('settings-modal');
@@ -92,6 +144,11 @@ export function createUI(handlers = {}) {
   const homeSettingsBtn = $('home-settings-btn');
   const closeSettingsBtn = $('close-settings-btn');
   const hudMuteBtn = $('hud-mute-btn');
+  const hudBgmBtn = $('hud-bgm-btn');
+  const hudEmoteBtn = $('hud-emote-btn');
+  const emotePicker = $('emote-picker');
+  const bubbles = { near: $('emote-bubble-near'), far: $('emote-bubble-far') };
+  const bubbleTimers = { near: null, far: null };
   const hudExitBtn = $('hud-exit-btn');
 
   const settingControlBtns = Array.from(document.querySelectorAll('[data-setting-control]'));
@@ -100,6 +157,14 @@ export function createUI(handlers = {}) {
   const settingSensitivityVal = $('setting-sensitivity-val');
   const settingSoftAssist = $('setting-soft-assist');
   const settingHaptics = $('setting-haptics');
+  const settingThemeBtns = document.querySelectorAll('[data-setting-theme]');
+  const settingBgm = $('setting-bgm');
+  const tutorialOverlay = $('tutorial-overlay');
+  const tutorialStep = $('tutorial-step');
+  const tutorialTitle = $('tutorial-title');
+  const tutorialDesc = $('tutorial-desc');
+  const tutorialProgress = $('tutorial-progress');
+  const tutorialSkipBtn = $('tutorial-skip-btn');
 
   const resultKicker = $('result-kicker');
   const resultTitle = $('result-title');
@@ -109,6 +174,14 @@ export function createUI(handlers = {}) {
   const statPerfects = $('stat-perfects');
   const statParries = $('stat-parries');
   const statLongest = $('stat-longest');
+  const statAvgSpeed = $('stat-avg-speed');
+  const statMaxSpeed = $('stat-max-speed');
+  const rallyChart = $('result-rally-chart');
+  const copyReportBtn = $('copy-report-btn');
+  const copyReportLabel = copyReportBtn?.textContent || '复制战绩';
+  let shareText = '';
+  let copyTimer = null;
+  let manualCopy = null;
   const resultExtra = $('result-extra');
   const nextRoundBtn = $('next-round-btn');
   const rematchBtn = $('rematch-btn');
@@ -276,6 +349,7 @@ export function createUI(handlers = {}) {
 
   function openSettings() {
     if (!settingsModal) return;
+    hideEmotePicker();
     settingsModal.hidden = false;
     handlers.onSettingsOpen?.();
   }
@@ -299,6 +373,15 @@ export function createUI(handlers = {}) {
 
   function applySettingsUI(settings = {}) {
     if (!settings || typeof settings !== 'object') return;
+    if (settings.courtTheme !== undefined) {
+      for (const btn of settingThemeBtns) {
+        const active = btn.dataset.settingTheme === settings.courtTheme;
+        syncToggleEl(btn, active);
+        btn.classList.toggle('is-selected', active);
+        btn.setAttribute('aria-checked', String(active));
+      }
+    }
+    if (settings.bgmEnabled !== undefined) setBgmEnabled(settings.bgmEnabled);
     if (settings.controlMode !== undefined) {
       const modeVal = String(settings.controlMode);
       for (const btn of settingControlBtns) {
@@ -335,7 +418,80 @@ export function createUI(handlers = {}) {
     }
   }
 
+  function setBgmEnabled(enabled) {
+    syncToggleEl(settingBgm, enabled);
+    syncToggleEl(hudBgmBtn, enabled);
+    if (!hudBgmBtn) return;
+    hudBgmBtn.classList.toggle('is-muted', !enabled);
+    hudBgmBtn.title = enabled ? '关闭背景音乐' : '开启背景音乐';
+    hudBgmBtn.setAttribute('aria-label', hudBgmBtn.title);
+  }
+
+  function hideEmotePicker() {
+    if (emotePicker) emotePicker.hidden = true;
+    hudEmoteBtn?.setAttribute('aria-expanded', 'false');
+    hudEmoteBtn?.classList.remove('is-active');
+  }
+
+  function showEmoteBubble(side, text, pos) {
+    if (side !== 'near' && side !== 'far') return;
+    const bubble = bubbles[side];
+    if (!bubble) return;
+    clearTimeout(bubbleTimers[side]);
+    const projected = pos?.visible && Number.isFinite(pos.x) && Number.isFinite(pos.y);
+    bubble.textContent = text;
+    bubble.style.pointerEvents = 'none';
+    bubble.style.left = projected ? `${pos.x}px` : '50%';
+    bubble.style.top = projected ? `${pos.y - 12}px` : (side === 'near' ? '62%' : '30%');
+    bubble.style.transform = 'translate(-50%, -100%)';
+    bubble.hidden = false;
+    bubble.classList.add('is-visible');
+    bubbleTimers[side] = setTimeout(() => hideBubble(side), 2200);
+  }
+
+  function hideBubble(side) {
+    clearTimeout(bubbleTimers[side]);
+    const bubble = bubbles[side];
+    if (bubble) {
+      bubble.hidden = true;
+      bubble.classList.remove('is-visible');
+    }
+  }
+
+  function showTutorial({ step, total, title, desc, progress = 0 }) {
+    if (!tutorialOverlay) return;
+    if (tutorialOverlay.hidden || tutorialOverlay.dataset.step !== String(step)) {
+      tutorialOverlay.dataset.step = String(step);
+      if (tutorialStep) tutorialStep.textContent = `第 ${step} / ${total} 步`;
+      if (tutorialTitle) tutorialTitle.textContent = title;
+      if (tutorialDesc) tutorialDesc.textContent = desc;
+      tutorialOverlay.style.pointerEvents = 'none';
+      if (tutorialSkipBtn) tutorialSkipBtn.style.pointerEvents = 'auto';
+      tutorialOverlay.hidden = false;
+      tutorialOverlay.classList.add('is-visible');
+    }
+    if (tutorialProgress) {
+      const ratio = Math.max(0, Math.min(1, progress));
+      if (tutorialProgress.tagName === 'PROGRESS') tutorialProgress.value = ratio * tutorialProgress.max;
+      else tutorialProgress.style.width = `${ratio * 100}%`;
+    }
+  }
+
+  function hideTutorial() {
+    if (!tutorialOverlay) return;
+    tutorialOverlay.hidden = true;
+    tutorialOverlay.classList.remove('is-visible');
+  }
+
+  function clearMatchOverlays() {
+    hideEmotePicker();
+    hideBubble('near');
+    hideBubble('far');
+    hideTutorial();
+  }
+
   function showHome() {
+    clearMatchOverlays();
     if (waitingModal) waitingModal.hidden = true;
     if (settingsModal) settingsModal.hidden = true;
     if (resultScreen) resultScreen.hidden = true;
@@ -345,6 +501,7 @@ export function createUI(handlers = {}) {
   }
 
   function showMatch({ nearName, farName, isOnline = false, modeLabel } = {}) {
+    clearMatchOverlays();
     if (homeScreen) homeScreen.hidden = true;
     if (resultScreen) resultScreen.hidden = true;
     if (waitingModal) waitingModal.hidden = true;
@@ -414,15 +571,78 @@ export function createUI(handlers = {}) {
     hudMuteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
   }
 
+  function renderRallyChart(history) {
+    if (!rallyChart) return;
+    rallyChart.replaceChildren();
+    rallyChart.hidden = !Array.isArray(history) || !history.length;
+    if (rallyChart.hidden) return;
+    const peak = Math.max(1, ...history);
+    const title = document.createElement('div');
+    title.className = 'rally-chart-title';
+    title.textContent = '多拍节奏趋势';
+    title.style.cssText = 'font-size:12px;font-weight:700;text-align:left;margin-bottom:6px';
+    const bars = document.createElement('div');
+    bars.className = 'rally-chart-bars';
+    bars.style.cssText = 'display:flex;align-items:flex-end;gap:3px;height:44px;margin-bottom:12px;border-bottom:1px solid #80b7cf40';
+    history.forEach((count, i) => {
+      const bar = document.createElement('span');
+      bar.className = 'rally-bar';
+      bar.title = `第 ${i + 1} 分 · ${count} 拍`;
+      bar.setAttribute('aria-label', bar.title);
+      bar.style.cssText = 'flex:1;max-width:24px;min-height:2px;border-radius:4px 4px 0 0';
+      bar.style.height = `${100 * count / peak}%`;
+      bar.style.background = count === peak
+        ? 'linear-gradient(#ffe299,#ffae32)' : 'linear-gradient(#5bf0c1,#0c997d)';
+      bars.append(bar);
+    });
+    rallyChart.append(title, bars);
+  }
+
+  function resetCopyFeedback() {
+    clearTimeout(copyTimer);
+    manualCopy?.remove();
+    manualCopy = null;
+    if (copyReportBtn) copyReportBtn.textContent = copyReportLabel;
+  }
+
+  async function copyReport() {
+    if (!shareText || !copyReportBtn) return;
+    const text = shareText;
+    resetCopyFeedback();
+    try {
+      await navigator.clipboard.writeText(text);
+      if (text !== shareText) return;
+      copyReportBtn.textContent = '已复制战绩';
+    } catch {
+      if (text !== shareText) return;
+      // 非安全上下文或剪贴板权限被拒绝时保留可手动复制的文本。
+      manualCopy = document.createElement('textarea');
+      manualCopy.readOnly = true;
+      manualCopy.value = text;
+      manualCopy.rows = 4;
+      manualCopy.setAttribute('aria-label', '战绩分享文案');
+      manualCopy.style.cssText = 'grid-column:1/-1;width:100%;user-select:text';
+      copyReportBtn.after(manualCopy);
+      manualCopy.select();
+      copyReportBtn.textContent = '请手动复制';
+    }
+    copyTimer = setTimeout(() => { copyReportBtn.textContent = copyReportLabel; }, 1800);
+  }
+
   function showResult({
     won = true,
     score = { near: 0, far: 0 },
     stats = {},
+    avgSpeedKmh = stats.avgSpeedKmh ?? 0,
+    maxSpeedKmh = stats.maxSpeedKmh ?? 0,
+    rallyHistory = stats.rallyHistory,
     extraHtml = '',
     extraText = '',
     showNextRound = false,
     nextRoundLabel = ''
   } = {}) {
+    clearMatchOverlays();
+    resetCopyFeedback();
     if (waitingModal) waitingModal.hidden = true;
     if (settingsModal) settingsModal.hidden = true;
     if (hud) hud.hidden = true;
@@ -435,10 +655,24 @@ export function createUI(handlers = {}) {
     }
     if (resultScoreNear) resultScoreNear.textContent = String(score.near ?? 0);
     if (resultScoreFar) resultScoreFar.textContent = String(score.far ?? 0);
-    if (statSmashes) statSmashes.textContent = String(stats.nearSmashes ?? stats.smashes ?? 0);
-    if (statPerfects) statPerfects.textContent = String(stats.nearPerfects ?? stats.perfects ?? 0);
-    if (statParries) statParries.textContent = String(stats.nearParries ?? stats.parries ?? 0);
-    if (statLongest) statLongest.textContent = String(stats.longestRally ?? 0);
+    const smashes = stats.nearSmashes ?? stats.smashes ?? 0;
+    const perfects = stats.nearPerfects ?? stats.perfects ?? 0;
+    const parries = stats.nearParries ?? stats.parries ?? 0;
+    const longest = stats.longestRally ?? 0;
+    const maxSpeed = `${Math.round(maxSpeedKmh)} km/h`;
+    if (statSmashes) statSmashes.textContent = String(smashes);
+    if (statPerfects) statPerfects.textContent = String(perfects);
+    if (statParries) statParries.textContent = String(parries);
+    if (statLongest) statLongest.textContent = String(longest);
+    if (statAvgSpeed) statAvgSpeed.textContent = `${Math.round(avgSpeedKmh)} km/h`;
+    if (statMaxSpeed) statMaxSpeed.textContent = maxSpeed;
+    renderRallyChart(rallyHistory);
+    shareText = [
+      `🏸《羽刃：极速对决》｜${won ? '拿下胜利！' : '惜败，再战！'}`,
+      `比分 ${score.near ?? 0} : ${score.far ?? 0}　·　最长多拍 ${longest} 拍`,
+      `重杀 ${smashes} 次　·　完美击球 ${perfects} 次　·　弹反 ${parries} 次`,
+      `⚡ 最高球速 ${maxSpeed}`
+    ].join('\n');
     if (resultExtra) {
       if (extraHtml) {
         resultExtra.innerHTML = String(extraHtml);
@@ -458,6 +692,26 @@ export function createUI(handlers = {}) {
   }
 
   // 事件绑定
+  copyReportBtn?.addEventListener('click', copyReport);
+  hudBgmBtn?.addEventListener('click', () => handlers.onToggleBgm?.());
+  hudEmoteBtn?.addEventListener('click', () => {
+    if (!emotePicker) return;
+    if (!emotePicker.hidden) return hideEmotePicker();
+    emotePicker.hidden = false;
+    hudEmoteBtn.setAttribute('aria-expanded', 'true');
+    hudEmoteBtn.classList.add('is-active');
+  });
+  for (const btn of document.querySelectorAll('[data-emote]')) {
+    btn.addEventListener('click', () => {
+      hideEmotePicker();
+      handlers.onEmote?.(btn.dataset.emote);
+    });
+  }
+  tutorialSkipBtn?.addEventListener('click', () => handlers.onSkipTutorial?.());
+  $('replay-tutorial-btn')?.addEventListener('click', () => {
+    closeSettings();
+    handlers.onReplayTutorial?.();
+  });
   if (characterGrid) {
     characterGrid.addEventListener('click', (e) => {
       const card = e.target && e.target.closest ? e.target.closest('[data-character]') : null;
@@ -576,11 +830,27 @@ export function createUI(handlers = {}) {
     });
   }
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') hideEmotePicker();
     if (e.key === 'Escape' && settingsModal && !settingsModal.hidden) {
       closeSettings();
     }
   });
 
+  for (const btn of settingThemeBtns) {
+    btn.addEventListener('click', () => {
+      const courtTheme = btn.dataset.settingTheme;
+      applySettingsUI({ courtTheme });
+      handlers.onSettingsChange?.({ courtTheme });
+    });
+  }
+  if (settingBgm) {
+    const isCheckbox = settingBgm.type === 'checkbox';
+    settingBgm.addEventListener(isCheckbox ? 'change' : 'click', () => {
+      const bgmEnabled = isCheckbox ? settingBgm.checked : !settingBgm.classList.contains('is-active');
+      setBgmEnabled(bgmEnabled);
+      handlers.onSettingsChange?.({ bgmEnabled });
+    });
+  }
   for (const btn of settingControlBtns) {
     btn.addEventListener('click', () => {
       const controlMode = btn.dataset.settingControl;
@@ -638,6 +908,11 @@ export function createUI(handlers = {}) {
     getLoadout: () => ({ characterId: selectedCharacter, racketId: selectedRacket }),
     setLatency,
     setMuted,
+    setBgmEnabled,
+    showEmoteBubble,
+    hideEmotePicker,
+    showTutorial,
+    hideTutorial,
     announce,
     showHitFeedback,
     applySettingsUI,

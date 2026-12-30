@@ -4,12 +4,17 @@ const HANDEDNESS = ['right', 'left'];
 const MIN_SENSITIVITY = 0.7;
 const MAX_SENSITIVITY = 1.5;
 
+export const COURT_THEMES = Object.freeze(['open', 'neon', 'campus']);
+
 export const DEFAULT_SETTINGS = Object.freeze({
   controlMode: 'dual',
   handedness: 'right',
   joySensitivity: 1.0,
   softAssist: true,
-  haptics: true
+  haptics: true,
+  courtTheme: 'open',
+  bgmEnabled: true,
+  tutorialSeen: false
 });
 
 function clampSensitivity(value) {
@@ -38,7 +43,16 @@ function normalizeSettings(raw) {
       : DEFAULT_SETTINGS.softAssist,
     haptics: typeof source.haptics === 'boolean'
       ? source.haptics
-      : DEFAULT_SETTINGS.haptics
+      : DEFAULT_SETTINGS.haptics,
+    courtTheme: COURT_THEMES.includes(source.courtTheme)
+      ? source.courtTheme
+      : DEFAULT_SETTINGS.courtTheme,
+    bgmEnabled: typeof source.bgmEnabled === 'boolean'
+      ? source.bgmEnabled
+      : DEFAULT_SETTINGS.bgmEnabled,
+    tutorialSeen: typeof source.tutorialSeen === 'boolean'
+      ? source.tutorialSeen
+      : DEFAULT_SETTINGS.tutorialSeen
   };
 }
 
