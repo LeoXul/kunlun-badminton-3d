@@ -17,6 +17,8 @@ npx wrangler deploy
 curl -fsS https://badminton.leoxulei.com/health
 ```
 
+首次上传的静态资源缺少 `Content-Type`，现已通过 Cloudflare 区域响应头转换规则补齐。规则仅适用于 `badminton.leoxulei.com` 的 `/`、`/styles.css` 以及 `/src/`、`/shared/`、`/vendor/` 下的 `.js` 文件。线上 Worker 的 assets 配置也包含对应的 `_headers`。按上述流程使用 Wrangler 部署时会自动上传正确的 MIME 类型，无需调整 Worker 路由。
+
 打开 https://badminton.leoxulei.com 创建好友房，确认浏览器网络面板中 `wss://badminton.leoxulei.com/ws` 握手状态为 `101`。将以下链接中的 `XXXXXX` 替换为实际六位房号：
 
 - 加入对战：`https://badminton.leoxulei.com/?room=XXXXXX`

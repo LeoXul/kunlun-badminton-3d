@@ -50,6 +50,7 @@ async function serveHttp(req, res, getStats) {
   }
 }
 
+const LATE_PLAY_GRACE_MS = 1500;
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const AI_NAMES = ['小林爱挑球', '羽球阿哲', '晚风穿堂', '橙子同学', '周末打球吗', '网前小许', '林间飞羽', '阿远不熬夜'];
 const DIFFICULTIES = ['rookie', 'club', 'provincial', 'master'];
@@ -124,6 +125,22 @@ function timestamps(msg) {
   return { t: Number.isFinite(msg.t) ? msg.t : undefined, serverTime: Date.now() };
 }
 
+function validPos({ x, z, vx = 0, vz = 0 }) {
+  return [x, z, vx, vz].every(Number.isFinite);
+}
+
+function validLanding(landing) {
+  return landing.hitNet === true || (Number.isFinite(landing.landPos?.x) && Number.isFinite(landing.landPos?.z));
+}
+
+function isRallyMessage(msg) {
+  if (msg.type === 'pos') return validPos(msg);
+  if (msg.type === 'hit') return validHit(msg);
+  if (msg.type !== 'point_claim') return false;
+  const landing = msg.landingResult;
+  return landing ? validLanding(landing) : msg.scorer === 'near' || msg.scorer === 'far';
+}
+
 function validHit(msg) {
   if (!SHOT_TYPES.includes(msg.shotType)) return false;
   // Only scalar metadata and numeric vectors may be forwarded to another browser.
@@ -149,7 +166,7 @@ function claimPoint(room, player, msg) {
   }
   const landing = msg.landingResult;
   if (!landing) return awardPoint(room, msg);
-  if (landing.hitNet !== true && !(Number.isFinite(landing.landPos?.x) && Number.isFinite(landing.landPos.z))) {
+  if (!validLanding(landing)) {
     return fail(player, 'BAD_LANDING', '无效落点');
   }
   // The remote simulation starts later. Give it time to finish the same
@@ -245,7 +262,10 @@ export function createGameServer(options = {}) {
   function destroyRoom(room, leaver, reason) {
     clearClaim(room);
     rooms.delete(room.id);
-    if (leaver) relay(room, leaver, 'peer_left', { roomId: room.id, reason });
+    if (leaver) {
+      if (room.p2) opponentOf(room, leaver).latePlayUntil = Date.now() + LATE_PLAY_GRACE_MS;
+      relay(room, leaver, 'peer_left', { roomId: room.id, reason });
+    }
     for (const player of [room.p1, room.p2]) {
       if (!player) continue;
       clearTimeout(player.reconnectTimer);
@@ -303,6 +323,11 @@ export function createGameServer(options = {}) {
 
   function handle(player, msg) {
     const room = player.room;
+    // Rally frames can cross peer_left. The client's leave_room or next command ends the grace period.
+    if (player.latePlayUntil && msg.type !== 'ping') {
+      if (!room && Date.now() < player.latePlayUntil && isRallyMessage(msg)) return;
+      player.latePlayUntil = 0;
+    }
     switch (msg.type) {
       case 'ping': return send(player, 'pong', timestamps(msg));
       case 'leave_room': return leave(player);
@@ -351,8 +376,8 @@ export function createGameServer(options = {}) {
     if (peer.reconnectTimer || room.match.winner || (msg.rallyId != null && msg.rallyId !== room.rallyId)) return;
     switch (msg.type) {
       case 'pos': {
+        if (!validPos(msg)) return fail(player, 'BAD_POS', '无效坐标');
         const { x, z, vx = 0, vz = 0 } = msg;
-        if (![x, z, vx, vz].every(Number.isFinite)) return fail(player, 'BAD_POS', '无效坐标');
         const position = { x, z, vx, vz, ...timestamps(msg) };
         send(peer, 'peer_pos', position);
         return sendSpectators(room, 'peer_pos', { ...position, side });

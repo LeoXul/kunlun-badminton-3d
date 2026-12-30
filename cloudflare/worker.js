@@ -7,6 +7,7 @@ const MAX_PAYLOAD_BYTES = 16 * 1024;
 const MAX_SPECTATORS = 20;
 const DEFAULT_MATCH_AI_TIMEOUT_MS = 8000;
 const CLAIM_DEDUPE_MS = 150;
+const LATE_PLAY_GRACE_MS = 1500;
 const DEFAULT_RECONNECT_GRACE_MS = 15000;
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -79,6 +80,22 @@ function send(target, type, fields = {}) {
 
 function fail(player, code, message) {
   send(player, 'error', { code, message });
+}
+
+function validPos({ x, z, vx = 0, vz = 0 }) {
+  return [x, z, vx, vz].every(Number.isFinite);
+}
+
+function validLanding(landing) {
+  return landing.hitNet === true || (Number.isFinite(landing.landPos?.x) && Number.isFinite(landing.landPos?.z));
+}
+
+function isRallyMessage(msg) {
+  if (msg.type === 'pos') return validPos(msg);
+  if (msg.type === 'hit') return validHit(msg);
+  if (msg.type !== 'point_claim' && msg.type !== 'point_result') return false;
+  const landing = msg.landingResult ?? msg.landing;
+  return landing ? validLanding(landing) : msg.scorer === 'near' || msg.scorer === 'far';
 }
 
 function validHit(msg) {
@@ -492,10 +509,7 @@ class BadmintonHubBase extends DurableObject {
     if (!landing) {
       return this.awardPoint(room, msg);
     }
-    if (
-      landing.hitNet !== true
-      && !(Number.isFinite(landing.landPos?.x) && Number.isFinite(landing.landPos?.z))
-    ) {
+    if (!validLanding(landing)) {
       return fail(player, 'BAD_LANDING', '无效落点');
     }
     room.pendingClaim = {
@@ -557,6 +571,7 @@ class BadmintonHubBase extends DurableObject {
       p.token = null;
       this.saveAttachment(p);
       if (p !== leavingPlayer) {
+        if (room.started) p.latePlayUntil = payload.serverTime + LATE_PLAY_GRACE_MS;
         send(p, 'peer_left', payload);
       }
     }
@@ -727,6 +742,11 @@ class BadmintonHubBase extends DurableObject {
 
   handleMessage(player, msg) {
     const room = player.room;
+    // Rally frames can cross peer_left. The client's leave_room or next command ends the grace period.
+    if (player.latePlayUntil && msg.type !== 'ping') {
+      if (!room && Date.now() < player.latePlayUntil && isRallyMessage(msg)) return;
+      player.latePlayUntil = 0;
+    }
     switch (msg.type) {
       case 'ping':
         return send(player, 'pong', timestamps(msg));
@@ -826,10 +846,10 @@ class BadmintonHubBase extends DurableObject {
 
     switch (msg.type) {
       case 'pos': {
-        const { x, z, vx = 0, vz = 0 } = msg;
-        if (![x, z, vx, vz].every(Number.isFinite)) {
+        if (!validPos(msg)) {
           return fail(player, 'BAD_POS', '无效坐标');
         }
+        const { x, z, vx = 0, vz = 0 } = msg;
         const payload = { x, z, vx, vz, side, ...timestamps(msg) };
         if (peer) send(peer, 'peer_pos', payload);
         this.broadcastSpectators(room, 'peer_pos', payload);

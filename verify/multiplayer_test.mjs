@@ -259,6 +259,8 @@ async function checkRoom(a, b, c) {
   assert.deepEqual(state.score, { near: 11, far: 0 });
   a.send('leave_room');
   assert.equal((await b.next('peer_left')).roomId, roomId);
+  b.send('rematch');
+  assert.equal((await b.next('error')).code, 'NO_MATCH');
   assert.equal(game.getStats().rooms, 0);
   console.log('✓ 双方同意再战、15 分封顶、11 分常规胜利和离房回收');
 }
@@ -274,6 +276,8 @@ async function checkSpectators(a, b, c) {
   assert.equal((await c.next('error')).code, 'NO_ROOM');
   a.send('create_room', { name: '甲' });
   const { roomId } = await a.next('room_created');
+  a.send('pos', { x: 0, z: 3 });
+  assert.equal((await a.next('error')).code, 'NO_MATCH');
   c.send('spectate_room', { roomId, name: '观众' });
   const waiting = await c.next('spectate_joined');
   assert.equal(waiting.p1Name, '甲');
@@ -321,10 +325,24 @@ async function checkSpectators(a, b, c) {
   }
   console.log('✓ 表情白名单、双方身份和观战转发');
   b.send('leave_room');
+  // Ensure the server has destroyed the room before A processes peer_left.
+  await b.barrier();
+  a.send('pos', pos);
+  a.send('hit', { ...hit, rallyId: update.rallyId });
+  a.send('point_claim', { scorer: 'near', rallyId: update.rallyId });
   for (const receiver of [a, c]) {
     assert.deepEqual(await receiver.next('peer_left'), { type: 'peer_left', roomId });
   }
+  await a.barrier();
+  for (const sender of [b, c]) {
+    sender.send('pos', pos);
+    assert.equal((await sender.next('error')).code, 'NO_MATCH');
+  }
+  a.send('leave_room');
+  a.send('pos', pos);
+  assert.equal((await a.next('error')).code, 'NO_MATCH');
   assert.equal(game.getStats().rooms, 0);
+  console.log('✓ 访客离房后仅忽略对手在途的对局消息，房主确认离房后恢复报错');
 }
 
 async function checkSpectatorLimit(a, b, c) {
@@ -347,6 +365,8 @@ async function checkSpectatorLimit(a, b, c) {
   await checkCount(a, b, roomId, 20);
   a.send('leave_room');
   await Promise.all([b, c, ...viewers].map(viewer => viewer.next('peer_left')));
+  b.send('pos', { x: 'invalid', z: 3 });
+  assert.equal((await b.next('error')).code, 'NO_MATCH');
   await Promise.all(viewers.map(viewer => viewer.close()));
   console.log('✓ 观战上限 20 人，断开后释放名额，离房通知所有观战者');
 }
