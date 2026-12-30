@@ -30,7 +30,7 @@ export function createShuttleState(overrides = {}) {
   const pos = { x: 0, y: 1.1, z: 3, ...overrides.pos };
   const vel = { x: 0, y: 0, z: 0, ...overrides.vel };
   return {
-    inFlight: false, lastHitter: null, shotType: null, quality: 0,
+    inFlight: false, lastHitter: null, shotType: null, actionType: null, quality: 0,
     hitTime: 0, speed: magnitude(vel), touchedNet: false, ...overrides, pos, vel,
   };
 }
@@ -132,7 +132,7 @@ function advance(p, v, steps, result) {
     integrate(p, v);
     apexY = Math.max(apexY, p.y);
     const ground = p.y <= 0 ? y / (y - p.y) : Infinity;
-    if ((z > 0 && p.z <= 0) || (z < 0 && p.z >= 0)) {
+    if ((z > 0 && p.z <= 0) || (z < 0 && p.z >= 0) || (z === 0 && p.z !== 0)) {
       const net = z / (z - p.z);
       if (net <= ground) {
         const netX = x + (p.x - x) * net;
@@ -206,6 +206,8 @@ const trajectories = {
   smash:   { depth: 4.45, rise: 0.52, net: 1.69, powerWeight: 0.35 },
   perfect: { depth: 4.95, rise: 0.24, net: 1.63, powerWeight: 0.20 },
   burst:   { depth: 5.25, rise: 0.14, net: 1.61 },
+  net_kill:  { depth: 3.65, speed: 55, net: 1.60 },
+  dive_save: { depth: 5.45, rise: 8.6, net: 2.3, maxRise: 19 },
   parry:   { depth: 5.65, rise: 0.9, net: 1.68, powerWeight: 0.45 },
   serve:   { depth: 5.55, rise: 6.2, net: 2.1 },
 };
@@ -222,8 +224,16 @@ function reaches(distance, height, slope, horizontalSpeed) {
   return p.x >= distance;
 }
 
+// 沿出球切线估算指定初速下的重力下沉，计入二次阻力。
+function estimateSag(length, speed) {
+  const k = PHYSICS.DRAG_K;
+  const u = 2 * k * length;
+  return PHYSICS.GRAVITY * (Math.expm1(u) - u) / (2 * k * speed) ** 2;
+}
+
 export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, quality = 0.7, player) {
-  const type = shotType === 'burst' || quality === 'burst' ? 'burst'
+  const type = shotType === 'net_kill' || shotType === 'dive_save' ? shotType
+    : shotType === 'burst' || quality === 'burst' ? 'burst'
     : quality === 'parry' || quality >= 1.15 ? 'parry'
     : shotType === 'smash' && (quality === 'perfect' || quality >= 0.98) ? 'perfect' : shotType;
   const profile = trajectories[type] ?? trajectories.clear;
@@ -239,9 +249,18 @@ export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, q
     : aim * (COURT.HALF_SINGLES_WIDTH - 0.12);
   // 贴网低位挑球时让球贴近网带通过，必要时收短落点，避免近乎竖直的超高速出拍。
   const net = Math.min(profile.net - (control - 1), 1.64 + Math.max(0, fromNet + y - 1.85) * 0.45);
-  const baseDepth = y < net ? Math.min(profile.depth, 10 * fromNet / (net - y)) : profile.depth;
-  const depth = baseDepth * depthScale / control;
   const dx = targetX - originPos.x;
+  const maxRise = profile.maxRise ?? 10;
+  let baseDepth = y < net ? Math.min(profile.depth, maxRise * fromNet / (net - y)) : profile.depth;
+  // 高位扑球先将贴网切线延伸至地面，再按途中下沉量收短落点。
+  if (type === 'net_kill' && y > net) {
+    const tangentDepth = fromNet * net / (y - net);
+    const length = Math.hypot(dx, y, fromNet + Math.min(tangentDepth, profile.depth));
+    // 只补偿过网后的下沉，保留约 1/3 的余量给网前段。
+    const sag = estimateSag(length, profile.speed) * 2 / 3;
+    baseDepth = clamp(tangentDepth * (1 - sag / net), 0.01, profile.depth);
+  }
+  const depth = baseDepth * depthScale / control;
   const dz = -sideSign(hitterSide) * depth - originPos.z;
   const distance = Math.hypot(dx, dz);
   // 用水平阻力估算重力下沉量的上界比例。令 s 为水平距离，
@@ -251,7 +270,8 @@ export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, q
   const u = 2 * PHYSICS.DRAG_K * distance;
   const sagFraction = (Math.expm1(u * f) - u * f) / (Math.expm1(u) - u);
   const requiredRise = (net - y * (1 - f)) / (f - sagFraction);
-  const slope = (Math.max(profile.rise / control, requiredRise) - y) / distance;
+  const rise = profile.speed ? estimateSag(Math.hypot(distance, y), profile.speed) : profile.rise / control;
+  const slope = (Math.max(rise, requiredRise) - y) / distance;
   let low = 0, high = 32;
   while (high < 512 && !reaches(distance, y, slope, high)) high *= 2;
   for (let i = 0; i < 18; i++) {
@@ -268,38 +288,54 @@ export function evaluateHitWindow(player, shuttle, matchState) {
   const distance = Math.hypot(dx, dz);
   const serving = matchState?.phase === 'serve' && matchState.server === player.side && !shuttle.inFlight;
   const incoming = (!matchState || matchState.phase === 'rally') && shuttle.inFlight
-    && shuttle.lastHitter !== player.side && pos.z * sideSign(player.side) > 0;
-  const canHit = serving || (incoming && dx <= PHYSICS.PLAYER_REACH_X
-    && dz <= PHYSICS.PLAYER_REACH_Z && pos.y > 0 && pos.y <= PHYSICS.PLAYER_REACH_Y);
+    && shuttle.lastHitter !== player.side && pos.z * sideSign(player.side) >= 0;
+  const reachable = incoming && dx <= PHYSICS.PLAYER_REACH_X
+    && dz <= PHYSICS.PLAYER_REACH_Z && pos.y > 0 && pos.y <= PHYSICS.PLAYER_REACH_Y;
+  const isNetKillWindow = reachable && Math.abs(pos.z) <= 2.35 && pos.y >= 1.48 && pos.y <= 2.85;
+  // 近身接杀保留弹反，远距救杀则必须鱼跃。两种救法都不能越网或连续击球。
+  const isDiveSaveWindow = incoming && pos.y >= 0.08 && pos.y <= 1.15 && distance <= 2.35
+    && (distance > 1.10 || (vel.y <= -6 && shuttle.shotType !== 'smash'));
+  const canHit = serving || reachable || isDiveSaveWindow;
   const descending = canHit && incoming && vel.y <= 0;
-  const isParryWindow = descending && shuttle.shotType === 'smash' && pos.y <= 1.25;
+  const isParryWindow = descending && !isDiveSaveWindow && shuttle.shotType === 'smash' && pos.y <= 1.25;
   const isPerfectWindow = descending && pos.y >= 2.1 && dx <= 1.15 && dz <= 1.1;
   const targetY = isParryWindow ? 0.8 : 2.5;
   const timingScore = canHit ? clamp(1 - distance * 0.18 - Math.abs(pos.y - targetY) * 0.24, 0, 1) : 0;
   const recommendedShot = serving ? 'serve' : isParryWindow ? 'drive' : isPerfectWindow ? 'smash'
     : pos.y < 1.35 ? 'clear' : 'drive';
-  return { canHit, distance, timingScore, isPerfectWindow, isParryWindow, recommendedShot };
+  return { canHit, distance, timingScore, isPerfectWindow, isParryWindow, isNetKillWindow, isDiveSaveWindow, recommendedShot };
 }
 
-const staminaCosts = { smash: 0.16, burst: 0.20, clear: 0.045, drive: 0.045, drop: 0.025 };
+const staminaCosts = {
+  smash: 0.16, burst: 0.20, clear: 0.045, drive: 0.045, drop: 0.025,
+  net_kill: 0.12, dive_save: 0.045 + 0.22,
+};
+const localShotTypes = [...SHOT_TYPES, 'burst', 'net_kill', 'dive_save'];
 
 export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, matchState) {
   const isServe = matchState ? matchState.phase === 'serve' : shotType === 'serve' && !shuttle.inFlight;
   const hit = evaluateHitWindow(player, shuttle, matchState);
   if (isServe) shotType = 'serve';
   // SHOT_TYPES 保留旧版联机的五种基础球路，必杀也可用 smash + quality='burst' 表示。
-  if ((!hit.canHit && !(isServe && !matchState)) || (shotType !== 'burst' && !SHOT_TYPES.includes(shotType))
+  if ((!hit.canHit && !(isServe && !matchState)) || !localShotTypes.includes(shotType)
       || (!isServe && shotType === 'serve')) {
-    return { ok: false, quality: null, timingLabel: null, shotType, pos: null, vel: null, speed: 0, hitTime: nowMs, isServe };
+    return { ok: false, actionType: null, quality: null, timingLabel: null, shotType, pos: null, vel: null, speed: 0, hitTime: nowMs, isServe };
   }
   if (shotType === 'burst' && !canTriggerBurst(player)) shotType = 'smash';
   const burst = shotType === 'burst';
-  const parry = !burst && hit.isParryWindow;
+  if (!isServe && !burst) {
+    if (hit.isDiveSaveWindow) shotType = 'dive_save';
+    else if (hit.isNetKillWindow && (shotType === 'smash' || shotType === 'drive')) shotType = 'net_kill';
+    else if (hit.isParryWindow && shotType !== 'dive_save' && shotType !== 'net_kill') shotType = 'drive';
+  }
+  const parry = hit.isParryWindow && shotType === 'drive';
   const perfect = hit.isPerfectWindow && shotType === 'smash';
+  const actionType = shotType === 'smash' ? 'jump_smash'
+    : burst || shotType === 'net_kill' || shotType === 'dive_save' ? shotType : 'normal';
   const quality = burst ? 'burst' : parry ? 1.2 : perfect ? 1 : 0.55 + hit.timingScore * 0.3;
-  const timingLabel = isServe ? 'SERVE' : burst ? 'BLADE BURST!' : perfect ? 'PERFECT SMASH!'
+  const timingLabel = isServe ? 'SERVE' : burst ? 'BLADE BURST!'
+    : shotType === 'net_kill' ? 'NET KILL!' : shotType === 'dive_save' ? 'DIVE SAVE!' : perfect ? 'PERFECT SMASH!'
     : parry ? 'PARRY!' : hit.timingScore >= 0.65 ? 'GOOD' : 'LATE';
-  if (parry) shotType = 'drive';
   if (isServe) {
     const sign = sideSign(player.side);
     shuttle.pos = { x: player.x, y: 1.1, z: sign * Math.max(0.4, sign * player.z - 0.35) };
@@ -308,7 +344,7 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
   const vel = { x: vx, y: vy, z: vz };
   const speed = magnitude(vel);
   Object.assign(shuttle, {
-    vel, speed, quality, shotType, hitTime: nowMs, lastHitter: player.side,
+    vel, speed, quality, shotType, actionType, hitTime: nowMs, lastHitter: player.side,
     inFlight: true, touchedNet: false,
   });
   remainders.delete(shuttle);
@@ -331,7 +367,7 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
       if (parry) stats.nearParries++;
     }
   }
-  return { ok: true, quality, timingLabel, shotType, pos: { ...shuttle.pos }, vel: { vx, vy, vz }, speed, hitTime: nowMs, isServe };
+  return { ok: true, actionType, quality, timingLabel, shotType, pos: { ...shuttle.pos }, vel: { vx, vy, vz }, speed, hitTime: nowMs, isServe };
 }
 
 export function resolvePoint(matchState, landingResult, shuttle) {

@@ -438,6 +438,164 @@ function incomingAt(player, y = 1.8, shotType = 'clear') {
   });
 }
 
+test('网前扑球只接受可达的己方半场来球，含网面和高度边界', () => {
+  for (const sign of [-1, 1]) {
+    const player = createPlayerState(sign > 0 ? 'near' : 'far');
+    player.z = sign * 1.2;
+    const s = incomingAt(player);
+    for (const [z, y, x, expected] of [
+      [0, 2, 0, true], [0.01, 1.48, 0, true], [2.35, 2.85, 0, true],
+      [-0.1, 2, 0, false], [2.36, 2, 0, false], [1, 1.47, 0, false],
+      [1, 2.86, 0, false], [1, 2, 1.56, false],
+    ]) {
+      s.pos = { x, y, z: z * sign };
+      const hit = evaluateHitWindow(player, s);
+      assert.equal(hit.isNetKillWindow, expected);
+      if (expected) assert.ok(hit.canHit);
+    }
+    s.pos.x = 0;
+    assert.equal(evaluateHitWindow(player, { ...s, inFlight: false }).isNetKillWindow, false);
+    assert.equal(evaluateHitWindow(player, { ...s, lastHitter: player.side }).isNetKillWindow, false);
+  }
+});
+
+test('高位扑球极速陡压，按子步插值检验球托贴网通过', () => {
+  for (const sign of [-1, 1])
+  for (const z of [0.25, 1.1, 1.8])
+  for (const aim of [-1, 0, 1]) {
+    const s = shot('net_kill', { x: 0, y: 2.45, z: sign * z }, aim);
+    assert.ok(s.speed > 40 && s.vel.y < -15);
+    const prediction = predictLandingPoint(s);
+    assert.ok(prediction.crossesNet && prediction.inBounds && prediction.time < 0.25);
+    let gap;
+    while (s.inFlight) {
+      const { x, y, z } = s.pos;
+      if (!stepShuttle(s).crossedNet) continue;
+      const f = z / (z - s.pos.z);
+      gap = y + f * (s.pos.y - y) - getNetHeightAt(x + f * (s.pos.x - x)) - PHYSICS.SHUTTLE_RADIUS;
+    }
+    assert.ok(gap > 0 && gap < 0.08, String(gap));
+    assert.ok(!s.touchedNet && isInBounds(s.pos.x, s.pos.z, sign > 0 ? 'far' : 'near'));
+    assert.ok(Math.abs(s.pos.z) < 3.5);
+  }
+});
+
+test('网面高点和低于网带的边界击球也能回到对方中前场', () => {
+  for (const sign of [-1, 1])
+  for (const [z, y] of [[0, 2.85], [0.3, 1.48], [2.35, 1.48], [2.35, 2.85]])
+  for (const aim of [-1, 1]) {
+    const p = createPlayerState(sign > 0 ? 'near' : 'far');
+    p.x = 2.59;
+    p.z = 1.2 * sign;
+    const s = incomingAt(p, y);
+    s.pos.z = z * sign;
+    assert.equal(executeHit(s, p, 'drive', aim).actionType, 'net_kill');
+    const result = stepShuttle(s, 8);
+    assert.ok(result.landed && result.crossedNet && !result.hitNet);
+    assert.ok(isInBounds(s.pos.x, s.pos.z, sign > 0 ? 'far' : 'near'));
+    assert.ok(Math.abs(s.pos.z) < 4);
+  }
+});
+
+test('重杀、平抽和显式扑球均按扑球结算，必杀和发球优先', () => {
+  const { near, far, match, shuttle } = setup();
+  assert.equal(executeHit(shuttle, near, 'net_kill', 0, 0, match).actionType, 'normal');
+  near.z = 1;
+  for (const type of ['smash', 'drive', 'net_kill']) {
+    const s = incomingAt(near, 2.5);
+    const before = near.stamina;
+    const hit = executeHit(s, near, type, 0, 1, match);
+    assert.ok(hit.ok && hit.vel.vy < 0);
+    assert.equal(hit.actionType, 'net_kill');
+    assert.equal(s.actionType, hit.actionType);
+    assert.equal(hit.timingLabel, 'NET KILL!');
+    close(before - near.stamina, 0.12);
+    assert.equal(executeHit(s, near, type).actionType, null);
+    assert.equal(s.actionType, 'net_kill');
+  }
+  near.energy = 100;
+  const s = incomingAt(near, 2.5);
+  assert.equal(executeHit(s, near, 'burst').actionType, 'burst');
+  resetForServe(match, near, far, s);
+  assert.equal(s.actionType, null);
+  assert.equal(executeHit(incomingAt(near), near, 'smash').actionType, 'jump_smash');
+  assert.equal(executeHit(incomingAt(near), near, 'drop').actionType, 'normal');
+});
+
+test('鱼跃扩大低球可达半径至 2.35 米，近身急坠可救，普通近身接杀仍可弹反', () => {
+  const p = createPlayerState('near');
+  const s = incomingAt(p);
+  for (const [x, y, vy, dive, canHit] of [
+    [1.10, 0.6, -2, false, true], [1.11, 0.6, -2, true, true],
+    [2.35, 0.08, -2, true, true], [2.35, 1.15, -2, true, true],
+    [2.36, 0.5, -10, false, false], [2, 0.079, -2, false, false],
+    [2, 1.151, -2, false, false], [0.5, 0.6, -10, true, true],
+  ]) {
+    s.pos.x = x;
+    s.pos.y = y;
+    s.vel.y = vy;
+    const hit = evaluateHitWindow(p, s);
+    assert.equal(hit.isDiveSaveWindow, dive);
+    assert.equal(hit.canHit, canHit);
+  }
+  assert.equal(evaluateHitWindow(p, { ...s, lastHitter: p.side }).isDiveSaveWindow, false);
+  assert.equal(evaluateHitWindow(p, { ...s, inFlight: false }).isDiveSaveWindow, false);
+  s.shotType = 'smash';
+  s.vel.y = -8;
+  assert.equal(evaluateHitWindow(p, s).isDiveSaveWindow, false);
+});
+
+test('极低点鱼跃救球高挑过网，双向斜线落在对手中后场', () => {
+  for (const sign of [-1, 1])
+  for (const z of [0.3, 0.8, 3.5, 6.7])
+  for (const y of [0.08, 1.15])
+  for (const aim of [-1, 0, 1]) {
+    const s = shot('dive_save', { x: 2.59, y, z: sign * z }, aim);
+    const prediction = predictLandingPoint(s);
+    assert.ok(s.vel.y > 0 && prediction.apexY > 3 && prediction.crossesNet && prediction.inBounds);
+    const result = stepShuttle(s, 8);
+    assert.ok(result.landed && !result.hitNet && result.crossedNet);
+    assert.ok(isInBounds(s.pos.x, s.pos.z, sign > 0 ? 'far' : 'near'));
+    assert.ok(Math.abs(s.pos.z) >= 3.5 && Math.abs(s.pos.z) <= 6);
+    close(prediction.z, s.pos.z);
+  }
+});
+
+test('远距救杀与显式鱼跃按高挑额外扣体力，满能必杀不触发鱼跃', () => {
+  for (const type of ['clear', 'drop', 'drive', 'smash', 'dive_save', 'burst']) {
+    const p = createPlayerState('far');
+    p.staminaDrainScale = 0.9;
+    p.energy = 100;
+    const s = incomingAt(p, 0.4, 'smash');
+    if (type !== 'dive_save') s.pos.x += 2.2;
+    const hit = executeHit(s, p, type);
+    assert.ok(hit.ok);
+    assert.equal(hit.actionType, type === 'burst' ? 'burst' : 'dive_save');
+    assert.equal(s.actionType, hit.actionType);
+    if (type === 'burst') continue;
+    assert.equal(hit.timingLabel, 'DIVE SAVE!');
+    assert.ok(hit.vel.vy > 0 && predictLandingPoint(s).inBounds);
+    close(p.stamina, 1 - (0.045 + 0.22) * 0.9);
+  }
+});
+
+test('省队和宗师在反应后立即抢扑或鱼跃，不等待常规击球时机', () => {
+  for (const id of ['provincial', 'master'])
+  for (const type of ['net_kill', 'dive_save']) {
+    const { near, far, match } = setup();
+    match.phase = 'rally';
+    far.x = 0;
+    far.z = -1.2;
+    const s = incomingAt(far, type === 'net_kill' ? 2.3 : 0.6);
+    if (type === 'dive_save') s.pos.x = 2.2;
+    const ai = createAIController(id, { seed: 42 });
+    const cmd = ai.update(0.15, far, near, s, match, 150);
+    assert.ok(cmd.wantHit);
+    assert.equal(cmd.shotType, type);
+    assert.equal(executeHit(s, far, cmd.shotType, cmd.aimX, 150, match).actionType, type);
+  }
+});
+
 test('发球和挥空不扣资源，各球种按最终击球结算体力和能量，完美重杀和弹反单独奖励', () => {
   const { near, shuttle, match } = setup();
   near.staminaDrainScale = 1.1;

@@ -6,6 +6,9 @@ import { createVfxSystem } from './vfx.js';
 // Approximate 5600 K after broadcast white balance. The reflection capture and
 // the live spots share the same four banks on the two sideline gantries.
 const MATCH_WHITE = 0xfff7ed;
+const BANK_INTENSITY = 150;
+const BURST_DURATION = 0.55;
+const HIT_STOP_MS = 45;
 const LIGHT_BANKS = [
   [-5, 9.85, -4.65], [5, 9.85, -4.65],
   [-5, 9.85, 4.65], [5, 9.85, 4.65],
@@ -146,12 +149,14 @@ export function createRenderer(canvas) {
   scene.add(hemiLight, mainLight);
 
   const matchLights = new THREE.Group();
+  const bankSpots = [];
   for (const [x, y, z] of LIGHT_BANKS) {
     // Overlap the feathered edges at the net and taper off before the stands.
-    const spot = new THREE.SpotLight(MATCH_WHITE, 150, 19, 0.59, 0.54, 2);
+    const spot = new THREE.SpotLight(MATCH_WHITE, BANK_INTENSITY, 19, 0.59, 0.54, 2);
     spot.position.set(x, y, z);
     spot.target.position.set(Math.sign(x) * 1.25, 0, Math.sign(z) * 4.1);
     matchLights.add(spot, spot.target);
+    bankSpots.push(spot);
   }
   scene.add(matchLights);
 
@@ -221,6 +226,7 @@ export function createRenderer(canvas) {
     },
   };
 
+  let baseKeyIntensity;
   function setTheme(themeId) {
     const activeTheme = courtScene.setTheme?.(themeId) || 'open';
     const preset = THEME_LIGHTING[activeTheme] || THEME_LIGHTING.open;
@@ -243,7 +249,7 @@ export function createRenderer(canvas) {
     hemiLight.intensity = preset.hemiIntensity;
 
     mainLight.color.setHex(preset.mainColor);
-    mainLight.intensity = preset.mainIntensity;
+    baseKeyIntensity = mainLight.intensity = preset.mainIntensity;
     mainLight.position.fromArray(preset.mainPos);
 
     const isOpen = activeTheme === 'open';
@@ -496,12 +502,31 @@ export function createRenderer(canvas) {
   };
 
   let elapsedTime = 0;
+  const burstFocus = new THREE.Vector3();
+  let burstAge = BURST_DURATION;
+  let push = 0;
+  let captureHit = false;
+  let holdUntil = 0;
+  let holdRemaining = 0;
+
+  // 真实时间驱动运镜和灯光，局部慢动作只影响动作与粒子，不改变联机物理时钟。
+  function updateBurst(dt) {
+    if (burstAge >= BURST_DURATION) return dt;
+    burstAge = Math.min(BURST_DURATION, burstAge + dt);
+    const smooth = THREE.MathUtils.smoothstep;
+    push = smooth(burstAge, 0, 0.17) * (1 - smooth(burstAge, 0.17, BURST_DURATION));
+    const flash = smooth(burstAge, 0, 0.032) * (1 - smooth(burstAge, 0.032, 0.21));
+    mainLight.intensity = baseKeyIntensity * (1 + 0.76 * flash);
+    for (const spot of bankSpots) spot.intensity = BANK_INTENSITY * (1 + 1.1 * flash);
+    const air = smooth(burstAge, 0.085, 0.145) * (1 - smooth(burstAge, 0.29, 0.40));
+    return dt * (1 - 0.7 * air);
+  }
 
   // Slow motion and an impact pulse can overlap. Fit the painted corners in
   // camera space after tracking and roll, leaving a small margin for the lines.
   const corner = new THREE.Vector3();
   function updateLens() {
-    let fov = camState.fov - camState.zoomDegrees - camState.pulseZoom;
+    let fov = camState.fov - Math.max(camState.zoomDegrees, push * 3.2) - camState.pulseZoom;
     if (fov < camState.fov || shakeState.intensity > 0.002) {
       camera.updateMatrixWorld();
       const { HALF_DOUBLES_WIDTH: x, HALF_LENGTH: z } = COURT_DIMENSIONS;
@@ -574,13 +599,31 @@ export function createRenderer(canvas) {
     applyCameraProfile(w, h);
   }
 
+  // 与球员动画共用动作时钟，鱼跃在伸展末端触地，跳杀在抛物线终点落地。
+  const landings = {
+    near: { remaining: 0, dir: new THREE.Vector3() },
+    far: { remaining: 0, dir: new THREE.Vector3() },
+  };
+  function updateLandingDust(slot, mesh, player, dt) {
+    if (slot.remaining <= 0) return;
+    slot.remaining -= dt;
+    if (slot.remaining > 0) return;
+    if (!slot.dir.lengthSq()) slot.dir.set(player?.vx || 0, 0, player?.vz || 0);
+    vfx.spawnDiveDust(mesh.group.position, slot.dir);
+  }
+
   function triggerPlayerSwing(side, shotType = 'clear', quality = 'good', poseHint) {
     const player = side === 'far' ? farPlayerMesh : nearPlayerMesh;
     const isBurst = quality === 'burst' || shotType === 'burst';
-    const animShot = isBurst ? 'smash' : shotType;
+    const animShot = isBurst || shotType === 'jump_smash' ? 'smash' : shotType;
     const animQuality = isBurst ? 'perfect' : quality;
-    const animPose = poseHint ?? (isBurst ? 'jump_smash' : undefined);
+    const animPose = poseHint ?? (isBurst ? 'jump_smash' : shotType === 'dive_save' ? 'dive_save' : undefined);
     player.triggerSwing(animShot, animQuality, animPose);
+    const slot = side === 'far' ? landings.far : landings.near;
+    const dive = animPose === 'dive_save' || animQuality === 'parry';
+    const jump = animPose === 'jump_smash' || animShot === 'smash' || animQuality === 'perfect';
+    slot.remaining = dive ? 0.65 * 0.38 : jump && animPose !== 'net_kill' ? 0.64 * 0.75 : 0;
+    slot.dir.set(0, 0, 0);
   }
 
   function triggerAudienceCheer(intensity = 1) {
@@ -612,22 +655,49 @@ export function createRenderer(canvas) {
     triggerShake(Math.min(0.14, (Number(intensity) || 0.5) * 0.12), 0.16);
   }
 
-  function triggerHitEffect(pos, shotType = 'clear', quality = 'good') {
-    if (!pos) return;
-    const isBurst = quality === 'burst' || shotType === 'burst';
-    vfx.spawnHitBurst(pos, shotType, isBurst ? 'burst' : quality);
+  function triggerNetKillEffect(pos, dir) {
+    if (disposed || !pos) return;
+    vfx.spawnNetKillSlash(pos, dir);
+    triggerShake(0.13, 0.12);
+  }
 
+  function triggerDiveDust(pos, dir) {
+    if (disposed || !pos) return;
+    const slot = pos.z < 0 ? landings.far : landings.near;
+    if (slot.remaining > 0) {
+      // main 在挥拍时提前通知，保留方向，触地时再读取脚下的实际位置。
+      if (dir) slot.dir.set(dir.x || 0, 0, dir.z || 0);
+    } else {
+      vfx.spawnDiveDust(pos, dir);
+    }
+  }
+
+  function triggerBurstActivation(side, pos) {
+    if (disposed || !pos) return;
+    if (burstAge === 0 && burstFocus.distanceToSquared(pos) < 0.01) return;
+    burstFocus.set(Number(pos.x) || 0, Number(pos.y) || 1.8, Number(pos.z) || 0);
+    burstAge = 0;
+    captureHit = false;
+    holdRemaining = 0;
+    vfx.spawnBurstActivation(pos, side);
+    triggerShake(0.34, 0.22);
+    triggerAudienceCheer(1.35);
+  }
+
+  function triggerHitEffect(pos, shotType = 'clear', quality = 'good') {
+    if (disposed || !pos) return;
+    const isBurst = quality === 'burst' || shotType === 'burst';
+    const isPerfect = quality === 'perfect' || quality >= 0.95;
     if (isBurst) {
-      triggerShake(1.25, 0.36);
-      triggerCameraPulse(5.2, 0.42);
-      triggerAudienceCheer(1.35);
+      triggerBurstActivation(pos.z < 0 ? 'far' : 'near', pos);
     } else if (quality === 'parry' || quality >= 1.15) {
       triggerShake(0.32, 0.26);
-    } else if (quality === 'perfect' || (shotType === 'smash' && quality >= 0.98)) {
-      triggerShake(0.28, 0.24);
-    } else if (shotType === 'smash') {
-      triggerShake(0.16, 0.18);
+    } else if (shotType === 'smash' || shotType === 'jump_smash' || quality === 'smash' || isPerfect) {
+      captureHit = true;
+      triggerShake(isPerfect ? 0.24 : 0.16, 0.18);
     }
+    vfx.resetTrail();
+    vfx.spawnHitBurst(pos, shotType, isBurst ? 'burst' : quality);
   }
 
   function triggerSmashImpact(pos, quality = 'good') {
@@ -771,6 +841,13 @@ export function createRenderer(canvas) {
       camState.baseLookAt.z
     );
 
+    if (push > 0) {
+      // 从基础机位逐帧重建，不累积位移。竖屏减少横移，四角仍由 updateLens 保护。
+      const portrait = camState.mode === 'portrait';
+      camState.currentPos.lerp(burstFocus, push * (portrait ? 0.055 : 0.105));
+      camState.currentLookAt.lerp(burstFocus, push * (portrait ? 0.06 : 0.16));
+    }
+
     // Apply screen shake offset if active
     let rollJitter = 0;
     if (shakeState.intensity > 0.002) {
@@ -780,7 +857,8 @@ export function createRenderer(canvas) {
         shakeState.intensity = 0;
       } else {
         const decay = (1 - progress) * (1 - progress);
-        const strength = shakeState.intensity * decay;
+        const intensity = burstAge < BURST_DURATION ? Math.min(0.34, shakeState.intensity) : shakeState.intensity;
+        const strength = intensity * decay;
         const t = elapsedTime * 58;
         // At full zoom the portrait sidelines have only a few pixels to spare.
         // Pitch the view for impact and keep translation and roll small.
@@ -805,9 +883,21 @@ export function createRenderer(canvas) {
   }
 
   function render(frameState = {}) {
+    if (disposed) return;
     const rawDt = Number(frameState.dt);
     const dt = Number.isFinite(rawDt) ? THREE.MathUtils.clamp(rawDt, 0, 0.05) : 1 / 60;
+    // 先呈现击球帧。若外层已暂停绘制，实际经过的时间也计入这 45ms。
+    if (captureHit) {
+      captureHit = false;
+      holdUntil = performance.now() + HIT_STOP_MS;
+      holdRemaining = HIT_STOP_MS;
+    } else if (holdRemaining > 0) {
+      holdRemaining -= dt * 1000;
+      if (holdRemaining > 0 && performance.now() < holdUntil) return;
+      holdRemaining = 0;
+    }
     elapsedTime += dt;
+    const actionDt = updateBurst(dt);
 
     const { nearPlayer, farPlayer, shuttle, landing, hitWindow, matchState } = frameState;
 
@@ -820,11 +910,13 @@ export function createRenderer(canvas) {
       lastFarScore = far;
       lastRallyCount = rallyCount;
     }
-    courtScene.update(dt);
+    courtScene.update(actionDt);
 
     // Update players
-    nearPlayerMesh.update(dt, nearPlayer || null);
-    farPlayerMesh.update(dt, farPlayer || null);
+    nearPlayerMesh.update(actionDt, nearPlayer || null);
+    farPlayerMesh.update(actionDt, farPlayer || null);
+    updateLandingDust(landings.near, nearPlayerMesh, nearPlayer, actionDt);
+    updateLandingDust(landings.far, farPlayerMesh, farPlayer, actionDt);
 
     // Update shuttlecock & its ground shadow
     if (shuttle && shuttle.pos) {
@@ -859,7 +951,8 @@ export function createRenderer(canvas) {
     wasInFlight = inFlight;
     wasServing = serving;
     lastHitTime = shuttle?.hitTime;
-    vfx.update(dt, shuttle, hitWindow);
+    vfx.updatePlayerAura(nearPlayer, farPlayer, dt);
+    vfx.update(actionDt, shuttle, hitWindow);
     updateLandingIndicator(shuttle, landing, hitWindow);
 
     renderer.render(scene, camera);
@@ -966,6 +1059,9 @@ export function createRenderer(canvas) {
     projectPlayerHead,
     triggerPlayerSwing,
     triggerHitEffect,
+    triggerNetKillEffect,
+    triggerDiveDust,
+    triggerBurstActivation,
     triggerSmashImpact,
     triggerAudienceCheer,
     setSlowMoFactor,

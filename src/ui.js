@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 
 const ICON_SOUND = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg>';
 const ICON_MUTE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><line x1="16" y1="9" x2="21" y2="15"></line><line x1="21" y1="9" x2="16" y2="15"></line></svg>';
-const HIT_FEEDBACK_QUALITIES = new Set(['burst', 'perfect', 'parry', 'good', 'late', 'serve']);
+const HIT_FEEDBACK_QUALITIES = new Set(['burst', 'perfect', 'parry', 'net_kill', 'dive_save', 'good', 'late', 'serve']);
 
 function resolveHitQuality(label, quality) {
   if (typeof quality === 'string') {
@@ -11,6 +11,8 @@ function resolveHitQuality(label, quality) {
     if (HIT_FEEDBACK_QUALITIES.has(q)) return q;
   }
   const upper = String(label || '').toUpperCase();
+  if (upper.includes('NET_KILL') || upper.includes('NET KILL') || upper.includes('扑杀') || upper.includes('网前')) return 'net_kill';
+  if (upper.includes('DIVE') || upper.includes('鱼跃') || upper.includes('救球')) return 'dive_save';
   if (upper.includes('BURST') || upper.includes('必杀') || upper.includes('奥义') || upper.includes('羽刃')) return 'burst';
   if (upper.includes('PARRY') || upper.includes('弹反')) return 'parry';
   if (upper.includes('PERFECT') || upper.includes('完美')) return 'perfect';
@@ -60,6 +62,13 @@ function ensureMatchUI() {
       <div id="tutorial-desc" style="margin:6px 0;line-height:1.5"></div>
       <div style="background:#ffffff20"><div id="tutorial-progress" style="height:3px;background:var(--emerald-400)"></div></div>
     </aside>`);
+
+  // v1.7 双人体力条兜底（旧缓存页补齐对手体力条）
+  if (!$('hud-stamina-far-fill')) $('hud-bars')?.insertAdjacentHTML?.('beforeend', `
+    <div class="hud-bar hud-bar-stamina hud-bar-stamina-far" title="对手体力">
+      <div class="hud-bar-track"><div id="hud-stamina-far-fill" class="hud-bar-fill" style="width:100%"></div></div>
+      <span class="hud-bar-tag">对手</span>
+    </div>`);
 
   // v1.5 观战 / 重连 / 再战提示兜底（旧缓存页补齐缺失控件）
   if (!$('spectate-room-btn')) $('join-room-btn')?.insertAdjacentHTML?.('afterend',
@@ -154,6 +163,7 @@ export function createUI(handlers = {}) {
   const reconnectBanner = $('hud-reconnect-banner');
   const hudBars = $('hud-bars');
   const hudStaminaFill = $('hud-stamina-fill');
+  const hudStaminaFarFill = $('hud-stamina-far-fill');
   const hudEnergyFill = $('hud-energy-fill');
   const hudEnergyLabel = $('hud-energy-label');
   const hudModeBadge = $('hud-mode-badge');
@@ -269,7 +279,10 @@ export function createUI(handlers = {}) {
     hitFeedback.className = `hit-feedback quality-${q}`;
     void hitFeedback.offsetWidth;
     hitFeedback.classList.add('is-visible');
-    const duration = q === 'burst' ? 1200 : (q === 'perfect' || q === 'parry' ? 960 : 720);
+    const duration = q === 'burst' ? 1200
+      : q === 'net_kill' ? 1080
+      : q === 'dive_save' ? 1020
+      : (q === 'perfect' || q === 'parry' ? 960 : 720);
     hitFeedbackTimer = setTimeout(() => {
       hitFeedback.classList.remove('is-visible');
       hitFeedbackTimer = null;
@@ -334,15 +347,19 @@ export function createUI(handlers = {}) {
     }
   }
 
-  function updateBars(stamina, energy, modeLabel) {
-    if (hudStaminaFill && stamina !== undefined) {
-      const raw = Number(stamina);
-      if (Number.isFinite(raw)) {
-        const pct = Math.max(0, Math.min(100, raw <= 1 ? raw * 100 : raw));
-        hudStaminaFill.style.width = `${pct.toFixed(1)}%`;
-        hudStaminaFill.classList.toggle('is-low', pct < 28);
-      }
-    }
+  function setStaminaBar(el, value) {
+    if (!el || value === undefined) return;
+    const raw = Number(value);
+    if (!Number.isFinite(raw)) return;
+    const pct = Math.max(0, Math.min(100, raw <= 1 ? raw * 100 : raw));
+    el.style.width = `${pct.toFixed(1)}%`;
+    el.classList.toggle('is-mid', pct >= 28 && pct <= 55);
+    el.classList.toggle('is-low', pct < 28);
+  }
+
+  function updateBars(stamina, energy, modeLabel, farStamina) {
+    setStaminaBar(hudStaminaFill, stamina);
+    setStaminaBar(hudStaminaFarFill, farStamina);
     if (energy !== undefined) {
       const raw = Number(energy);
       if (Number.isFinite(raw)) {

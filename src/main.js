@@ -1,5 +1,7 @@
 import {
+  COURT,
   PHYSICS,
+  SHOT_TYPES,
   createShuttleState,
   createPlayerState,
   createMatchState,
@@ -108,6 +110,8 @@ let bufferedShot = null;
 let slowMoStart = -Infinity;
 let singleTimeMs = 0;
 let lastHitstopMs = 0;
+let holdFrameUntil = 0;
+let captureImpact = false;
 let serveTimer = null;
 let lastNetSound = 0;
 let hudThrottle = 0;
@@ -466,8 +470,17 @@ function effectQuality(shotType, quality) {
   return quality;
 }
 
-function showHit(player, shotType, quality, pos) {
-  const q = effectQuality(shotType, quality);
+// 旧物理模块和旧回放没有 actionType，仅按击球位置推断表现，不改弹道。
+function hitAction(player, shotType, quality, pos) {
+  if (quality === 'burst' || shotType === 'burst') return 'burst';
+  if (shotType === 'net_kill' || shotType === 'dive_save' || shotType === 'jump_smash') return shotType;
+  if (shotType === 'smash' && Math.abs(pos.z) <= COURT.SHORT_SERVICE_LINE && pos.y > COURT.NET_HEIGHT_POST) return 'net_kill';
+  if (shotType === 'clear' && pos.y < 1.1 && Math.hypot(pos.x - player.x, pos.z - player.z) > 1.05) return 'dive_save';
+  return shotType === 'smash' && pos.y >= 2.1 ? 'jump_smash' : 'normal';
+}
+
+function showHit(player, shotType, quality, pos, actionType = hitAction(player, shotType, quality, pos)) {
+  const q = actionType === 'burst' ? 'burst' : effectQuality(shotType, quality);
   // 发球、双方回击和联机同步均在首个物理步衰减之前采样。
   const { x, y, z } = shuttle.vel;
   const speed = Math.hypot(x, y, z);
@@ -478,20 +491,31 @@ function showHit(player, shotType, quality, pos) {
     }
   }
   if (player.side === 'near' && tutorial) updateTutorial(true);
-  const stretched = Math.hypot(pos.x - player.x, pos.z - player.z) > 1.05;
-  const poseHint = q === 'burst' ? 'jump_smash' : q === 'parry' || stretched ? 'dive_save'
-    : shotType === 'smash' || q === 'perfect' ? 'jump_smash' : undefined;
+  const poseHint = actionType === 'burst' ? 'jump_smash' : actionType === 'normal' ? undefined : actionType;
+  const sound = actionType === 'jump_smash' ? 'smash' : actionType === 'normal' ? shotType : actionType;
+  audio.playHit?.(sound, quality);
   if (q === 'burst' || (aiController && (q === 'perfect' || q === 'parry'))) {
     slowMoStart = performance.now();
   }
   renderer.triggerPlayerSwing?.(player.side, shotType, q, poseHint);
   renderer.triggerHitEffect(pos, shotType, q);
-  if (q === 'burst') {
+  if (actionType === 'net_kill') {
+    renderer.triggerNetKillEffect?.(pos);
+    ui.showHitFeedback?.('网前扑杀!', 'net_kill');
+  } else if (actionType === 'dive_save' || actionType === 'jump_smash') {
+    renderer.triggerDiveDust?.({ x: player.x, y: 0, z: player.z });
+    if (actionType === 'dive_save') ui.showHitFeedback?.('鱼跃救球!', 'dive_save');
+    else {
+      lastHitstopMs = 45;
+      captureImpact = true;
+    }
+  } else if (actionType === 'burst') {
+    renderer.triggerBurstActivation?.(player.side, pos);
     renderer.triggerShake(1.25, 0.35);
-    audio.playHit('smash', 'perfect');
-    ui.showHitFeedback?.('BLADE BURST!', 'burst');
+    ui.showHitFeedback?.('羽刃必杀!', 'burst');
     controls.triggerHaptic?.('perfect');
   }
+  return actionType;
 }
 
 function isMatchPoint() {
@@ -554,7 +578,8 @@ function applyRemoteHit(hit, side) {
     resetRally();
   }
   const before = matchState.rallyCount;
-  const shotType = hit.quality === 'burst' ? 'burst' : hit.shotType || 'drive';
+  let actionType = hit.actionType;
+  const shotType = actionType === 'burst' || hit.quality === 'burst' ? 'burst' : hit.shotType || 'drive';
   const quality = hit.quality ?? (hit.isParry ? 1.2 : hit.isPerfect ? 1 : 0.6);
   const q = hit.isParry ? 'parry' : hit.isPerfect ? 'perfect' : effectQuality(shotType, quality);
   const pos = hit.pos || null;
@@ -574,6 +599,7 @@ function applyRemoteHit(hit, side) {
   } else {
     const res = safeCall(() => executeHit(shuttle, player, shotType, hit.aimX, performance.now(), matchState));
     if (!res || res.ok === false) return;
+    actionType ??= res.actionType;
   }
   clearServeTimer();
   matchState.phase = 'rally';
@@ -583,11 +609,10 @@ function applyRemoteHit(hit, side) {
 
   const isParry = q === 'parry';
   const isPerfect = q === 'perfect';
-  showHit(player, shotType, q, pos || shuttle.pos);
+  lastHitstopMs = isParry ? 90 : isPerfect ? 75 : 0;
+  showHit(player, shotType, q, pos || shuttle.pos, actionType);
   if (isParry) renderer.triggerShake(0.7, 0.25);
   else if (isPerfect) renderer.triggerShake(0.85, 0.3);
-  lastHitstopMs = isParry ? 90 : isPerfect ? 75 : 0;
-  if (shotType !== 'burst') audio.playHit(shotType, isParry ? { parry: true, value: 1.2 } : isPerfect ? { perfect: true, value: quality } : quality);
   if (isParry) ui.announce?.('极限弹反!', 'parry');
   else if (isPerfect) ui.announce?.('完美重杀!', 'perfect');
 
@@ -635,6 +660,8 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
   matchStats = freshStats();
   slowMoStart = -Infinity;
+  holdFrameUntil = 0;
+  captureImpact = false;
   singleTimeMs = performance.now();
   lastHitstopMs = 0;
   aiController = isNetworkMatch() ? null : createAIController(difficulty, {
@@ -643,7 +670,7 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
 
   ui.showMatch({ nearName: mode === 'spectator' ? spectatorNearName : nickname, farName, isOnline: isNetworkMatch() });
   if (isNetworkMatch()) updatePing(netClient.getPingMs?.());
-  if (mode === 'spectator') ui.updateBars?.(nearPlayer.stamina, nearPlayer.energy, '');
+  if (mode === 'spectator') ui.updateBars?.(nearPlayer.stamina, nearPlayer.energy, '', farPlayer.stamina);
   ui.updateHUD({ score: matchState.score, server: matchState.server, rallyCount: 0 });
   controls.setVisible(canPlay());
   audio.unlock();
@@ -833,11 +860,10 @@ function doServe() {
   if (!res || res.ok === false) return res || null;
   matchState.phase = 'rally';
   if (matchState.rallyCount === beforeRally) matchState.rallyCount = 1;
-  showHit(nearPlayer, 'serve', res.quality ?? 0.6, res.pos || shuttle.pos);
+  showHit(nearPlayer, 'serve', res.quality ?? 0.6, res.pos || shuttle.pos, res.actionType);
   playerHitFeedback(res);
-  audio.playHit('serve', res.quality);
   ui.announce('发球', 'serve', 780);
-  if (mode === 'online' && netClient) safeCall(() => netClient.sendHit({ ...res, isServe: true }));
+  if (mode === 'online' && netClient) safeCall(() => netClient.sendHit({ ...res, shotType: 'serve', isServe: true }));
   return res;
 }
 
@@ -869,7 +895,6 @@ function attemptPlayerShot(shotType, aimX, force = false) {
     trainingStreak++;
     bestTrainingStreak = Math.max(bestTrainingStreak, trainingStreak);
   }
-  if (res.shotType !== 'burst') playerHitFeedback(res);
   const q = res.quality ?? 0.5;
   const effect = effectQuality(res.shotType || effectiveShot, q);
   const isParry = effect === 'parry';
@@ -893,19 +918,23 @@ function attemptPlayerShot(shotType, aimX, force = false) {
   matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
 
   lastHitstopMs = isParry ? 90 : isPerfect ? 75 : 0;
-  showHit(nearPlayer, res.shotType || effectiveShot, effect, res.pos || shuttle.pos);
+  const actualShot = res.shotType || effectiveShot;
+  const actionType = showHit(nearPlayer, actualShot, q, res.pos || shuttle.pos, res.actionType);
+  if (actionType === 'normal' || actionType === 'jump_smash') playerHitFeedback(res);
   if (isParry) renderer.triggerShake(0.72, 0.24);
   else if (isPerfect) renderer.triggerShake(0.95, 0.3);
   else if (effectiveShot === 'smash') renderer.triggerShake(0.35, 0.15);
 
-  if (res.shotType !== 'burst') audio.playHit(effectiveShot, isParry ? { parry: true, value: q } : isPerfect ? { perfect: true, value: q } : q);
   if (isParry) ui.announce('极限弹反!', 'parry');
   else if (isPerfect) ui.announce('完美重杀!', 'perfect');
 
   if (mode === 'online' && netClient) {
-    // 保持旧服务端五球种协议，必杀由 quality 和实际速度向量标识。
-    const wireShot = effectiveShot === 'burst' ? 'smash' : effectiveShot;
-    safeCall(() => netClient.sendHit({ ...res, shotType: wireShot, isPerfect, isParry }));
+    // 动作独立传输，shotType 始终使用服务端与 Worker 认可的五种基础球路。
+    const kind = actionType === 'normal' ? actualShot : actionType;
+    const wireShot = kind === 'dive_save' ? 'clear'
+      : ['burst', 'net_kill', 'jump_smash'].includes(kind) ? 'smash'
+      : SHOT_TYPES.includes(actualShot) ? actualShot : 'drive';
+    safeCall(() => netClient.sendHit({ ...res, actionType, shotType: wireShot, isPerfect, isParry }));
   }
   return res;
 }
@@ -1051,9 +1080,7 @@ function stepSimulation(dt, now) {
             if (matchState.rallyCount === beforeRally) matchState.rallyCount += 1;
             matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);
             matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
-            const q = res.quality || 0.6;
-            showHit(farPlayer, res.shotType || cmd.shotType, q, res.pos || shuttle.pos);
-            audio.playHit(res.shotType || cmd.shotType, q);
+            showHit(farPlayer, res.shotType || cmd.shotType, res.quality ?? 0.6, res.pos || shuttle.pos, res.actionType);
             if (aiServing) ui.announce('对手发球', 'serve', 800);
           }
         }
@@ -1148,7 +1175,7 @@ function frame(now) {
     }
     landing = shuttle.inFlight ? predictLandingPoint(shuttle) : null;
     const { energy, stamina } = nearPlayer;
-    if (mode !== 'spectator' || !ui.setSpectatorMode) ui.updateBars?.(stamina, energy, modeBadge(now));
+    ui.updateBars?.(nearPlayer.stamina, nearPlayer.energy, modeBadge(now), farPlayer.stamina);
     if (canPlay()) controls.updateHitWindowUI(hitWindow, matchState.phase, matchState.server === 'near', { energy, stamina });
     if (now - hudThrottle >= 100) {
       hudThrottle = now;
@@ -1160,6 +1187,11 @@ function frame(now) {
     }
   }
 
+  // 先绘制击球帧，再定格画面，不阻塞输入、联机物理和 HUD 刷新。
+  if (captureImpact) {
+    captureImpact = false;
+    holdFrameUntil = now + lastHitstopMs;
+  } else if (now < holdFrameUntil) return;
   renderer.render({
     nearPlayer,
     farPlayer,

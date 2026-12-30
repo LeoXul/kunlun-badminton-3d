@@ -144,12 +144,15 @@ export function createAIController(difficultyId = 'club', options = {}) {
     if (!plan) return idle();
 
     const hit = evaluateHitWindow(aiPlayer, shuttle, matchState);
+    const advanced = !training && (preset.id === 'provincial' || preset.id === 'master');
+    const special = advanced && hit.isNetKillWindow ? 'net_kill'
+      : advanced && hit.isDiveSaveWindow ? 'dive_save' : null;
     const earlyAttack = training ? hit.isPerfectWindow : (hit.isPerfectWindow || hit.isParryWindow) && plan.perfect;
-    if (!hit.canHit || (elapsed < plan.delay && !earlyAttack)) {
+    if (!hit.canHit || (elapsed < plan.delay && !earlyAttack && !special)) {
       return approach(aiPlayer, plan, preset.moveSpeedScale, dt);
     }
     const shotType = training ? (random() < 0.85 ? 'smash' : 'drive')
-      : selectShot(preset, humanPlayer, shuttle, hit, plan, random);
+      : special ?? selectShot(preset, humanPlayer, shuttle, hit, plan, random);
     const direction = Math.abs(humanPlayer.x) > 0.45 ? -Math.sign(humanPlayer.x)
       : random() < 0.5 ? -1 : 1;
     const width = (0.45 + 0.4 * random()) * preset.moveSpeedScale ** 2;

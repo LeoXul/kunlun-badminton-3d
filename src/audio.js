@@ -191,11 +191,29 @@ export function createAudio() {
         }
         break;
       }
+      case 'net_kill':
+        // 极短的高频裂响，紧接拍线弹回的尖音。
+        snap(8100, 0.036, 0.39);
+        strike(3540, 1370, 0.052, 0.15, 0, 'triangle');
+        strike(5900, 4270, 0.044, 0.075, 0.004);
+        strike(780, 235, 0.073, 0.13);
+        break;
+      case 'dive_save':
+        // 胶底滑动的宽带摩擦与断续尖啸，叠加低沉的触球声。
+        noise(c, { start: t, freq: 3200, endFreq: 550, q: 0.8, attack: 0.009, hold: 0.085, duration: 0.32, gain: 0.23 * power });
+        strike(1160, 1920, 0.085, 0.078, 0.006, 'triangle');
+        strike(1730, 890, 0.14, 0.066, 0.061, 'triangle');
+        noise(c, { start: t + 0.024, filter: 'lowpass', freq: 920, endFreq: 260, duration: 0.14, gain: 0.32 * power });
+        strike(275, 78, 0.19, 0.29, 0.024);
+        break;
       case 'burst':
         // 上扬聚能、延迟爆破与非整数倍的金属滑音。
         noise(c, { start: t, freq: 440, endFreq: 6100, glide: 0.09, duration: 0.21, gain: 0.32, attack: 0.07 });
         strike(125, 640, 0.16, 0.19, 0, 'triangle');
-        tone(c, { start: t + 0.065, freq: 180, endFreq: 41, glide: 0.16, duration: 0.62, gain: 0.42 });
+        // 快速下潜后保持次低频，让冲击与金属刃鸣错开起峰。
+        tone(c, { start: t + 0.065, freq: 178, endFreq: 48, glide: 0.068, hold: 0.095, duration: 0.62, gain: 0.42 });
+        strike(315, 96, 0.19, 0.14, 0.069, 'triangle');
+        noise(c, { start: t + 0.082, freq: 7200, endFreq: 1280, glide: 0.19, q: 6, attack: 0.014, hold: 0.055, duration: 0.42, gain: 0.32 * power });
         noise(c, { start: t + 0.065, freq: 4600, endFreq: 240, glide: 0.35, duration: 0.72, gain: 0.45, q: 0.6 });
         [880, 1450, 2310, 3720].forEach((f, i) => {
           tone(c, {

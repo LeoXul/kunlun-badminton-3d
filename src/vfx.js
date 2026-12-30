@@ -1,4 +1,4 @@
-// 《羽刃：极速对决》v1.6 BWF 写实转播级 3D 击球特效与尾迹系统
+// 《羽刃：极速对决》v1.7 BWF 写实转播级 3D 击球特效与尾迹系统
 // 纯 Three.js 程序化生成，零外网资源；所有几何体、材质、纹理与粒子在初始化时
 // 一次性预分配，update / spawn 路径不创建新对象，不触发 GC。
 // 视觉基调：空气动力学流光尾迹 + 广播级细环 HUD + 细腻速度线/空气微粒，
@@ -60,6 +60,24 @@ function createMoteTexture(THREE) {
   return texture;
 }
 
+// 多尺度扰动让摩擦尘团边缘不规则，使用白色 RGB 防止透明区采样出黑边。
+function createDustTexture(THREE) {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4).fill(255);
+  for (let i = 0; i < size * size; i++) {
+    const x = ((i % size) + 0.5) / size * 2 - 1;
+    const y = (Math.floor(i / size) + 0.5) / size * 2 - 1;
+    const eddy = Math.sin(8 * x + Math.sin(5 * y)) * Math.cos(9 * y - 2 * x);
+    const detail = Math.cos(23 * x + 4 * eddy) * Math.sin(29 * y + 5 * x);
+    const falloff = Math.max(0, 1 - x * x - y * y);
+    data[i * 4 + 3] = 255 * clamp(falloff ** 2 * (0.72 + 0.27 * eddy + 0.14 * detail), 0, 1);
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.magFilter = texture.minFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 // 尾迹横截面羽化贴图：高斯亮芯 + 柔和气流外缘，消除硬边色块。
 function createStreamTexture(THREE) {
   if (typeof document === 'undefined' || !document.createElement) return null;
@@ -111,7 +129,18 @@ function createRingTexture(THREE, kind) {
     ctx.stroke();
   }
 
-  if (kind === 'prompt') {
+  if (kind === 'burn') {
+    // 落点的宽余辉与灼热细边分开，中心保持透明。
+    const ember = ctx.createRadialGradient(c, c, 0, c, c, c);
+    ember.addColorStop(0, 'rgba(255,60,8,0.06)');
+    ember.addColorStop(0.43, 'rgba(255,72,6,0.12)');
+    ember.addColorStop(0.65, 'rgba(255,99,10,0.46)');
+    ember.addColorStop(0.7, 'rgba(255,226,118,1)');
+    ember.addColorStop(0.73, 'rgba(255,134,16,0.62)');
+    ember.addColorStop(1, 'rgba(255,42,5,0)');
+    ctx.fillStyle = ember;
+    ctx.fillRect(0, 0, size, size);
+  } else if (kind === 'prompt') {
     hairline(size * 0.445, 1.6, 0.92);
     hairline(size * 0.425, 0.7, 0.26);
     hairline(size * 0.30, 1.0, 0.46);
@@ -184,12 +213,12 @@ export function createVfxSystem(THREE, scene) {
     },
     {
       head: new THREE.Color(0xffffff),
-      mid: new THREE.Color(0xffe2b8),
-      tail: new THREE.Color(0xd07a42),
-      hot: new THREE.Color(0xffa65e),
-      width: 0.92,
-      outerAlpha: 0.36,
-      coreAlpha: 0.58,
+      mid: new THREE.Color(0xff4621),
+      tail: new THREE.Color(0xd01206),
+      hot: new THREE.Color(0xff2208),
+      width: 1.35,
+      outerAlpha: 0.80,
+      coreAlpha: 0.96,
       points: 18,
       haloOuter: 0xe6b477,
       haloInner: 0xfff4e0,
@@ -197,12 +226,12 @@ export function createVfxSystem(THREE, scene) {
     },
     {
       head: new THREE.Color(0xffffff),
-      mid: new THREE.Color(0xffe8c4),
-      tail: new THREE.Color(0xd98a4a),
-      hot: new THREE.Color(0xffb064),
-      width: 1.02,
-      outerAlpha: 0.40,
-      coreAlpha: 0.64,
+      mid: new THREE.Color(0xff5724),
+      tail: new THREE.Color(0xf01606),
+      hot: new THREE.Color(0xff2006),
+      width: 1.55,
+      outerAlpha: 0.88,
+      coreAlpha: 1,
       points: 19,
       haloOuter: 0xf0c98e,
       haloInner: 0xfff6e6,
@@ -223,12 +252,12 @@ export function createVfxSystem(THREE, scene) {
     },
     {
       head: new THREE.Color(0xffffff),
-      mid: new THREE.Color(0xffd6a0),
-      tail: new THREE.Color(0xc24e28),
-      hot: new THREE.Color(0xff7a3c),
-      width: 1.05,
-      outerAlpha: 0.44,
-      coreAlpha: 0.72,
+      mid: new THREE.Color(0xff9e0a),
+      tail: new THREE.Color(0xf51904),
+      hot: new THREE.Color(0xff3208),
+      width: 1.95,
+      outerAlpha: 0.96,
+      coreAlpha: 1,
       points: TRAIL_MAX_POINTS,
       haloOuter: 0xe59a5e,
       haloInner: 0xfff0d6,
@@ -253,12 +282,15 @@ export function createVfxSystem(THREE, scene) {
   ];
 
   const moteTexture = createMoteTexture(THREE);
+  const dustTexture = createDustTexture(THREE);
+  textures.push(dustTexture);
   const streamTexture = createStreamTexture(THREE);
   const ringTextures = {
     prompt: createRingTexture(THREE, 'prompt'),
     impact: createRingTexture(THREE, 'impact'),
     hit: createRingTexture(THREE, 'hit'),
     wave: createRingTexture(THREE, 'wave'),
+    burn: createRingTexture(THREE, 'burn'),
   };
   if (moteTexture) textures.push(moteTexture);
   if (streamTexture) textures.push(streamTexture);
@@ -267,7 +299,7 @@ export function createVfxSystem(THREE, scene) {
   }
 
   function classify(quality, shotType) {
-    if (quality === 'burst') return STYLE_BURST;
+    if (quality === 'burst' || shotType === 'burst') return STYLE_BURST;
     if (quality === 'parry') return STYLE_PARRY;
     if (quality === 'perfect') return STYLE_PERFECT;
     if (quality === 'smash') return STYLE_SMASH;
@@ -275,7 +307,7 @@ export function createVfxSystem(THREE, scene) {
       if (quality >= 1.15) return STYLE_PARRY;
       if (quality >= 0.95) return STYLE_PERFECT;
     }
-    if (shotType === 'smash') return STYLE_SMASH;
+    if (shotType === 'smash' || shotType === 'jump_smash') return STYLE_SMASH;
     return STYLE_NORMAL;
   }
 
@@ -359,6 +391,10 @@ export function createVfxSystem(THREE, scene) {
 
   const outerRibbon = createRibbon(0.07, 5);
   const coreRibbon = createRibbon(0.026, 6);
+  const arcs = [createRibbon(0.026, 6), createRibbon(0.019, 6)];
+  arcs[0].mat.color.setHex(0xffdc56);
+  arcs[1].mat.color.setHex(0xff490b);
+  for (const arc of arcs) arc.mat.opacity = 0.96;
 
   // 循环缓冲：索引 0 始终是最新球位，最多保存 TRAIL_MAX_POINTS 帧
   const trailPool = [];
@@ -393,6 +429,7 @@ export function createVfxSystem(THREE, scene) {
     coreRibbon.geo.setDrawRange(0, 0);
     outerRibbon.mesh.visible = false;
     coreRibbon.mesh.visible = false;
+    arcs[0].mesh.visible = arcs[1].mesh.visible = false;
     haloGroup.visible = false;
   }
 
@@ -572,7 +609,8 @@ export function createVfxSystem(THREE, scene) {
       startScale: 0.3,
       endScale: 3.2,
       baseOpacity: 0.6,
-      horizontal: true,
+      billboard: false,
+      burn: false,
     });
   }
 
@@ -583,7 +621,8 @@ export function createVfxSystem(THREE, scene) {
     return shockwaves[0];
   }
 
-  function spawnRing(x, y, z, colorHex, startScale, endScale, duration, delay, opacity, horizontal, kind) {
+  const axisZ = new THREE.Vector3(0, 0, 1);
+  function spawnRing(x, y, z, colorHex, startScale, endScale, duration, delay, opacity, horizontal, kind, axis) {
     const sw = acquireShockwave();
     sw.active = true;
     sw.age = -delay;
@@ -592,7 +631,8 @@ export function createVfxSystem(THREE, scene) {
     sw.startScale = startScale;
     sw.endScale = endScale;
     sw.baseOpacity = opacity;
-    sw.horizontal = horizontal;
+    sw.billboard = !horizontal && !axis;
+    sw.burn = kind === 'burn';
     sw.mat.map = ringTextures[kind] || ringTextures.impact;
     sw.mat.color.setHex(colorHex);
     sw.mat.opacity = opacity;
@@ -601,6 +641,8 @@ export function createVfxSystem(THREE, scene) {
     sw.mesh.visible = delay <= 0;
     if (horizontal) {
       sw.mesh.rotation.set(-Math.PI / 2, 0, 0);
+    } else if (axis) {
+      sw.mesh.quaternion.setFromUnitVectors(axisZ, axis);
     } else {
       sw.mesh.quaternion.copy(billboardQuat);
     }
@@ -653,6 +695,249 @@ export function createVfxSystem(THREE, scene) {
   const tmpV = new THREE.Vector3();
   const tmpVel = new THREE.Vector3();
 
+  // 局部 +Z 是出球方向。开放锥壳的凝结带集中在宽端，尖端逐渐透明。
+  const coneGeo = ownGeo(new THREE.CylinderGeometry(0.015, 0.64, 1.4, 48, 32, true));
+  const conePos = coneGeo.getAttribute('position');
+  const coneTint = new THREE.BufferAttribute(new Float32Array(conePos.count * 4), 4);
+  for (let i = 0; i < conePos.count; i++) {
+    const t = clamp(0.5 - conePos.getY(i) / 1.4, 0, 1);
+    const rim = Math.exp(-(((t - 0.875) * 25) ** 2));
+    const mist = Math.sin(t * Math.PI) * (0.14 + 0.28 * t);
+    coneTint.setXYZW(i, 0.9, 0.97, 1, mist + 0.62 * rim);
+  }
+  coneGeo.setAttribute('color', coneTint);
+  coneGeo.rotateX(Math.PI / 2).translate(0, 0, 0.36);
+
+  // 弧形刃面：一侧急收的白芯，另一侧拖出青色薄雾，首尾均削尖。
+  const slashGeo = ownGeo(new THREE.PlaneGeometry(2, 1, 40, 12));
+  const slashPos = slashGeo.getAttribute('position');
+  const slashTint = new THREE.BufferAttribute(new Float32Array(slashPos.count * 4), 4);
+  for (let i = 0; i < slashPos.count; i++) {
+    const x = slashPos.getX(i);
+    const v = slashPos.getY(i) * 2;
+    const taper = 1 - x * x;
+    const edge = Math.exp(-v * v * 76);
+    slashPos.setY(i, -0.31 * x * x + v * taper * (v > 0 ? 0.09 : 0.36));
+    slashTint.setXYZW(i, 0.04 + 0.96 * edge, 0.88, 1,
+      Math.sqrt(taper) * (0.75 * edge + 0.55 * (1 - Math.abs(v))));
+  }
+  slashGeo.setAttribute('color', slashTint);
+
+  function makeFlashes(geometry) {
+    return Array.from({ length: 3 }, () => {
+      const material = ownMat(new THREE.MeshBasicMaterial({
+        vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending, toneMapped: false,
+      }));
+      material.forceSinglePass = true;
+      const mesh = track(new THREE.Mesh(geometry, material));
+      mesh.renderOrder = 8;
+      mesh.visible = false;
+      return { mesh, age: 0, duration: 0, size: 1 };
+    });
+  }
+  const cones = makeFlashes(coneGeo);
+  const slashes = makeFlashes(slashGeo);
+  let coneCursor = 0;
+  let slashCursor = 0;
+
+  function startFlash(slot, x, y, z, size, duration) {
+    slot.age = 0;
+    slot.duration = duration;
+    slot.size = size;
+    slot.mesh.position.set(x, y, z);
+    slot.mesh.visible = true;
+    slot.mesh.material.opacity = 1;
+    slot.mesh.scale.setScalar(size * 0.38);
+  }
+
+  function updateFlashes(pool, dt) {
+    for (let i = 0; i < pool.length; i++) {
+      const slot = pool[i];
+      if (!slot.mesh.visible) continue;
+      slot.age += dt;
+      const t = Math.min(1, slot.age / slot.duration);
+      slot.mesh.visible = t < 1;
+      slot.mesh.scale.setScalar(slot.size * (1 - 0.62 * (1 - t) ** 3));
+      slot.mesh.material.opacity = (1 - t * t) ** 2;
+    }
+  }
+
+  function spawnPressureCone(x, y, z, axis, size, burst) {
+    const slot = cones[coneCursor];
+    coneCursor = (coneCursor + 1) % cones.length;
+    startFlash(slot, x, y, z, size, burst ? 0.30 : 0.21);
+    slot.mesh.quaternion.setFromUnitVectors(axisZ, axis);
+    spawnRing(x, y, z, 0xffffff, 0.24, 2.15 * size, 0.27, 0, 0.95, false, 'wave', axis);
+    if (burst) {
+      for (let i = 1; i <= 2; i++) {
+        const offset = i * 0.62;
+        spawnRing(x + axis.x * offset, y + axis.y * offset, z + axis.z * offset,
+          i === 1 ? 0xffce76 : 0xfff8e4, 0.12, 4.7 - i, 0.36, 0.048 * i, 0.92, false, 'hit', axis);
+      }
+    }
+  }
+
+  const lastActivation = new THREE.Vector3();
+  let activationTime = -1;
+  function spawnBurstActivation(pos, side) {
+    if (disposed || !pos) return;
+    const x = Number(pos.x) || 0, y = Number(pos.y) || 1.8, z = Number(pos.z) || 0;
+    // 显式发动与旧版击球回调可能在同一帧到达。
+    tmpVel.set(x, y, z);
+    if (elapsed - activationTime < 0.08 && lastActivation.distanceToSquared(tmpVel) < 0.01) return;
+    activationTime = elapsed;
+    lastActivation.set(x, y, z);
+    const sign = side === 'far' || (!side && z < 0) ? 1 : -1;
+    tmpDir.set(-0.09 * x, -0.24, sign).normalize();
+    spawnPressureCone(x, y, z, tmpDir, 1.75, true);
+    spawnFlashLight(x, y, z, 0xffecd4, 8, 0.19);
+  }
+
+  const ice = new THREE.Color(0x64f5ff);
+  const white = new THREE.Color(0xf4ffff);
+  function spawnNetKillSlash(pos, dir) {
+    if (disposed || !pos) return;
+    const x = Number(pos.x) || 0, y = Number(pos.y) || 1.65, z = Number(pos.z) || 0;
+    tmpDir.set(Number(dir?.x) || 0, Number(dir?.y) || 0, Number(dir?.z) || 0);
+    if (tmpDir.lengthSq() < 1e-6) tmpDir.set(z < 0 ? -0.52 : 0.52, -0.65, z < 0 ? 1 : -1);
+    tmpDir.normalize();
+    getCameraPos();
+    updateBillboardQuat(x, y, z);
+    const slot = slashes[slashCursor];
+    slashCursor = (slashCursor + 1) % slashes.length;
+    startFlash(slot, x, y, z, 1.23, 0.155);
+    slot.mesh.quaternion.copy(billboardQuat);
+    tmpVel.copy(tmpDir).applyQuaternion(billboardQuat.invert());
+    slot.mesh.rotateZ(Math.atan2(tmpVel.y, tmpVel.x));
+    for (let i = 0; i < 20; i++) {
+      const speed = 4 + Math.random() * 7;
+      tmpVel.randomDirection().multiplyScalar(0.6 + Math.random() * 2.8).addScaledVector(tmpDir, speed);
+      emitStreak(x, y, z, tmpVel.x, tmpVel.y, tmpVel.z,
+        i % 3 ? ice : white, 0.10 + Math.random() * 0.15, 3.5, 2, 0.031);
+    }
+    spawnFlashLight(x, y, z, 0xa8faff, 3.5, 0.115);
+  }
+
+  // 每种混合模式只提交一次绘制。相机始终从 +Z 侧俯视，竖直薄片的底边可紧贴地面。
+  function createWisps(capacity, additive) {
+    const geo = ownGeo(new THREE.BufferGeometry());
+    const positions = new THREE.BufferAttribute(new Float32Array(capacity * 12), 3);
+    const colors = new THREE.BufferAttribute(new Float32Array(capacity * 16), 4);
+    const uv = new THREE.BufferAttribute(new Float32Array(capacity * 8), 2);
+    const indices = [];
+    for (let i = 0; i < capacity; i++) {
+      const j = 4 * i;
+      uv.setXY(j, 0, 0).setXY(j + 1, 1, 0).setXY(j + 2, 0, 1).setXY(j + 3, 1, 1);
+      indices.push(j, j + 1, j + 2, j + 2, j + 1, j + 3);
+    }
+    geo.setIndex(indices);
+    geo.setAttribute('position', positions.setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('color', colors.setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('uv', uv);
+    const mesh = track(new THREE.Mesh(geo, ownMat(new THREE.MeshBasicMaterial({
+      map: additive ? moteTexture : dustTexture, vertexColors: true, transparent: true, depthWrite: false,
+      toneMapped: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    }))));
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    mesh.renderOrder = additive ? 7 : 5;
+    let count = 0;
+    function draw(x, y, z, w, h, lean, color, alpha) {
+      const k = count++ * 4;
+      positions.setXYZ(k, x - w, y - h, z).setXYZ(k + 1, x + w, y - h, z);
+      positions.setXYZ(k + 2, x - w + lean, y + h, z).setXYZ(k + 3, x + w + lean, y + h, z);
+      for (let j = k; j < k + 4; j++) colors.setXYZW(j, color.r, color.g, color.b, alpha);
+    }
+    function flush() {
+      mesh.visible = count > 0;
+      if (count) {
+        geo.setDrawRange(0, count * 6);
+        positions.needsUpdate = colors.needsUpdate = true;
+        count = 0;
+      }
+    }
+    return { draw, flush };
+  }
+
+  const dust = Array.from({ length: 96 }, () => ({
+    x: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 0, age: 0, life: 0, chip: false,
+  }));
+  const dustBatch = createWisps(dust.length, false);
+  const powder = new THREE.Color(0xd6d3c5);
+  const rubber = new THREE.Color(0x322e2c);
+  let dustCursor = 0;
+  function spawnDiveDust(pos, dir) {
+    if (disposed || !pos) return;
+    tmpDir.set(Number(dir?.x) || 0, 0, Number(dir?.z) || 0).normalize();
+    for (let i = 0; i < 32; i++) {
+      const p = dust[dustCursor];
+      dustCursor = (dustCursor + 1) % dust.length;
+      p.chip = i >= 14;
+      p.age = 0;
+      p.life = (p.chip ? 0.32 : 0.62) + Math.random() * 0.31;
+      p.size = p.chip ? 0.025 + Math.random() * 0.027 : 0.33 + Math.random() * 0.36;
+      const a = i * 2.4 + Math.random() * 0.6;
+      const speed = (0.65 + Math.random() * 1.9) * (p.chip ? 1.55 : 1);
+      p.x = (Number(pos.x) || 0) + 0.14 * Math.cos(a);
+      p.z = (Number(pos.z) || 0) + 0.11 * Math.sin(a);
+      p.vx = speed * (Math.cos(a) - 0.78 * tmpDir.x);
+      p.vz = speed * (Math.sin(a) - 0.78 * tmpDir.z);
+      p.vy = 0.34 + 0.94 * Math.random();
+    }
+  }
+
+  function updateDust(dt) {
+    for (let i = 0; i < dust.length; i++) {
+      const p = dust[i];
+      if (p.age >= p.life) continue;
+      p.age += dt;
+      const t = Math.min(1, p.age / p.life);
+      const travel = (1 - Math.exp(-5 * p.age)) / 5;
+      const x = p.x + p.vx * travel, z = p.z + p.vz * travel;
+      if (p.chip) {
+        const y = Math.max(0, p.age * (p.vy - 4.905 * p.age));
+        dustBatch.draw(x, y + 0.021, z, p.size, 0.02, 0.01, rubber, 1 - t * t);
+      } else {
+        const w = p.size * (0.48 + 1.6 * t);
+        const h = w * (0.25 + p.vy * 0.22);
+        dustBatch.draw(x, 0.01 + h, z, w, h, p.vx * 0.07, powder,
+          0.22 * Math.min(1, t * 12) * (1 - t) ** 2);
+      }
+    }
+    dustBatch.flush();
+  }
+
+  const auraCount = 56;
+  const auraBatch = createWisps(auraCount * 2, true);
+  const gold = new THREE.Color(0xffac24);
+  const glint = new THREE.Color(0xffe897);
+  let auraTime = 0;
+  function drawAura(player, phase) {
+    if (!(player?.energy >= 1)) return;
+    // 各微粒在球员局部坐标中独立循环，快跑时热流仍紧随身体。
+    const x = Number(player.x) || 0, z = Number(player.z) || 0;
+    for (let i = 0; i < auraCount; i++) {
+      const t = (phase + i * 0.618 + auraTime * (0.8 + (i % 7) * 0.082)) % 1;
+      const angle = i * 2.4 + t * 1.35 + phase;
+      const swirl = Math.sin(angle + t * 9);
+      const radius = 0.34 + (i % 5) * 0.055 + 0.055 * swirl;
+      const haze = i % 4 === 0;
+      const fade = Math.sin(t * Math.PI);
+      auraBatch.draw(x + radius * Math.cos(angle), 0.05 + t * 2.11, z + radius * Math.sin(angle),
+        haze ? 0.13 : 0.027, haze ? 0.37 : 0.049 + 0.028 * fade,
+        swirl * (haze ? 0.14 : 0.024), i % 3 ? gold : glint, fade * (haze ? 0.14 : 0.9));
+    }
+  }
+
+  function updatePlayerAura(nearPlayer, farPlayer, dt) {
+    if (disposed) return;
+    auraTime += clamp(Number(dt) || 0, 0, 0.05);
+    drawAura(nearPlayer, 0);
+    drawAura(farPlayer, 0.47);
+    auraBatch.flush();
+  }
+
   function spawnHitBurst(pos, shotType, quality) {
     if (disposed || !pos) return;
     const x = Number(pos.x) || 0;
@@ -664,7 +949,10 @@ export function createVfxSystem(THREE, scene) {
     const palette = BURST_PALETTES[style];
 
     const expectedSign = z >= 0 ? -1 : 1;
-    let dirX = 0, dirY = 0.12, dirZ = expectedSign;
+    const heavy = style === STYLE_SMASH || style === STYLE_PERFECT;
+    let dirX = heavy ? -0.09 * x : 0;
+    let dirY = heavy || style === STYLE_BURST ? -0.24 : 0.12;
+    let dirZ = expectedSign;
     if (hasLastDir && elapsed - lastDirTime < 0.5 && lastDir.z * expectedSign > 0.15) {
       dirX = lastDir.x; dirY = lastDir.y; dirZ = lastDir.z;
     }
@@ -678,7 +966,7 @@ export function createVfxSystem(THREE, scene) {
     updateBillboardQuat(x, y, z);
 
     const burst = style === STYLE_BURST;
-    const strong = burst || style === STYLE_PERFECT || style === STYLE_PARRY;
+    const strong = burst || heavy || style === STYLE_PARRY;
     const { motes, lines, speedMin, speedMax, spread } = HIT_SPARKS[style];
 
     for (let i = 0; i < motes; i++) {
@@ -736,7 +1024,10 @@ export function createVfxSystem(THREE, scene) {
 
     // 必杀的极细气浪先冲出，在内层亮环消失前扫过外围。
     if (burst) {
+      spawnBurstActivation(pos, z < 0 ? 'far' : 'near');
       spawnRing(x, y, z, cfg.haloOuter, 0.35, 4.6, 0.22, 0, 0.62, false, 'wave');
+    } else if (heavy) {
+      spawnPressureCone(x, y, z, tmpDir, style === STYLE_PERFECT ? 1.32 : 1.08, false);
     }
     spawnRing(
       x, y, z,
@@ -749,8 +1040,8 @@ export function createVfxSystem(THREE, scene) {
       false,
       'hit'
     );
-    if (strong) {
-      spawnFlashLight(x, y, z, cfg.haloGlow, burst ? 5 : 2.2, 0.14);
+    if (strong && !burst) {
+      spawnFlashLight(x, y, z, cfg.haloGlow, 2.2, 0.14);
     }
   }
 
@@ -772,6 +1063,11 @@ export function createVfxSystem(THREE, scene) {
       burst ? 0.72 : 0.56, true, 'impact');
     spawnRing(x, 0.026, z, cfg.haloInner, 0.2, scale * 0.72, duration * 0.88, 0.05,
       burst ? 0.5 : 0.36, true, 'hit');
+    if (burst) {
+      spawnRing(x, 0.019, z, 0xffffff, 1.5, 2.24, 1.28, 0, 0.95, true, 'burn');
+    } else {
+      spawnRing(x, 0.024, z, 0xffede5, 0.38, scale * 1.22, duration, 0.095, 0.52, true, 'wave');
+    }
 
     for (let i = 0; i < dustCount; i++) {
       const a = (i / dustCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
@@ -872,6 +1168,8 @@ export function createVfxSystem(THREE, scene) {
     hasLastTrailPos = true;
 
     const count = trailCount;
+    const burning = style === STYLE_BURST && count >= 2;
+    arcs[0].mesh.visible = arcs[1].mesh.visible = burning;
     if (count < 2) {
       outerRibbon.geo.setDrawRange(0, 0);
       coreRibbon.geo.setDrawRange(0, 0);
@@ -890,6 +1188,7 @@ export function createVfxSystem(THREE, scene) {
     const cPos = coreRibbon.positions;
     const cCol = coreRibbon.colors;
 
+    let distance = 0;
     for (let i = 0; i < count; i++) {
       const p = trailPointAt(i);
       const pPrev = i > 0 ? trailPointAt(i - 1) : p;
@@ -910,10 +1209,10 @@ export function createVfxSystem(THREE, scene) {
       const localSpeed = clamp(segLen * invDt / 28, 0, 1);
       const sf = clamp(0.65 * speedFactor + 0.35 * localSpeed, 0, 1);
       // 空气动力学收束：前段柔和、后段细长渐隐；高速时横向轻微扩张
-      const taper = Math.pow(1 - t, 1.15);
+      const taper = Math.pow(1 - t, hot ? 0.78 : 1.15);
       const halfW = cfg.width * (0.34 + 0.95 * sf) * taper;
       const headFade = clamp(t / 0.07, 0.28, 1);
-      const alpha = headFade * Math.pow(1 - t, 1.65) * (0.35 + 0.65 * sf);
+      const alpha = headFade * Math.pow(1 - t, hot ? 0.88 : 1.65) * (0.35 + 0.65 * sf);
 
       const vi = i * 2;
       const v0 = vi * 3;
@@ -935,8 +1234,9 @@ export function createVfxSystem(THREE, scene) {
       cPos[v1 + 1] = p.y - tmpSide.y * cw;
       cPos[v1 + 2] = p.z - tmpSide.z * cw;
 
-      if (t < 0.45) tmpColor.copy(cfg.head).lerp(cfg.mid, t / 0.45);
-      else tmpColor.copy(cfg.mid).lerp(cfg.tail, (t - 0.45) / 0.55);
+      const transition = hot ? 0.18 : 0.45;
+      if (t < transition) tmpColor.copy(cfg.head).lerp(cfg.mid, t / transition);
+      else tmpColor.copy(cfg.mid).lerp(cfg.tail, (t - transition) / (1 - transition));
       if (hot) tmpColor.lerp(cfg.hot, sf * 0.35 * t);
 
       tmpCoreColor.copy(cfg.head).lerp(cfg.mid, t * (hot ? 0.55 : 0.32));
@@ -959,8 +1259,31 @@ export function createVfxSystem(THREE, scene) {
       cCol[o5 + 1] = tmpCoreColor.g;
       cCol[o5 + 2] = tmpCoreColor.b;
       cCol[o5 + 3] = alpha * 0.92;
+
+      if (burning) {
+        // 按实际航程扭转金赤双弧，慢动作时也保留连续的波长。
+        const bow = Math.sin(Math.PI * t);
+        const phase = distance * 2.65 - elapsed * 11;
+        for (let j = 0; j < arcs.length; j++) {
+          const arc = arcs[j];
+          const offset = (j ? -1 : 1) * (0.12 + 0.08 * Math.sin(phase + j)) * bow;
+          const w = arc.baseWidth * (0.55 + sf) * taper;
+          const a = offset - w, b = offset + w;
+          arc.posAttr.setXYZ(vi, p.x + tmpSide.x * a, p.y + tmpSide.y * a, p.z + tmpSide.z * a);
+          arc.posAttr.setXYZ(vi + 1, p.x + tmpSide.x * b, p.y + tmpSide.y * b, p.z + tmpSide.z * b);
+          arc.colAttr.setXYZW(vi, 1, 1, 1, alpha).setXYZW(vi + 1, 1, 1, 1, alpha);
+        }
+        distance += segLen;
+      }
     }
 
+    if (burning) {
+      for (let j = 0; j < arcs.length; j++) {
+        const arc = arcs[j];
+        arc.posAttr.needsUpdate = arc.colAttr.needsUpdate = true;
+        arc.geo.setDrawRange(0, (count - 1) * 6);
+      }
+    }
     outerRibbon.posAttr.needsUpdate = true;
     outerRibbon.colAttr.needsUpdate = true;
     coreRibbon.posAttr.needsUpdate = true;
@@ -1003,6 +1326,9 @@ export function createVfxSystem(THREE, scene) {
 
   function updateEffects(dt) {
     getCameraPos();
+    updateFlashes(cones, dt);
+    updateFlashes(slashes, dt);
+    updateDust(dt);
     for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
       const sw = shockwaves[i];
       if (!sw.active) continue;
@@ -1017,11 +1343,11 @@ export function createVfxSystem(THREE, scene) {
       }
       const easeOut = 1 - Math.pow(1 - t, 3);
       sw.mesh.scale.setScalar(sw.startScale + (sw.endScale - sw.startScale) * easeOut);
-      if (!sw.horizontal) {
+      if (sw.billboard) {
         updateBillboardQuat(sw.mesh.position.x, sw.mesh.position.y, sw.mesh.position.z);
         sw.mesh.quaternion.copy(billboardQuat);
       }
-      sw.mat.opacity = sw.baseOpacity * (1 - t) * (1 - t);
+      sw.mat.opacity = sw.baseOpacity * (1 - t) * (sw.burn ? 1 : 1 - t);
     }
 
     for (let i = 0; i < LIGHT_POOL_SIZE; i++) {
@@ -1172,6 +1498,10 @@ export function createVfxSystem(THREE, scene) {
     update,
     spawnHitBurst,
     spawnShockwave,
+    spawnNetKillSlash,
+    spawnDiveDust,
+    spawnBurstActivation,
+    updatePlayerAura,
     resetTrail,
     dispose,
   };

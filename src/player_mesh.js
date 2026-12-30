@@ -1409,7 +1409,7 @@ function buildIsometricHead(T, frameMat, stringMat, accentMat) {
   return head;
 }
 
-function makeGround(T, group, primary) {
+function makeGround(T, group, primary, near = true) {
   const map = createCanvasTexture(T, 128, 128, ctx => {
     const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
     g.addColorStop(0, '#071421');
@@ -1431,24 +1431,167 @@ function makeGround(T, group, primary) {
   const circle = new T.CircleGeometry(1, 40);
   const shadow = flat('ContactShadow', circle, map ? 0xffffff : 0x081322, 0.006, map);
   const contacts = [-1, 1].map(() => flat('FootShadow', circle, 0x091322, 0.007, map));
-  const track = flat('StaminaTrack', new T.RingGeometry(0.505, 0.52, 96), 0xbdd7df, 0.009);
-  track.material.opacity = 0.13;
-  const ring = flat('Stamina', new T.RingGeometry(0.502, 0.523, 96, 1, PI / 2), primary, 0.01);
-  ring.renderOrder = 1;
-  const low = new T.Color(0xff5449);
-  const mid = new T.Color(0xffca48);
-  const full = primary.clone().lerp(new T.Color(0xc5fff7), 0.33);
 
-  return (stamina, airborne, pelvis, legs) => {
+  // v1.7 Ground Semi-Transparent Arc Stamina Ring (y = 0.015, crisp SDF shader, Node-safe).
+  // Oriented toward camera for both near & far players, outside the shoe footprint (r ~ 0.468..0.542m).
+  const arcHalf = (128 * PI) / 180; // 256-degree open athletic horseshoe arc
+  const centerAngle = near ? -PI / 2 : PI / 2;
+  const staminaUniforms = {
+    uStamina: { value: 1.0 },
+    uColor: { value: new T.Color(0x1ee68a) },
+    uTime: { value: 0.0 },
+    uLowAlert: { value: 0.0 },
+    uAirborne: { value: 0.0 },
+    uCenterAngle: { value: centerAngle },
+    uArcHalf: { value: arcHalf },
+  };
+  const staminaMat = new T.ShaderMaterial({
+    uniforms: staminaUniforms,
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    toneMapped: false,
+    vertexShader: /* glsl */ `
+      varying vec2 vPos;
+      void main() {
+        vPos = position.xy;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uStamina;
+      uniform vec3 uColor;
+      uniform float uTime;
+      uniform float uLowAlert;
+      uniform float uAirborne;
+      uniform float uCenterAngle;
+      uniform float uArcHalf;
+      varying vec2 vPos;
+
+      const float PI_VAL = 3.14159265;
+      const float TAU_VAL = 6.28318530;
+
+      float arcSdf(vec2 p, float dAng, float a0, float a1, float midR, float halfW) {
+        if (a1 <= a0) return 1.0;
+        float clamped = clamp(dAng, a0, a1);
+        float absAng = uCenterAngle + clamped;
+        vec2 closest = vec2(cos(absAng), sin(absAng)) * midR;
+        return length(p - closest) - halfW;
+      }
+
+      void main() {
+        float r = length(vPos);
+        if (r < 0.36 || r > 0.69) discard;
+
+        float rawAngle = atan(vPos.y, vPos.x);
+        float dAng = mod(rawAngle - uCenterAngle + PI_VAL, TAU_VAL) - PI_VAL;
+        float arcSpan = uArcHalf * 2.0;
+        float aa = 0.0052;
+        float midR = 0.506;
+        float trackHalfW = 0.036;
+        float fillHalfW = 0.032;
+
+        // Translucent dark smoky-glass backing track with rounded caps
+        float dTrack = arcSdf(vPos, dAng, -uArcHalf, uArcHalf, midR, trackHalfW);
+        float trackMask = 1.0 - smoothstep(-aa, aa, dTrack);
+        float trackRim = smoothstep(-0.011, -0.003, dTrack) * (1.0 - smoothstep(-0.001, aa * 1.1, dTrack));
+
+        // Active stamina progress arc (sweeps left-to-right smoothly)
+        float s = clamp(uStamina, 0.0, 1.0);
+        float aStart = -uArcHalf;
+        float aEnd = aStart + arcSpan * s;
+        float fillVis = smoothstep(0.002, 0.024, s);
+        float dFill = arcSdf(vPos, dAng, aStart, aEnd, midR, fillHalfW);
+        float fillMask = (1.0 - smoothstep(-aa, aa, dFill)) * fillVis;
+
+        // Subtle threshold tick notches at 28% and 55% on the backing groove
+        float uProg = clamp((dAng - aStart) / arcSpan, 0.0, 1.0);
+        float tick28 = 1.0 - smoothstep(0.004, 0.011, abs(uProg - 0.28));
+        float tick55 = 1.0 - smoothstep(0.004, 0.011, abs(uProg - 0.55));
+        float ticks = max(tick28, tick55) * trackMask * 0.34;
+
+        // Radial luminous center highlight & subtle leading-edge tip gleam
+        float radialCore = 1.0 - smoothstep(0.0, fillHalfW * 0.92, abs(r - midR));
+        float tipDist = abs(dAng - aEnd);
+        float tipGleam = (1.0 - smoothstep(0.0, 0.16, tipDist)) * fillMask * smoothstep(0.04, 0.14, s);
+
+        // Low-stamina (<28%) crimson pulsing warning glow & subtle outer pulse ripple
+        float pulse = 0.5 + 0.5 * sin(uTime * 11.5);
+        float alertGlow = uLowAlert * (0.45 + 0.55 * pulse);
+        float outerHalo = exp(-max(0.0, dTrack) * 26.0) * smoothstep(0.12, 0.0, max(0.0, dTrack)) * alertGlow * 0.52;
+        float rippleR = midR + 0.036 + fract(uTime * 1.45) * 0.125;
+        float rippleBand = (1.0 - smoothstep(0.0, 0.022, abs(r - rippleR)))
+          * (1.0 - fract(uTime * 1.45))
+          * smoothstep(uArcHalf + 0.18, uArcHalf - 0.06, abs(dAng))
+          * uLowAlert * 0.48;
+
+        // Compose translucent layers cleanly (linear working space -> sRGB via colorspace_fragment)
+        vec3 trackCol = vec3(0.008, 0.020, 0.038);
+        vec3 rimCol = mix(vec3(0.58, 0.82, 0.92), vec3(1.0, 0.12, 0.14), alertGlow * 0.85);
+        float airFade = 1.0 - 0.24 * uAirborne;
+
+        vec3 col = trackCol * (1.0 - ticks * 0.5);
+        float alpha = trackMask * (0.34 - ticks * 0.10) * airFade;
+
+        // Delicate track outline highlight
+        float rimAlpha = trackRim * (0.20 + 0.18 * alertGlow) * airFade;
+        col = mix(col, rimCol, clamp(rimAlpha * 2.2, 0.0, 1.0));
+        alpha = max(alpha, rimAlpha);
+
+        // Active colored stamina bar (semi-transparent, rich luminous core)
+        vec3 fillCol = mix(uColor, vec3(1.0, 0.95, 0.86), 0.22 * radialCore + 0.30 * tipGleam + 0.18 * alertGlow);
+        float fillAlpha = fillMask * (0.68 + 0.12 * radialCore + 0.14 * alertGlow) * airFade;
+        col = mix(col, fillCol, clamp(fillMask, 0.0, 1.0));
+        alpha = max(alpha, fillAlpha);
+
+        // Add crimson low-stamina warning halo & pulse ripple outside track
+        float warnAdd = (outerHalo + rippleBand) * airFade;
+        if (warnAdd > 0.001) {
+          vec3 warnCol = vec3(1.0, 0.06, 0.09);
+          col = mix(col, warnCol, clamp(warnAdd / max(alpha + warnAdd, 0.001), 0.0, 1.0));
+          alpha = clamp(alpha + warnAdd, 0.0, 0.94);
+        }
+
+        if (alpha < 0.004) discard;
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+
+  const ring = new T.Mesh(new T.PlaneGeometry(1.42, 1.42), staminaMat);
+  ring.name = 'Stamina';
+  ring.rotation.x = -PI / 2;
+  ring.position.y = 0.015;
+  ring.renderOrder = 2;
+  group.add(ring);
+
+  const lowCol = new T.Color(0xff3848);  // < 28% crimson warning
+  const midCol = new T.Color(0xf7b928);  // 28% ~ 55% warm amber
+  const highCol = new T.Color(0x1ee68a); // > 55% crisp emerald green
+
+  return (stamina, airborne, pelvis, legs, time = 0, diveAmt = 0) => {
     const s = clamp(stamina);
-    ring.geometry.setDrawRange(0, Math.round(s * 96) * 6);
-    ring.material.color.copy(low).lerp(mid, smooth(0.1, 0.45, s)).lerp(full, smooth(0.45, 0.8, s));
-    ring.material.opacity = 0.28 + (1 - s) * 0.48;
-    const scale = 1 - 0.34 * airborne;
-    shadow.scale.set(0.58 * scale, 0.38 * scale, 1);
-    shadow.position.x = pelvis.position.x * 0.65;
-    shadow.position.z = pelvis.position.z * 0.65;
-    shadow.material.opacity = (map ? 0.58 : 0.20) * (1 - 0.72 * airborne);
+    staminaUniforms.uStamina.value = s;
+    staminaUniforms.uTime.value = time;
+    staminaUniforms.uAirborne.value = airborne;
+    // Smooth color transitions anchored at 28% and 55%: emerald (>55%) -> amber (28%~55%) -> crimson (<28%)
+    staminaUniforms.uColor.value
+      .copy(lowCol)
+      .lerp(midCol, smooth(0.24, 0.32, s))
+      .lerp(highCol, smooth(0.51, 0.59, s));
+    staminaUniforms.uLowAlert.value = s < 0.28 ? mix(0.42, 1.0, smooth(0.28, 0.08, s)) : 0.0;
+
+    // Anchor subtly beneath torso during dives/lunges while staying grounded at y = 0.015
+    ring.position.x = pelvis.position.x * 0.45;
+    ring.position.z = pelvis.position.z * 0.45;
+
+    const scale = 1 - 0.36 * airborne;
+    const diveStretch = 1 + 0.42 * diveAmt;
+    shadow.scale.set(0.58 * scale * (1 + 0.18 * diveAmt), 0.38 * scale * diveStretch, 1);
+    shadow.position.x = pelvis.position.x * (0.65 + 0.18 * diveAmt);
+    shadow.position.z = pelvis.position.z * (0.65 + 0.18 * diveAmt);
+    shadow.material.opacity = (map ? 0.58 : 0.20) * (1 - 0.70 * airborne);
     for (let i = 0; i < 2; i++) {
       const foot = legs[i].target;
       const contact = contacts[i];
@@ -1456,6 +1599,297 @@ function makeGround(T, group, primary) {
       contact.position.z = foot.z - 0.055;
       contact.scale.set(0.115, 0.20, 1);
       contact.material.opacity = (map ? 0.78 : 0.28) * (1 - smooth(0.08, 0.26, foot.y));
+    }
+  };
+}
+
+/**
+ * v1.7 Full-Energy Golden Heatwave Airflow Aura & Ascending Micro-Spark Particles.
+ * Smoothly activates when energy is full (100% / >= 1) and fades out cleanly otherwise.
+ * Pure procedural shaders & BufferGeometry — 100% Node-safe without DOM/Canvas.
+ */
+function makeEnergyAura(T, group) {
+  const auraGroup = new T.Group();
+  auraGroup.name = 'EnergyAura';
+  auraGroup.visible = false;
+  group.add(auraGroup);
+
+  const shared = {
+    uTime: { value: 0.0 },
+    uAlpha: { value: 0.0 },
+  };
+
+  // 1. Ground golden heatwave ripple ring (y = 0.017, frames outer edge without covering shoes)
+  const groundMat = new T.ShaderMaterial({
+    uniforms: {
+      uTime: shared.uTime,
+      uAlpha: shared.uAlpha,
+    },
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+    vertexShader: /* glsl */ `
+      varying vec2 vPos;
+      void main() {
+        vPos = position.xy;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uAlpha;
+      varying vec2 vPos;
+
+      void main() {
+        float r = length(vPos);
+        if (r < 0.28 || r > 0.78) discard;
+
+        float ang = atan(vPos.y, vPos.x);
+        float swirl1 = 0.5 + 0.5 * sin(ang * 4.0 - uTime * 3.4 + r * 9.0);
+        float swirl2 = 0.5 + 0.5 * sin(ang * 7.0 + uTime * 2.2 - r * 14.0);
+        float baseBand = smoothstep(0.32, 0.46, r) * (1.0 - smoothstep(0.56, 0.76, r));
+
+        // Dual expanding subtle golden thermal waves
+        float p1 = fract(uTime * 0.78);
+        float p2 = fract(uTime * 0.78 + 0.5);
+        float w1 = (1.0 - smoothstep(0.0, 0.055, abs(r - (0.38 + p1 * 0.36)))) * (1.0 - p1);
+        float w2 = (1.0 - smoothstep(0.0, 0.055, abs(r - (0.38 + p2 * 0.36)))) * (1.0 - p2);
+
+        float intensity = baseBand * (0.20 + 0.26 * swirl1 * swirl2) + (w1 + w2) * 0.36;
+        vec3 col = mix(vec3(1.0, 0.68, 0.14), vec3(1.0, 0.94, 0.62), clamp(swirl1 * 0.55 + (w1 + w2) * 0.5, 0.0, 1.0));
+        float a = clamp(intensity * uAlpha * 0.78, 0.0, 0.85);
+        if (a < 0.004) discard;
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+  });
+  const groundWave = new T.Mesh(new T.PlaneGeometry(1.58, 1.58), groundMat);
+  groundWave.name = 'EnergyGroundWave';
+  groundWave.rotation.x = -PI / 2;
+  groundWave.position.y = 0.017;
+  groundWave.renderOrder = 2;
+  auraGroup.add(groundWave);
+
+  // 2. Body rising heatwave airflow vortex shell (silhouette Fresnel rim bias keeps athlete crisp)
+  const bodyAura = new T.Group();
+  bodyAura.name = 'EnergyBodyAura';
+  auraGroup.add(bodyAura);
+
+  const shellMat = new T.ShaderMaterial({
+    uniforms: {
+      uTime: shared.uTime,
+      uAlpha: shared.uAlpha,
+    },
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      uniform float uTime;
+      void main() {
+        vUv = uv;
+        vec3 p = position;
+        // Subtle organic heat-shimmer radial undulation as airflow rises
+        float ang = uv.x * 6.2831853;
+        float wave = sin(uv.y * 10.0 - uTime * 5.2 + ang * 2.0) * 0.022
+                   + cos(uv.y * 15.0 - uTime * 7.4 - ang * 3.0) * 0.012;
+        p.xz += normalize(p.xz + vec2(1e-5)) * wave * smoothstep(0.0, 0.25, uv.y);
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        vNormalView = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uAlpha;
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+
+      void main() {
+        float y = vUv.y;
+        float ang = vUv.x * 6.2831853;
+        // Counter-spiraling upward heatwave airflow streams
+        float s1 = sin(ang * 3.0 - y * 9.5 + uTime * 4.4);
+        float s2 = sin(ang * 5.0 + y * 13.0 - uTime * 6.2);
+        float s3 = cos(ang * 2.0 - y * 6.0 + uTime * 3.1);
+        float ribbons = pow(clamp(0.5 + 0.5 * (s1 * 0.52 + s2 * 0.30 + s3 * 0.18), 0.0, 1.0), 2.3);
+
+        // Edge/silhouette Fresnel glow so athlete center remains crisp
+        float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+        float rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 1.35);
+
+        float vFade = smoothstep(0.0, 0.16, y) * (1.0 - smoothstep(0.48, 1.0, y));
+        float intensity = vFade * (0.20 + 0.80 * rim) * (0.18 + 0.82 * ribbons);
+
+        vec3 col = mix(vec3(1.0, 0.62, 0.10), vec3(1.0, 0.94, 0.64), clamp(ribbons * 0.72 + y * 0.25, 0.0, 1.0));
+        float a = clamp(intensity * uAlpha * 0.52, 0.0, 0.62);
+        if (a < 0.004) discard;
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+  });
+  const shellGeo = new T.CylinderGeometry(0.46, 0.36, 1.62, 40, 18, true);
+  const shellMesh = new T.Mesh(shellGeo, shellMat);
+  shellMesh.name = 'EnergyHeatShell';
+  shellMesh.position.y = 0.86;
+  shellMesh.renderOrder = 3;
+  bodyAura.add(shellMesh);
+
+  // 3. Dual rising slender golden airflow rings cycling smoothly bottom-to-top
+  const risingRingGeo = new T.TorusGeometry(0.42, 0.009, 8, 48);
+  const risingRings = [0, 1].map((idx) => {
+    const mat = new T.MeshBasicMaterial({
+      color: idx === 0 ? 0xfcd34d : 0xfbbf24,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+      toneMapped: false,
+    });
+    const m = new T.Mesh(risingRingGeo, mat);
+    m.name = idx === 0 ? 'EnergyRisingRingA' : 'EnergyRisingRingB';
+    m.rotation.x = PI / 2;
+    m.renderOrder = 3;
+    bodyAura.add(m);
+    return m;
+  });
+
+  // 4. 36 ascending golden micro-spark particles (GPU-animated Points shader, zero per-frame JS loops)
+  const sparkCount = 36;
+  const sparkPositions = new Float32Array(sparkCount * 3);
+  const sparkPhase = new Float32Array(sparkCount);
+  const sparkSpeed = new Float32Array(sparkCount);
+  const sparkRadius = new Float32Array(sparkCount);
+  const sparkSize = new Float32Array(sparkCount);
+  const sparkMix = new Float32Array(sparkCount);
+  for (let i = 0; i < sparkCount; i++) {
+    const h1 = hash2(i * 3.17, 1.37);
+    const h2 = hash2(i * 7.53, 4.91);
+    const h3 = hash2(i * 11.21, 8.63);
+    sparkPositions[i * 3] = 0;
+    sparkPositions[i * 3 + 1] = 0;
+    sparkPositions[i * 3 + 2] = 0;
+    sparkPhase[i] = (i / sparkCount) + h1 * 0.14;
+    sparkSpeed[i] = 0.42 + h2 * 0.44;
+    sparkRadius[i] = 0.30 + h3 * 0.30;
+    sparkSize[i] = 4.5 + h1 * 6.0;
+    sparkMix[i] = h2;
+  }
+  const sparkGeo = new T.BufferGeometry();
+  sparkGeo.setAttribute('position', new T.BufferAttribute(sparkPositions, 3));
+  sparkGeo.setAttribute('aPhase', new T.BufferAttribute(sparkPhase, 1));
+  sparkGeo.setAttribute('aSpeed', new T.BufferAttribute(sparkSpeed, 1));
+  sparkGeo.setAttribute('aRadius', new T.BufferAttribute(sparkRadius, 1));
+  sparkGeo.setAttribute('aSize', new T.BufferAttribute(sparkSize, 1));
+  sparkGeo.setAttribute('aColorMix', new T.BufferAttribute(sparkMix, 1));
+
+  const sparkMat = new T.ShaderMaterial({
+    uniforms: {
+      uTime: shared.uTime,
+      uAlpha: shared.uAlpha,
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: T.AdditiveBlending,
+    toneMapped: false,
+    vertexShader: /* glsl */ `
+      attribute float aPhase;
+      attribute float aSpeed;
+      attribute float aRadius;
+      attribute float aSize;
+      attribute float aColorMix;
+      uniform float uTime;
+      uniform float uAlpha;
+      varying float vLife;
+      varying float vMix;
+      void main() {
+        float life = fract(aPhase + uTime * aSpeed);
+        vLife = life;
+        vMix = aColorMix;
+        float theta = aPhase * 25.1327 + life * 4.4 + uTime * 0.9;
+        float rad = aRadius * (0.92 + 0.24 * sin(life * 3.14159)) + 0.04 * sin(uTime * 3.5 + aPhase * 12.0);
+        vec3 pos = vec3(
+          cos(theta) * rad,
+          0.08 + life * 1.82,
+          sin(theta) * rad
+        );
+        vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+        float pulse = 0.72 + 0.28 * sin(uTime * 9.0 + aPhase * 31.4);
+        float env = smoothstep(0.0, 0.16, life) * (1.0 - smoothstep(0.68, 1.0, life));
+        gl_PointSize = clamp((aSize * (18.0 / max(1.0, -mvPos.z))) * pulse * env * (0.4 + 0.6 * uAlpha), 1.5, 22.0);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uAlpha;
+      varying float vLife;
+      varying float vMix;
+      void main() {
+        vec2 c = gl_PointCoord - vec2(0.5);
+        float d = length(c);
+        if (d > 0.5) discard;
+        float core = smoothstep(0.24, 0.0, d);
+        float halo = pow(clamp(1.0 - d * 2.0, 0.0, 1.0), 1.9);
+        float env = smoothstep(0.0, 0.16, vLife) * (1.0 - smoothstep(0.68, 1.0, vLife));
+        vec3 warm = mix(vec3(1.0, 0.74, 0.18), vec3(1.0, 0.95, 0.68), vMix);
+        vec3 col = mix(warm, vec3(1.0, 0.99, 0.92), core * 0.75);
+        float a = clamp((halo * 0.75 + core * 0.45) * env * uAlpha, 0.0, 0.95);
+        if (a < 0.004) discard;
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+  });
+  const sparks = new T.Points(sparkGeo, sparkMat);
+  sparks.name = 'EnergySparks';
+  sparks.frustumCulled = false;
+  sparks.renderOrder = 4;
+  bodyAura.add(sparks);
+
+  let auraAlpha = 0;
+
+  return (dt, energyFull, time, pelvis, airborne) => {
+    const target = energyFull ? 1 : 0;
+    const rate = target > auraAlpha ? 5.8 : 4.2;
+    const alphaStep = dt > 0 ? 1 - Math.exp(-dt * rate) : 0;
+    auraAlpha = dt > 0 ? mix(auraAlpha, target, alphaStep) : target;
+    if (auraAlpha < 0.003 && target === 0) auraAlpha = 0;
+
+    auraGroup.visible = auraAlpha > 0.003;
+    if (!auraGroup.visible) return;
+
+    shared.uTime.value = time;
+    shared.uAlpha.value = auraAlpha;
+
+    // Ground wave stays flush on floor tracking pelvis horizontally
+    groundWave.position.x = pelvis.position.x * 0.55;
+    groundWave.position.z = pelvis.position.z * 0.55;
+    groundWave.scale.setScalar(1 - 0.14 * airborne);
+
+    // Body vortex & micro-sparks follow athlete seamlessly even during jump smashes
+    bodyAura.position.set(
+      pelvis.position.x * 0.75,
+      Math.max(0, pelvis.position.y - 0.896) * 0.88,
+      pelvis.position.z * 0.75
+    );
+
+    // Animate dual rising golden airflow rings
+    for (let i = 0; i < risingRings.length; i++) {
+      const m = risingRings[i];
+      const cycle = (time * 0.82 + i * 0.5) % 1;
+      const env = smooth(0.0, 0.18, cycle) * (1 - smooth(0.62, 1.0, cycle));
+      const radScale = 0.86 + cycle * 0.34 + 0.04 * Math.sin(time * 5.0 + i * 2.1);
+      m.position.y = 0.10 + cycle * 1.50;
+      m.scale.set(radScale, radScale, 1);
+      m.rotation.z = time * (i === 0 ? 1.8 : -1.5);
+      m.material.opacity = env * auraAlpha * 0.44;
     }
   };
 }
@@ -1515,16 +1949,22 @@ function makeTrail(T, group, racket) {
   let count = 0;
   let head = 0;
 
-  function reset(quality, dive, smash) {
+  function reset(quality, style) {
     count = 0;
     trail.visible = false;
-    if (dive) {
+    if (style === 'burst' || quality === 'burst') {
+      inner.setHex(0xff6b00);
+      edge.setHex(0xfff7a8);
+    } else if (style === 'dive_save' || style === true) {
       inner.setHex(0x8b5cf6);
       edge.setHex(0x38f9ff);
+    } else if (style === 'net_kill') {
+      inner.setHex(0x06b6d4);
+      edge.setHex(0xe0fcff);
     } else if (quality === 'perfect') {
       inner.setHex(0xff9b12);
       edge.setHex(0xfff078);
-    } else if (smash) {
+    } else if (style === 'jump_smash') {
       inner.setHex(0xff4a0e);
       edge.setHex(0xffba38);
     } else {
@@ -1563,7 +2003,7 @@ function makeTrail(T, group, racket) {
         point.copy(p.base).addScaledVector(p.axis, radii[j]).applyMatrix4(inverse);
         positions.setXYZ(k, point.x, point.y, point.z);
         color.copy(inner).lerp(edge, clamp(j / (radii.length - 2)));
-        colors.setXYZW(k, color.r, color.g, color.b, alpha[j] * fade);
+        colors.setXYZW(k, color.r, color.g, color.b, Math.min(1, alpha[j] * fade));
       }
       for (let j = 0; j < offsets.length; j++) {
         const k = row * width + radii.length + j;
@@ -1571,7 +2011,7 @@ function makeTrail(T, group, racket) {
         point.applyMatrix4(inverse);
         positions.setXYZ(k, point.x, point.y, point.z);
         color.copy(inner).lerp(edge, j / (offsets.length - 1));
-        colors.setXYZW(k, color.r, color.g, color.b, glow[j] * fade);
+        colors.setXYZW(k, color.r, color.g, color.b, Math.min(1, glow[j] * fade));
       }
     }
     geo.setDrawRange(0, (count - 1) * (width - 2) * 6);
@@ -1582,7 +2022,8 @@ function makeTrail(T, group, racket) {
 }
 
 /**
- * v1.6 Realistic 7.5-Head Adult Pro Badminton Athlete
+ * v1.7 Realistic 7.5-Head Adult Pro Badminton Athlete
+ * Signature Jump Smash, Net Kill, Horizontal Dive Save & Blade Burst + Ground Stamina Arc & Full-Energy Aura.
  * Local -Z faces the net and +X is the player's anatomical right.
  *
  * @param {object} THREE
@@ -2128,8 +2569,9 @@ export function buildPlayerMesh(THREE, options = {}) {
   racketHead.position.y = 0.504;
   racket.add(racketHead);
 
-  // --- Ground Shadows, Stamina Ring & Swing Trail ---
-  const ground = makeGround(T, rig, primary);
+  // --- Ground Shadows, Stamina Arc, Full-Energy Aura & Swing Trail ---
+  const ground = makeGround(T, rig, primary, near);
+  const aura = makeEnergyAura(T, rig);
   const trail = makeTrail(T, group, racket);
 
   // --- Analytic 2-Bone Leg IK (keeps gum-rubber outsole flush on court floor) ---
@@ -2140,20 +2582,30 @@ export function buildPlayerMesh(THREE, options = {}) {
   const orientation = new T.Quaternion();
   const angles = new T.Euler();
 
-  function plant({ hip, knee, foot, target, sign }, lift, jump, dive) {
+  function plant({ hip, knee, foot, target, sign }, lift, jump, dive, lunge) {
     axis.copy(target).sub(pelvis.position).sub(hip.position);
-    const distance = Math.min(axis.length(), thighLength + shinLength - 0.0015);
-    axis.normalize();
+    const len = axis.length();
+    const distance = Math.max(0.08, Math.min(len, thighLength + shinLength - 0.0015));
+    if (len > 1e-5) axis.divideScalar(len);
+    else axis.set(0, -1, 0);
     const along = (thighLength * thighLength - shinLength * shinLength + distance * distance) / (2 * distance);
-    // Natural outward knee tracking; legs clear floor cleanly during dives.
-    bend.set(sign * (0.28 + 1.75 * dive), 0.1 * dive, -1 + 2.75 * Math.max(0, sign * pose.dive));
-    bend.addScaledVector(axis, -bend.dot(axis)).normalize();
+    // Natural outward knee tracking upright; smoothly transitions to prone knee pole during dive_save.
+    bend.set(
+      sign * mix(0.28, 0.26, dive),
+      mix(0.0, -0.92, dive),
+      mix(-1.0, -0.25, dive)
+    );
+    bend.addScaledVector(axis, -bend.dot(axis));
+    if (bend.lengthSq() < 1e-6) bend.set(sign * 0.3, 0, -1);
+    bend.normalize();
     bend.multiplyScalar(Math.sqrt(Math.max(0, thighLength * thighLength - along * along))).addScaledVector(axis, along);
     lower.copy(axis).multiplyScalar(distance).sub(bend).normalize();
     hip.quaternion.setFromUnitVectors(down, bend.normalize());
     orientation.setFromUnitVectors(down, lower);
     knee.quaternion.copy(hip.quaternion).invert().multiply(orientation);
-    angles.set(-0.28 * lift - 0.50 * jump, -sign * 0.15, 0, 'YXZ');
+    // Plantarflex toes during airborne leaps, dives, and trailing net-kill toe drag
+    const trailDrag = lunge * (sign * domSign < 0 ? 0.42 : 0);
+    angles.set(-0.28 * lift - 0.56 * jump - 0.92 * dive - trailDrag, -sign * 0.15, 0, 'YXZ');
     foot.quaternion.copy(orientation).invert().multiply(orientation.setFromEuler(angles));
   }
 
@@ -2167,7 +2619,7 @@ export function buildPlayerMesh(THREE, options = {}) {
     arm.wrist.quaternion.copy(orientation).invert();
   }
 
-  // --- Locomotion & Pro Stroke Pose Machine ---
+  // --- Locomotion & Pro Stroke Pose Machine (v1.7 Signature Actions) ---
   let time = 0;
   let phase = 0;
   let lateral = 0;
@@ -2185,20 +2637,42 @@ export function buildPlayerMesh(THREE, options = {}) {
   const start = {};
 
   function triggerSwing(shotType = 'clear', quality = 'good', poseHint) {
-    const dive = quality === 'parry' || poseHint === 'dive_save';
-    perfect = quality === 'perfect';
-    const smash = shotType === 'smash' || perfect || poseHint === 'jump_smash';
-    action = dive ? 'dive' : smash ? 'smash' : shotType;
-    duration = action === 'dive' ? 0.65
-      : action === 'smash' ? 0.64
+    const rawHint = typeof poseHint === 'string'
+      ? poseHint
+      : (typeof poseHint?.pose === 'string' ? poseHint.pose : '');
+    const hint = rawHint.toLowerCase();
+    const shot = typeof shotType === 'string' ? shotType.toLowerCase() : 'clear';
+
+    const isBurst = shot === 'burst' || quality === 'burst' || hint === 'burst';
+    const isDive = !isBurst && (hint === 'dive_save' || hint === 'dive' || shot === 'dive_save' || shot === 'dive' || quality === 'parry');
+    const isNetKill = !isBurst && !isDive && (hint === 'net_kill' || shot === 'net_kill');
+    const isJumpSmash = !isBurst && !isDive && !isNetKill && (hint === 'jump_smash' || shot === 'jump_smash' || shot === 'smash' || quality === 'perfect');
+
+    perfect = quality === 'perfect' || isBurst;
+    action = isBurst ? 'burst'
+      : isDive ? 'dive_save'
+      : isNetKill ? 'net_kill'
+      : isJumpSmash ? 'jump_smash'
+      : shot;
+
+    duration = action === 'burst' ? 0.82
+      : action === 'dive_save' ? 0.76
+      : action === 'jump_smash' ? 0.68
+      : action === 'net_kill' ? 0.36
       : action === 'drive' ? 0.32
       : action === 'serve' ? 0.40
       : action === 'clear' ? 0.44
       : 0.38;
     elapsed = 0;
-    diveSide = Math.abs(lateral) > 0.06 ? Math.sign(lateral) : domSign;
+
+    if (poseHint && typeof poseHint === 'object' && Number.isFinite(poseHint.dirX) && Math.abs(poseHint.dirX) > 0.04) {
+      diveSide = Math.sign(poseHint.dirX * facing);
+    } else {
+      diveSide = Math.abs(lateral) > 0.06 ? Math.sign(lateral) : domSign;
+    }
+
     Object.assign(start, pose);
-    trail.reset(quality, dive, smash);
+    trail.reset(quality, action);
   }
 
   function animate(dt, vx, vz) {
@@ -2222,6 +2696,9 @@ export function buildPlayerMesh(THREE, options = {}) {
     p.height = 0.896 + 0.009 * breath * (1 - speed) - speed * (0.062 + 0.026 * step * step);
     p.jump = 0;
     p.dive = 0;
+    p.diveFwd = 0;
+    p.lunge = 0;
+    p.scissor = 0;
 
     // Dominant (racket) arm ready pose
     p.upper = 0.44 + 0.26 * sway;
@@ -2239,67 +2716,169 @@ export function buildPlayerMesh(THREE, options = {}) {
     p.leftReach = d * 0.15;
 
     let light = 0;
+    let divePop = 0;
     if (action) {
       elapsed += dt;
       const t = clamp(elapsed / duration);
-      const overhead = action === 'smash' || action === 'clear';
-      const dive = action === 'dive';
-      const serve = action === 'serve';
-      const recover = smooth(dive ? 0.52 : 0.63, 1, t);
-      const load = smooth(0, dive ? 0.30 : 0.26, t);
-      const hit = smooth(0.26, 0.62, t);
-      const snap = smooth(0.34, 0.61, t);
+      const isBurst = action === 'burst';
+      const isJumpSmash = action === 'jump_smash';
+      const isNetKill = action === 'net_kill';
+      const isDive = action === 'dive_save';
+      const isClear = action === 'clear';
+      const isServe = action === 'serve';
+
+      const recover = smooth(
+        isDive ? 0.56 : isBurst ? 0.72 : isJumpSmash ? 0.68 : isNetKill ? 0.54 : 0.63,
+        1,
+        t
+      );
+      const load = smooth(0, isNetKill ? 0.17 : isDive ? 0.26 : 0.24, t);
+      const hit = smooth(
+        isBurst ? 0.37 : isJumpSmash ? 0.32 : isNetKill ? 0.18 : 0.26,
+        isBurst ? 0.60 : isJumpSmash ? 0.56 : isNetKill ? 0.44 : 0.62,
+        t
+      );
+      const snap = smooth(
+        isBurst ? 0.40 : isJumpSmash ? 0.36 : isNetKill ? 0.21 : isDive ? 0.22 : 0.34,
+        isBurst ? 0.59 : isJumpSmash ? 0.55 : isNetKill ? 0.42 : isDive ? 0.48 : 0.61,
+        t
+      );
 
       function channel(key, windup, finish = windup, progress = hit) {
         const target = mix(windup, finish, progress);
-        p[key] = mix(mix(start[key], target, load), p[key], recover);
+        p[key] = mix(mix(start[key] ?? p[key], target, load), p[key], recover);
       }
 
-      if (overhead) {
-        const smash = action === 'smash';
-        const flight = clamp((t - 0.12) / 0.63);
-        const arc = 4 * flight * (1 - flight);
-        const crouch = smooth(0, 0.10, t) * (1 - smooth(0.10, 0.24, t));
-        const land = smooth(0.71, 0.81, t) * (1 - smooth(0.81, 1, t));
-        p.jump = mix(start.jump, arc * (smash ? (perfect ? 0.50 : 0.43) : 0.10), smooth(0, 0.12, t));
-        p.height = mix(start.height, p.height, load) - (0.082 * crouch + 0.118 * land) * (smash ? 1 : 0.45);
+      if (isBurst || isJumpSmash) {
+        // 1 & 4. Jump Smash (起跳重杀 ~0.55m) & Blade Burst (羽刃必杀 ~0.68m hang-time super cleave)
+        const flightStart = 0.13;
+        const flightDur = isBurst ? 0.62 : 0.59;
+        const flight = clamp((t - flightStart) / flightDur);
+        const rawArc = flight > 0 && flight < 1 ? 4 * flight * (1 - flight) : 0;
+        const arc = rawArc > 0 ? Math.pow(rawArc, isBurst ? 0.70 : 0.88) : 0;
+        const peakJump = isBurst ? 0.68 : (perfect ? 0.58 : 0.55);
+
+        const crouch = smooth(0, 0.09, t) * (1 - smooth(0.09, 0.17, t));
+        const landStart = isBurst ? 0.72 : 0.69;
+        const landPeak = isBurst ? 0.81 : 0.78;
+        const land = smooth(landStart, landPeak, t) * (1 - smooth(landPeak, 1.0, t));
+
+        p.jump = mix(start.jump ?? 0, arc * peakJump, smooth(0, 0.11, t));
+        p.height = mix(start.height ?? p.height, p.height, load)
+          - (isBurst ? 0.155 : 0.135) * crouch
+          - (isBurst ? 0.185 : 0.165) * land;
+        p.scissor = mix(-1, 1, smooth(isBurst ? 0.34 : 0.30, isBurst ? 0.64 : 0.60, t))
+          * clamp(p.jump / 0.22) * (isBurst ? 1.2 : 1.0);
+
         channel('dive', 0);
-        channel('pitch', 0.38, smash ? -0.60 : -0.32);
-        channel('yaw', -d * 0.76, d * 0.88);
-        channel('roll', d * 0.22, -d * 0.16);
-        channel('upper', 2.82, 1.12, smooth(0.37, 0.64, t));
-        channel('out', d * 0.76, -d * 0.25);
-        channel('fore', 3.92, 1.18, smooth(0.29, 0.62, t));
-        channel('reach', d * 0.12, -d * 0.44);
-        channel('racket', 4.48, smash ? 0.78 : 1.52, snap);
-        channel('tilt', d * 0.42, -d * 0.52, snap);
-        channel('turn', -d * 0.24, d * 0.26);
-        channel('left', 2.18, -0.50);
-        channel('spread', -d * 0.36, -d * 0.66);
-        channel('balance', 2.46, 0.48);
-        channel('leftReach', d * 0.18, -d * 0.18);
-      } else if (dive) {
+        channel('diveFwd', 0);
+        channel('lunge', 0);
+        // Dramatic airborne reverse-bow arch -> explosive pike crunch
+        channel('pitch', isBurst ? 0.60 : 0.50, isBurst ? -0.80 : -0.68);
+        channel('yaw', -d * (isBurst ? 1.12 : 0.94), d * (isBurst ? 1.14 : 0.96));
+        channel('roll', d * (isBurst ? 0.34 : 0.28), -d * (isBurst ? 0.28 : 0.22));
+        // Deep trophy backswing -> violent steep downward slash
+        channel('upper', isBurst ? 3.15 : 3.00, isBurst ? 0.88 : 1.00, smooth(isBurst ? 0.39 : 0.34, isBurst ? 0.62 : 0.58, t));
+        channel('out', d * (isBurst ? 0.88 : 0.82), -d * (isBurst ? 0.36 : 0.30));
+        channel('fore', isBurst ? 4.42 : 4.22, isBurst ? 0.94 : 1.08, smooth(isBurst ? 0.35 : 0.30, isBurst ? 0.60 : 0.56, t));
+        channel('reach', d * 0.18, -d * (isBurst ? 0.58 : 0.52));
+        channel('racket', isBurst ? 4.86 : 4.68, isBurst ? 0.48 : 0.62, snap);
+        channel('tilt', d * (isBurst ? 0.52 : 0.46), -d * (isBurst ? 0.66 : 0.58), snap);
+        channel('turn', -d * 0.28, d * 0.36);
+        // Off-arm aims skyward in the bow, then snaps sharply into ribs for torque
+        channel('left', isBurst ? 2.65 : 2.46, isBurst ? -0.78 : -0.64);
+        channel('spread', -d * 0.30, -d * 0.74);
+        channel('balance', isBurst ? 2.86 : 2.74, 0.36);
+        channel('leftReach', d * 0.24, -d * 0.28);
+
+        light = (isBurst ? 1.35 : 1.05) * smooth(isBurst ? 0.32 : 0.27, isBurst ? 0.44 : 0.39, t)
+          * (1 - smooth(isBurst ? 0.58 : 0.55, isBurst ? 0.76 : 0.72, t));
+      } else if (isNetKill) {
+        // 2. Net Kill (网前扑球): explosive forward lunge + compact high rapid downward wrist tap
+        const lungeEnv = smooth(0.0, 0.20, t) * (1 - smooth(0.52, 1.0, t));
+        const hop = smooth(0.02, 0.13, t) * (1 - smooth(0.13, 0.26, t));
+        p.lunge = mix(start.lunge ?? 0, 1, lungeEnv);
+        p.diveFwd = mix(start.diveFwd ?? 0, 0.40, lungeEnv);
+        p.jump = mix(start.jump ?? 0, hop * 0.065, smooth(0, 0.10, t));
+        p.height = mix(mix(start.height ?? p.height, 0.72, smooth(0, 0.20, t)), p.height, recover);
+
+        channel('dive', 0);
+        channel('pitch', -0.24, -0.52);
+        channel('yaw', -d * 0.42, d * 0.56);
+        channel('roll', d * 0.16, -d * 0.14);
+        // High front-of-head punch & blistering crisp downward wrist-whip
+        channel('upper', 2.22, 1.60, smooth(0.17, 0.44, t));
+        channel('out', d * 0.38, -d * 0.08);
+        channel('fore', 2.66, 1.46, smooth(0.18, 0.43, t));
+        channel('reach', d * 0.14, -d * 0.24);
+        channel('racket', 3.60, 1.24, snap);
+        channel('tilt', d * 0.28, -d * 0.40, snap);
+        channel('turn', -d * 0.18, d * 0.32);
+        // Off-arm sweeps cleanly behind for fast front-court lunge balance
+        channel('left', -0.34, -0.80);
+        channel('spread', -d * 0.56, -d * 0.86);
+        channel('balance', 0.62, 0.14);
+        channel('leftReach', -d * 0.24, -d * 0.42);
+
+        light = 1.05 * smooth(0.14, 0.25, t) * (1 - smooth(0.42, 0.58, t));
+      } else if (isDive) {
+        // 3. Dive Save (远距鱼跃扑救): full horizontal flight + max reach + floor brace push-up
         if (t < 0.08 && Math.abs(lateral) > 0.06) diveSide = Math.sign(lateral);
         const ds = diveSide;
-        const extend = smooth(0.02, 0.38, t);
-        p.dive = mix(start.dive, ds, extend) * (1 - recover);
-        p.height = mix(mix(start.height, 0.34, extend), p.height, recover);
-        channel('jump', 0);
-        channel('pitch', -0.96, -0.78);
-        channel('yaw', ds * d > 0 ? -d * 0.22 : d * 1.14);
-        channel('roll', -ds * 1.16);
-        channel('upper', 1.48, 1.28);
-        channel('out', ds * 0.85, ds * 0.78);
-        channel('fore', 1.34, 1.22);
-        channel('reach', ds * 0.65, ds * 1.00);
-        channel('racket', 1.08, 1.78, snap);
-        channel('tilt', ds * 1.14, ds * 0.45, snap);
-        channel('turn', 0.05, -0.32 * ds);
-        channel('left', -0.72, -0.22);
-        channel('spread', -d * 0.90);
-        channel('balance', 0.24, 0.58);
-        channel('leftReach', -d * 0.64);
-      } else if (serve) {
+        const launch = smooth(0.0, 0.28, t);
+        const diveEnv = launch * (1 - recover);
+        divePop = smooth(0.04, 0.17, t) * (1 - smooth(0.17, 0.46, t));
+        const brace = smooth(0.42, 0.58, t) * (1 - smooth(0.68, 0.96, t));
+
+        p.dive = mix(start.dive ?? 0, ds, launch) * (1 - recover);
+        p.diveFwd = mix(start.diveFwd ?? 0, 0.48, launch) * (1 - recover);
+        p.jump = mix(start.jump ?? 0, divePop * 0.14, smooth(0, 0.10, t));
+        p.height = mix(mix(start.height ?? p.height, 0.33 - 0.04 * brace, launch), p.height, recover);
+        p.lunge = 0;
+
+        // Near-horizontal torso pitch (~-72°) + athletic dive roll
+        channel('pitch', -1.26, -1.04);
+        channel('yaw', ds * d > 0 ? -d * 0.26 : d * 0.88, ds * d > 0 ? -d * 0.12 : d * 0.96);
+        channel('roll', -ds * 0.58, -ds * 0.44);
+        // Full-extension horizontal reaching racket arm + last-millisecond scoop flick
+        channel('upper', 1.64, 1.48);
+        channel('out', ds * 0.34, ds * 0.22);
+        channel('fore', 1.60, 1.50);
+        channel('reach', ds * 0.24, ds * 0.44);
+        channel('racket', 0.96, 1.90, snap);
+        channel('tilt', ds * 0.84, ds * 0.22, snap);
+        channel('turn', 0.08, -0.38 * ds);
+        // Off-arm balances mid-flight then braces floor to push athlete smoothly back up
+        channel('left', -0.46, 0.44, brace);
+        channel('spread', -d * 0.78, -d * 0.52, brace);
+        channel('balance', 0.22, 0.12, brace);
+        channel('leftReach', -d * 0.48, -d * 0.16, brace);
+
+        light = 1.0 * smooth(0.18, 0.34, t) * (1 - smooth(0.50, 0.68, t));
+      } else if (isClear) {
+        const flight = clamp((t - 0.12) / 0.58);
+        const arc = 4 * flight * (1 - flight);
+        const crouch = smooth(0, 0.10, t) * (1 - smooth(0.10, 0.24, t));
+        const land = smooth(0.68, 0.78, t) * (1 - smooth(0.78, 1, t));
+        p.jump = mix(start.jump ?? 0, arc * 0.11, smooth(0, 0.12, t));
+        p.height = mix(start.height ?? p.height, p.height, load) - (0.042 * crouch + 0.056 * land);
+        channel('dive', 0);
+        channel('pitch', 0.32, -0.30);
+        channel('yaw', -d * 0.72, d * 0.82);
+        channel('roll', d * 0.20, -d * 0.14);
+        channel('upper', 2.76, 1.18, smooth(0.36, 0.64, t));
+        channel('out', d * 0.72, -d * 0.22);
+        channel('fore', 3.84, 1.24, smooth(0.28, 0.62, t));
+        channel('reach', d * 0.12, -d * 0.40);
+        channel('racket', 4.40, 1.56, snap);
+        channel('tilt', d * 0.40, -d * 0.48, snap);
+        channel('turn', -d * 0.22, d * 0.24);
+        channel('left', 2.12, -0.46);
+        channel('spread', -d * 0.36, -d * 0.64);
+        channel('balance', 2.40, 0.50);
+        channel('leftReach', d * 0.18, -d * 0.16);
+        light = smooth(0.21, 0.39, t) * (1 - smooth(0.55, 0.73, t));
+      } else if (isServe) {
         channel('jump', 0);
         channel('dive', 0);
         channel('height', 0.84, 0.88);
@@ -2317,6 +2896,7 @@ export function buildPlayerMesh(THREE, options = {}) {
         channel('spread', -d * 0.18, -d * 0.48);
         channel('balance', 1.56, 0.95);
         channel('leftReach', d * 0.36, d * 0.05);
+        light = smooth(0.21, 0.39, t) * (1 - smooth(0.55, 0.73, t));
       } else {
         const drive = action === 'drive';
         channel('jump', 0);
@@ -2336,26 +2916,36 @@ export function buildPlayerMesh(THREE, options = {}) {
         channel('spread', -d * 0.50, -d * 0.82);
         channel('balance', 1.38, 0.34);
         channel('leftReach', d * 0.16, -d * 0.50);
+        light = smooth(0.21, 0.39, t) * (1 - smooth(0.55, 0.73, t));
       }
 
-      light = smooth(0.21, 0.39, t) * (1 - smooth(0.55, 0.73, t));
       if (t >= 1) action = '';
     }
 
     const diveAmt = Math.abs(p.dive);
-    const air = clamp(p.jump / 0.43);
-    const gait = 1 - Math.max(diveAmt, air);
+    const lungeAmt = clamp(p.lunge);
+    const air = clamp(p.jump / 0.55);
+    const gait = clamp(1 - Math.max(diveAmt, air, lungeAmt));
 
-    pelvis.position.set(p.dive * 0.37 + 0.036 * sway * gait, p.height + p.jump, -0.18 * diveAmt);
+    pelvis.position.set(
+      p.dive * 0.54 + d * 0.04 * lungeAmt + 0.036 * sway * gait,
+      p.height + p.jump,
+      -p.diveFwd
+    );
     torso.rotation.set(p.pitch, p.yaw, p.roll, 'ZXY');
     shirt.scale.z = 1 + 0.022 * breath;
-    head.rotation.set(-0.68 * p.pitch, -0.72 * p.yaw, -0.52 * p.roll, 'YXZ');
+    head.rotation.set(
+      clamp(-0.68 * p.pitch, -0.52, 0.90),
+      clamp(-0.72 * p.yaw, -0.88, 0.88),
+      clamp(-0.52 * p.roll, -0.55, 0.55),
+      'YXZ'
+    );
 
     // Secondary motion for athletic ponytail
     if (tailPivot) {
       const spring = 1 - Math.exp(-10 * dt);
-      const targetX = clamp(0.18 * forward + 0.55 * air - 0.32 * p.pitch + 0.14 * Math.abs(sway), -0.35, 0.85);
-      const targetZ = clamp(-0.42 * lateral - 0.38 * p.yaw + 0.18 * sway, -0.65, 0.65);
+      const targetX = clamp(0.18 * forward + 0.65 * air - 0.36 * p.pitch + 0.25 * diveAmt + 0.14 * Math.abs(sway), -0.35, 0.95);
+      const targetZ = clamp(-0.42 * lateral - 0.38 * p.yaw - 0.28 * p.dive + 0.18 * sway, -0.70, 0.70);
       tailSwingX = mix(tailSwingX, targetX, spring);
       tailSwingZ = mix(tailSwingZ, targetZ, spring);
       tailPivot.rotation.set(tailSwingX, 0, tailSwingZ);
@@ -2363,13 +2953,38 @@ export function buildPlayerMesh(THREE, options = {}) {
 
     for (const leg of legs) {
       const s = leg.sign;
+      const isDomLeg = s * d > 0;
       const lift = Math.max(0, s * beat) * speed * gait;
-      leg.target.set(
-        s * (0.228 + 0.050 * speed * gait) + s * 0.185 * step * lateral * gait - p.dive * 0.10,
-        ankleHeight + lift * 0.145 + p.jump + air * (s * d > 0 ? 0.12 : 0.028) + diveAmt * 0.052,
-        s * (0.062 - 0.315 * step * forward * gait - 0.18 * air) + 0.25 * diveAmt
-      );
-      plant(leg, lift, air, diveAmt);
+
+      // Base athletic gait & jump-smash mid-air tucked scissor-kick targets
+      const tuckLift = air * (isDomLeg ? 0.16 : 0.10) + air * Math.abs(p.scissor) * 0.04;
+      const scissorZ = p.scissor * (isDomLeg ? -0.24 : 0.24);
+      let tx = s * (0.228 + 0.050 * speed * gait) + s * 0.185 * step * lateral * gait;
+      let ty = ankleHeight + lift * 0.145 + p.jump + tuckLift;
+      let tz = s * (0.062 - 0.315 * step * forward * gait) + air * 0.16 + scissorZ;
+
+      // Net-kill explosive front-court lunge (dominant shoe planted far forward, rear toe dragging behind)
+      if (lungeAmt > 0.001) {
+        const lungeX = isDomLeg ? d * 0.24 : -d * 0.25;
+        const lungeY = ankleHeight + (isDomLeg ? 0 : 0.025);
+        const lungeZ = isDomLeg ? -0.66 : 0.22;
+        tx = mix(tx, lungeX, lungeAmt);
+        ty = mix(ty, lungeY, lungeAmt);
+        tz = mix(tz, lungeZ, lungeAmt);
+      }
+
+      // Dive-save trailing horizontally extended airborne legs
+      if (diveAmt > 0.001) {
+        const diveLegX = p.dive * 0.16 + s * 0.14;
+        const diveLegY = ankleHeight + 0.085 * diveAmt + 0.18 * divePop;
+        const diveLegZ = 0.24 + (s * Math.sign(p.dive || d) < 0 ? 0.11 : 0.0);
+        tx = mix(tx, diveLegX, diveAmt);
+        ty = mix(ty, diveLegY, diveAmt);
+        tz = mix(tz, diveLegZ, diveAmt);
+      }
+
+      leg.target.set(tx, ty, tz);
+      plant(leg, lift, air, diveAmt, lungeAmt);
     }
 
     aimArm(offArm, p.left, p.spread, p.balance, p.leftReach);
@@ -2400,8 +3015,18 @@ export function buildPlayerMesh(THREE, options = {}) {
       group.position.set(mix(x, tx, i / steps), 0, mix(z, tz, i / steps));
       animate(delta / steps, vx / norm, vz / norm);
     }
-    const stamina = state?.stamina ?? 1;
-    ground(Number.isFinite(stamina) ? stamina : 1, clamp(pose.jump / 0.50), pelvis, legs);
+    const rawStamina = Number(state?.stamina);
+    const staminaVal = Number.isFinite(rawStamina)
+      ? (rawStamina > 1.5 ? rawStamina / 100 : rawStamina)
+      : 1;
+    const rawEnergy = Number(state?.energy);
+    // Compatible with both normalized 0..1 (>= 1 = 100% full) and physics.js 0..100 (>= 100 = full).
+    const energyFull = Number.isFinite(rawEnergy) && (
+      rawEnergy >= 99.5 || (rawEnergy >= 0.995 && rawEnergy <= 10.0)
+    );
+    const airborne = clamp(pose.jump / 0.55);
+    ground(staminaVal, airborne, pelvis, legs, time, Math.abs(pose.dive));
+    aura(delta, energyFull, time, pelvis, airborne);
     trail.draw(time);
   }
 
