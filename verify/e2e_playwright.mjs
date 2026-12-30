@@ -7,6 +7,7 @@ import { createGameServer } from '../server/index.js';
 const game = createGameServer();
 const title = '羽刃：极速对决';
 const CAMERA_MODES = ['behind', 'broadcast', 'low', 'sideline'];
+const COURT_THEMES = ['open', 'neon', 'campus', 'open'];
 const errors = [];
 const report = message => {
   errors.push(message);
@@ -66,6 +67,76 @@ async function viewportBox(page, { width, height }, selector) {
   assert(b && b.width > 0 && b.height > 0 && b.x >= 0 && b.y >= 0 &&
     b.x + b.width <= width && b.y + b.height <= height, selector + ' 越界或不可见 ' + JSON.stringify(b));
   return b;
+}
+
+function boxesOverlap(a, b) {
+  return !(a.x + a.width <= b.x || b.x + b.width <= a.x ||
+    a.y + a.height <= b.y || b.y + b.height <= a.y);
+}
+
+async function checkSpeedRadar(page, viewport, name, mobile, expectedKmh = null) {
+  const radar = page.locator('#hud-speed-radar');
+  await radar.waitFor({ state: 'visible' });
+  assert(await radar.isVisible(), `${name} 测速仪不可见`);
+  const text = (await radar.innerText()).replace(/\s+/g, ' ').trim();
+  const match = text.match(/(\d+)\s*km\/h/i);
+  assert(match && Number(match[1]) > 0, `${name} 测速仪缺少有效球速: ${text}`);
+  if (expectedKmh !== null) {
+    assert.equal(Number(match[1]), Math.round(expectedKmh), `${name} 测速仪未显示期望球速 ${expectedKmh}: ${text}`);
+  }
+  const radarBox = await viewportBox(page, viewport, '#hud-speed-radar');
+  const checks = [
+    ['#hud', '#hud', true],
+    ...(mobile ? [['.joy-base', '.joy-base', true]] : []),
+    // 短暂游戏特效（击球品质浮字、机位微提示）会自然闪现，不作为测速仪遮挡判据。
+    ...['clear', 'drive', 'drop', 'smash'].map(shot => [`[data-shot="${shot}"]`, `[data-shot="${shot}"]`, true]),
+    ['表情条', '#emote-picker', false],
+    ['新手引导', '#tutorial-overlay', false],
+    ['重连提示', '#hud-reconnect-banner', false],
+  ];
+  for (const [label, selector, required] of checks) {
+    let box;
+    if (required) {
+      box = await viewportBox(page, viewport, selector);
+    } else {
+      const loc = page.locator(selector);
+      if (!(await loc.isVisible())) continue;
+      box = await loc.boundingBox();
+      assert(box && box.width > 0 && box.height > 0 &&
+        box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width && box.y + box.height <= viewport.height,
+        `${name} ${selector} 越界或不可见 ${JSON.stringify(box)}`);
+    }
+    assert(!boxesOverlap(radarBox, box), `${name} #hud-speed-radar 与 ${label} 重叠 ` +
+      `${JSON.stringify(radarBox)} vs ${JSON.stringify(box)}`);
+  }
+  return { box: radarBox, value: Number(match[1]), text };
+}
+
+async function waitRadarLatestShot(page, name) {
+  await page.waitForFunction(() => {
+    const radar = document.querySelector('#hud-speed-radar');
+    if (!radar || radar.hidden) return false;
+    const value = parseInt(document.querySelector('#hud-speed-value')?.textContent || '', 10);
+    const s = window.__game.getState();
+    const text = radar.innerText || '';
+    return /\d+\s*km\/h/i.test(text) && Number.isFinite(s.lastShotSpeedKmh) &&
+      s.lastShotSpeedKmh > 0 && value === Math.round(s.lastShotSpeedKmh) &&
+      Number(getComputedStyle(radar).opacity) > 0.9;
+  });
+  const snap = await page.evaluate(() => {
+    const radar = document.querySelector('#hud-speed-radar');
+    const value = parseInt(document.querySelector('#hud-speed-value')?.textContent || '', 10);
+    return {
+      hidden: !radar || radar.hidden,
+      text: radar?.innerText || '',
+      opacity: radar ? Number(getComputedStyle(radar).opacity) : 0,
+      value,
+      expected: window.__game.getState().lastShotSpeedKmh,
+    };
+  });
+  assert(!snap.hidden && /\d+\s*km\/h/i.test(snap.text), `${name} 真实对打测速仪未显示: ${snap.text}`);
+  assert(snap.opacity > 0.9, `${name} 真实对打测速仪透明度异常: ${snap.opacity}`);
+  assert.equal(snap.value, Math.round(snap.expected), `${name} 测速仪未同步最近一次击球球速`);
 }
 
 async function checkLayout(page, viewport, mobile) {
@@ -158,7 +229,7 @@ async function checkMobileSettings(page) {
   console.log('✓ 手机设置：经典双控 → 单手拇指 → 经典双控，弹窗已关闭');
 }
 
-async function checkCameraModes(page, click, name, targetMode) {
+async function checkCameraModes(page, click, name, targetMode, viewport, mobile) {
   const btn = page.locator('#btn-camera');
   await btn.waitFor({ state: 'visible' });
   assert.equal((await state(page)).cameraMode, 'behind', `${name} 初始机位应为 behind`);
@@ -168,6 +239,7 @@ async function checkCameraModes(page, click, name, targetMode) {
   for (const expected of ['broadcast', 'low', 'sideline', 'behind']) {
     await click('#btn-camera');
     assert.equal((await state(page)).cameraMode, expected, `${name} 点击 #btn-camera 未切换到 ${expected}`);
+    await checkSpeedRadar(page, viewport, name, mobile);
     assert.deepEqual(errors, []);
   }
   await btn.evaluate(el => el.blur?.());
@@ -176,6 +248,7 @@ async function checkCameraModes(page, click, name, targetMode) {
   for (const mode of CAMERA_MODES) {
     await page.evaluate(m => window.__game.setCameraMode(m), mode);
     assert.equal((await state(page)).cameraMode, mode, `${name} setCameraMode(${mode}) 未生效`);
+    await checkSpeedRadar(page, viewport, name, mobile);
     assert.deepEqual(errors, []);
   }
 
@@ -185,8 +258,44 @@ async function checkCameraModes(page, click, name, targetMode) {
   await page.waitForTimeout(550);
   assert.equal((await state(page)).phase, 'serve');
   await checkCanvas(page);
+  await checkSpeedRadar(page, viewport, name, mobile);
   assert.deepEqual(errors, []);
   console.log(`✓ ${name} 4 机位切换（#btn-camera + setCameraMode: ${CAMERA_MODES.join(' → ')}），当前展示机位：${targetMode}`);
+}
+
+async function checkBroadcastV2(page, viewport, name, mobile) {
+  // 1) 发球权指示标（#hud-serve-near 或 #hud-serve-far）有且仅有一个处于 .active
+  const activeServeCount = await page.locator('#hud-serve-near.active, #hud-serve-far.active').count();
+  assert.equal(activeServeCount, 1, `${name} 发球权指示标应有且仅有一个 .active，实际 ${activeServeCount}`);
+  const s = await state(page);
+  const expectedServe = s.server === 'far' ? '#hud-serve-far' : '#hud-serve-near';
+  const otherServe = s.server === 'far' ? '#hud-serve-near' : '#hud-serve-far';
+  assert.equal(await page.locator(`${expectedServe}.active`).count(), 1, `${name} ${expectedServe} 应处于 .active`);
+  assert.equal(await page.locator(`${otherServe}.active`).count(), 0, `${name} ${otherServe} 不应处于 .active`);
+
+  // 2) 触发实时球速测速仪 Demo，断言可见、内容正确、在视口内且不遮挡其他 UI
+  const radar = page.locator('#hud-speed-radar');
+  await page.evaluate(() => window.__game.showSpeedRadarDemo(348, 'smash'));
+  await radar.waitFor({ state: 'visible' });
+  const radarText = await radar.innerText();
+  assert(radarText.includes('348'), `${name} 测速仪缺少 348: ${radarText}`);
+  assert(/km\/h/i.test(radarText), `${name} 测速仪缺少 km/h: ${radarText}`);
+  await checkSpeedRadar(page, viewport, name, mobile, 348);
+
+  // 3) 依次切换 3 套主题（open → neon → campus → open）并渲染数帧，断言测速仪持续可见、无遮挡且 0 error
+  for (const theme of COURT_THEMES) {
+    const applied = await page.evaluate(t => window.__game.setTheme(t), theme);
+    assert.equal(applied, theme, `${name} setTheme(${theme}) 未生效: ${applied}`);
+    await page.evaluate(() => new Promise(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }));
+    assert.equal((await state(page)).courtTheme, theme, `${name} 主题状态应为 ${theme}`);
+    await checkSpeedRadar(page, viewport, name, mobile, 348);
+    assert.deepEqual(errors, []);
+  }
+  await checkCanvas(page);
+  assert.deepEqual(errors, []);
+  console.log(`✓ ${name} v2.0 验收：发球权标 .active、测速仪 348 km/h 无遮挡、3 主题切换 (${COURT_THEMES.join(' → ')}) 0 error`);
 }
 
 async function checkReplay(page, viewport, mobile) {
@@ -357,13 +466,16 @@ async function run(origin, name, viewport) {
     assert.deepEqual(errors, []);
     if (mobile) await checkMobileSettings(page);
     const boxes = await checkLayout(page, viewport, mobile);
+    await checkBroadcastV2(page, viewport, name, mobile);
     const targetCameraMode = mobile ? 'behind' : 'broadcast';
-    await checkCameraModes(page, click, name, targetCameraMode);
+    await checkCameraModes(page, click, name, targetCameraMode, viewport, mobile);
     await checkReplay(page, viewport, mobile);
     await rally(page, boxes);
     assert.equal(await page.locator('#home-screen:visible, #waiting-modal:visible, #result-screen:visible').count(), 0);
     assert.equal(await page.locator('#hud:visible, #game-canvas:visible, .shot-btn:visible').count(), 6);
     if (mobile) assert(await page.locator('.joy-base').isVisible());
+    await waitRadarLatestShot(page, name);
+    await checkSpeedRadar(page, viewport, name, mobile);
     const png = await page.screenshot({ type: 'png', scale: 'device' });
     const after = await state(page);
     assert.equal(after.cameraMode, targetCameraMode, `${name} 截图时机位应为 ${targetCameraMode}`);
@@ -371,6 +483,9 @@ async function run(origin, name, viewport) {
     assert.equal(png.readUInt32BE(16), viewport.width * deviceScaleFactor);
     assert.equal(png.readUInt32BE(20), viewport.height * deviceScaleFactor);
     assert(png.length > 50 * 1024, '截图异常小');
+    assert(await page.locator('#hud-speed-radar').isVisible(), `${name} 真实对打截图后测速仪不可见`);
+    await waitRadarLatestShot(page, name);
+    await checkSpeedRadar(page, viewport, name, mobile);
     await writeFile(new URL(name + '.png', import.meta.url), png);
     console.log(`✓ ${name}.png ${png.readUInt32BE(16)}×${png.readUInt32BE(20)}，${png.length} bytes`);
     if (mobile) await room(page, log, origin);

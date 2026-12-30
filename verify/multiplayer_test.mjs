@@ -108,7 +108,7 @@ async function checkHttp() {
   const health = await http('/health');
   assert.equal(health.status, 200);
   assert.deepEqual(JSON.parse(health.body), {
-    ok: true, runtime: 'node', version: '1.5', connections: 0, rooms: 0, waiting: 0,
+    ok: true, runtime: 'node', version: '2.0', connections: 0, rooms: 0, waiting: 0,
   });
   for (const path of ['/src/net.js', '/shared/physics.js', '/vendor/three.module.js', '/styles.css']) {
     const res = await http(path, 'HEAD');

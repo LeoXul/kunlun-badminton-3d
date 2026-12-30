@@ -2402,3 +2402,271 @@ button { cursor: pointer; }
   .replay-overlay,
   .replay-live-dot { animation: none; }
 }
+
+/* ==================================================================
+   v2.0 BWF 电视转播比分牌：队色条 / 发球羽毛球标 / 局点赛点横幅 / 实时测速仪
+   （390×844 手机竖屏与 1280×720 PC 宽屏顶部紧凑，球场与操控零遮挡）
+   ================================================================== */
+
+/* -------- 顶部比分牌：通透深海军蓝转播玻璃 -------- */
+.hud {
+  background: linear-gradient(180deg, rgba(12, 27, 44, .92), rgba(6, 16, 27, .9));
+  border-color: rgba(198, 216, 232, .3);
+  border-top-color: rgba(240, 248, 255, .46);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .32), inset 0 1px 0 rgba(255, 255, 255, .08);
+}
+.hud-score { gap: 3px; }
+.hud-side strong { letter-spacing: -.02em; text-shadow: 0 1px 6px rgba(0, 0, 0, .5); }
+
+/* -------- 队色条：#hud-near-flag（左） / #hud-far-flag（右） -------- */
+.hud-flag,
+#hud-near-flag,
+#hud-far-flag {
+  display: block;
+  width: 3px;
+  height: 16px;
+  flex: none;
+  border-radius: 1px;
+  background: #3df0a6;
+  box-shadow: 0 0 5px rgba(255, 255, 255, .16);
+}
+#hud-near-flag { background: #3df0a6; }
+#hud-far-flag { background: #ffb830; }
+
+/* -------- 发球权羽毛球标：默认透明，.active / .is-server 亮起 -------- */
+.serve-dot,
+#hud-serve-near,
+#hud-serve-far {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  padding: 0;
+  border-radius: 2px;
+  background: none;
+  color: #ffd166;
+  opacity: 0;
+  transform: scale(.82);
+  flex: none;
+  transition: opacity .16s ease, transform .16s ease;
+}
+.serve-dot svg,
+#hud-serve-near svg,
+#hud-serve-far svg {
+  display: block;
+  width: 11px;
+  height: 11px;
+  filter: drop-shadow(0 0 4px rgba(255, 209, 102, .85));
+}
+#hud-serve-far svg { transform: scaleX(-1); }
+.serve-dot.active, .serve-dot.is-server,
+#hud-serve-near.active, #hud-serve-near.is-server,
+#hud-serve-far.active, #hud-serve-far.is-server {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* -------- 局点 / 赛点微闪横幅：贴 HUD 下沿居中，绝不抬升顶栏高度 -------- */
+.hud-point-banner,
+#hud-point-banner {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 42;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: .14em;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: #fff3d6;
+  background: linear-gradient(100deg, rgba(168, 24, 38, .94), rgba(92, 12, 26, .94));
+  border: 1px solid rgba(255, 178, 120, .68);
+  border-left: 2px solid var(--amber-400);
+  border-right: 2px solid var(--amber-400);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .42), 0 0 14px rgba(255, 120, 60, .28);
+  backdrop-filter: blur(8px);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, .7);
+  animation: hud-point-pulse 1.05s ease-in-out infinite alternate;
+}
+.hud-point-banner::before,
+#hud-point-banner::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #ff5a5a;
+  box-shadow: 0 0 6px rgba(255, 90, 90, .95);
+}
+@keyframes hud-point-pulse {
+  from { opacity: .82; box-shadow: 0 6px 18px rgba(0, 0, 0, .42), 0 0 8px rgba(255, 120, 60, .18); }
+  to   { opacity: 1; box-shadow: 0 6px 18px rgba(0, 0, 0, .42), 0 0 20px rgba(255, 150, 70, .52); }
+}
+#hud:has(#hud-point-banner:not([hidden])) ~ #hud-reconnect-banner,
+#hud:has(#hud-point-banner:not([hidden])) ~ .reconnect-banner { top: calc(var(--safe-top) + 94px); }
+
+/* -------- 实时击球球速测速仪：右上角 HUD 下方紧凑播报胶囊 -------- */
+.hud-speed-radar,
+#hud-speed-radar {
+  position: absolute;
+  top: calc(var(--safe-top) + 76px);
+  right: 8px;
+  z-index: 43;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 4px 8px 4px 7px;
+  border-radius: 4px;
+  background: linear-gradient(100deg, rgba(8, 30, 50, .93), rgba(4, 18, 32, .94));
+  border: 1px solid rgba(94, 201, 224, .38);
+  border-left: 2px solid var(--cyan-400);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .08);
+  backdrop-filter: blur(8px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: hud-speed-in .2s cubic-bezier(.2, 1.3, .4, 1);
+}
+.hud-speed-radar .hud-speed-value,
+#hud-speed-radar #hud-speed-value {
+  font-size: 19px;
+  line-height: 1;
+  font-weight: 900;
+  letter-spacing: -.02em;
+  color: #f2f9ff;
+  font-variant-numeric: tabular-nums;
+}
+.hud-speed-radar .hud-speed-unit {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  color: #9db7cc;
+}
+.hud-speed-radar .hud-speed-tag,
+#hud-speed-radar #hud-speed-tag {
+  padding-left: 5px;
+  border-left: 1px solid rgba(206, 226, 240, .22);
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: .1em;
+  line-height: 1.15;
+  color: var(--cyan-400);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.hud-speed-radar.hot,
+#hud-speed-radar.hot {
+  border-color: rgba(255, 200, 100, .72);
+  border-left-color: var(--amber-400);
+  background: linear-gradient(100deg, rgba(112, 30, 22, .94), rgba(42, 14, 16, .95));
+  box-shadow: 0 0 18px rgba(255, 150, 40, .34), 0 6px 18px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 240, 200, .18);
+}
+.hud-speed-radar.hot .hud-speed-value,
+#hud-speed-radar.hot #hud-speed-value {
+  color: #fff2c0;
+  text-shadow: 0 0 10px rgba(255, 184, 48, .8);
+}
+.hud-speed-radar.hot .hud-speed-unit { color: #ffd7a0; }
+.hud-speed-radar.hot .hud-speed-tag,
+#hud-speed-radar.hot #hud-speed-tag {
+  color: #ffcc63;
+  border-left-color: rgba(255, 200, 100, .34);
+  text-shadow: 0 0 8px rgba(255, 140, 40, .7);
+}
+@keyframes hud-speed-in {
+  from { opacity: 0; transform: translateY(-4px) scale(.94); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* 测速仪出现时下移同区浮层，避免右上角重叠 */
+#hud-speed-radar:not([hidden]) ~ #hit-feedback,
+#hud-speed-radar:not([hidden]) ~ .hit-feedback,
+#hud-speed-radar:not([hidden]) ~ #emote-picker,
+#hud-speed-radar:not([hidden]) ~ .emote-picker,
+#hud-speed-radar:not([hidden]) ~ #tutorial-overlay,
+#hud-speed-radar:not([hidden]) ~ .tutorial-overlay,
+#hud-speed-radar:not([hidden]) ~ #hud-reconnect-banner,
+#hud-speed-radar:not([hidden]) ~ .reconnect-banner {
+  top: calc(var(--safe-top) + 114px);
+}
+
+/* -------- 390×844 窄屏：收紧比分与发球标宽度，保证零重叠 -------- */
+@media (max-width: 420px) {
+  .hud-side { gap: 1px; }
+  .hud-score { gap: 2px; }
+  .serve-dot,
+  #hud-serve-near,
+  #hud-serve-far { width: 9px; height: 9px; }
+  .serve-dot svg,
+  #hud-serve-near svg,
+  #hud-serve-far svg { width: 9px; height: 9px; }
+  .hud-flag,
+  #hud-near-flag,
+  #hud-far-flag { width: 2.5px; height: 14px; }
+  .hud-name { max-width: 34px; }
+  #hud-name-near { max-width: 40px; }
+  .hud-point-banner,
+  #hud-point-banner { padding: 2px 7px; font-size: 9px; }
+}
+@media (max-width: 360px) {
+  .hud-name { max-width: 26px; }
+  #hud-name-near { max-width: 32px; }
+}
+
+/* -------- 1280×720 宽屏：测速仪贴合居中 HUD 右上角下方 -------- */
+@media (min-aspect-ratio: 85/100) and (min-width: 700px) {
+  #hud-speed-radar,
+  .hud-speed-radar {
+    top: calc(var(--safe-top) + 76px);
+    right: max(10px, calc(50% - 310px));
+  }
+  #hud-speed-radar:not([hidden]) ~ #hit-feedback,
+  #hud-speed-radar:not([hidden]) ~ .hit-feedback,
+  #hud-speed-radar:not([hidden]) ~ #emote-picker,
+  #hud-speed-radar:not([hidden]) ~ .emote-picker,
+  #hud-speed-radar:not([hidden]) ~ #tutorial-overlay,
+  #hud-speed-radar:not([hidden]) ~ .tutorial-overlay,
+  #hud-speed-radar:not([hidden]) ~ #hud-reconnect-banner,
+  #hud-speed-radar:not([hidden]) ~ .reconnect-banner {
+    top: calc(var(--safe-top) + 114px);
+  }
+}
+
+/* -------- 窄屏手机隐藏触控击球按钮内的 J/K/L/SPACE 键位提示 -------- */
+@media (max-width: 640px) {
+  .shot-btn .shot-key,
+  .shot-btn[data-shot="burst"] small {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-point-banner,
+  #hud-point-banner,
+  .hud-speed-radar,
+  #hud-speed-radar { animation: none; }
+}
+
+/* -------- 窄屏顶栏精准收紧：机位按钮精简、队名完整不截断 -------- */
+@media (max-width: 520px) {
+  .cam-prefix { display: none; }
+  .hud-actions { gap: 3px; }
+  .hud-icon-btn { width: 24px; height: 24px; padding: 0; gap: 3px; }
+  .hud-name,
+  #hud-name-near,
+  #hud-name-far {
+    max-width: none;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: visible;
+    text-overflow: clip;
+  }
+}

@@ -126,8 +126,8 @@ function makeCourtMatMaps(THREE) {
 }
 
 /**
- * Procedural tournament maple hardwood surround floor: diffuse + normal + roughness maps.
- * Warm polished sports parquet with staggered planks, wood grain, recessed seams, and soft satin sheen.
+ * Procedural collegiate gymnasium stained maple surround floor: diffuse + normal + roughness maps.
+ * Satin-matte polyurethane finish tuned to prevent specular glare while preserving warm wood grain.
  */
 function makeWoodFloorMaps(THREE) {
   const diffCanvas = createProceduralCanvas(512, 512);
@@ -135,18 +135,18 @@ function makeWoodFloorMaps(THREE) {
   const ctx = diffCanvas.getContext('2d');
 
   const rand = createSeededRandom(4242);
-  const plankCols = 16; // 32px wide planks
+  const plankCols = 24; // authentic narrow sports-gym maple strips (~8.3 cm per strip at 2m tile)
   const plankW = 512 / plankCols;
   const plankMeta = [];
 
   // Base fill
-  ctx.fillStyle = '#8b5d38';
+  ctx.fillStyle = '#7d5432';
   ctx.fillRect(0, 0, 512, 512);
 
   // Staggered maple hardwood planks
   for (let col = 0; col < plankCols; col++) {
     const x0 = col * plankW;
-    const jointOffset = Math.floor(rand() * 190);
+    const jointOffset = Math.floor(rand() * 210);
     const segLen = 256;
     const joints = [jointOffset, (jointOffset + segLen) % 512];
     const colInfo = { x0, joints, segments: [] };
@@ -156,48 +156,45 @@ function makeWoodFloorMaps(THREE) {
       const yEnd = s === 0 ? Math.min(joints[0], joints[1]) : s === 1 ? Math.max(joints[0], joints[1]) : 512;
       if (yEnd <= yStart) continue;
 
-      // Warm championship maple / honey-oak tonal range
-      const toneShift = (rand() - 0.5) * 28;
-      const r = Math.max(92, Math.min(182, Math.round(142 + toneShift)));
-      const g = Math.max(60, Math.min(132, Math.round(96 + toneShift * 0.72)));
-      const b = Math.max(36, Math.min(88, Math.round(58 + toneShift * 0.48)));
-      const sheen = 0.28 + rand() * 0.16; // subtle plank-to-plank gloss variation
+      // Warm stained gymnasium maple perimeter palette (slightly deeper than court center)
+      const toneShift = (rand() - 0.5) * 24;
+      const r = Math.max(96, Math.min(154, Math.round(126 + toneShift)));
+      const g = Math.max(62, Math.min(108, Math.round(85 + toneShift * 0.72)));
+      const b = Math.max(36, Math.min(66, Math.round(50 + toneShift * 0.48)));
+      // Satin-matte anti-glare polyurethane roughness per plank (0.66..0.78)
+      const sheen = 0.66 + rand() * 0.12;
 
       colInfo.segments.push({ yStart, yEnd, sheen, grainPhase: rand() * Math.PI * 2 });
 
       ctx.fillStyle = `rgb(${r},${g},${b})`;
       ctx.fillRect(x0, yStart, plankW, yEnd - yStart);
 
-      // Longitudinal fine wood grain fibers
-      const grainLines = 7;
+      // Subtle longitudinal wood grain fibers
+      const grainLines = 5;
       for (let gl = 0; gl < grainLines; gl++) {
-        const gx = x0 + 2 + (gl + rand() * 0.6) * ((plankW - 4) / grainLines);
-        const isDark = rand() > 0.38;
+        const gx = x0 + 1.4 + (gl + rand() * 0.55) * ((plankW - 2.8) / grainLines);
+        const isDark = rand() > 0.36;
         ctx.strokeStyle = isDark
-          ? `rgba(54, 30, 14, ${0.12 + rand() * 0.14})`
-          : `rgba(218, 174, 122, ${0.09 + rand() * 0.11})`;
-        ctx.lineWidth = 0.8 + rand() * 1.1;
+          ? `rgba(48, 26, 11, ${0.09 + rand() * 0.10})`
+          : `rgba(202, 160, 114, ${0.06 + rand() * 0.08})`;
+        ctx.lineWidth = 0.7 + rand() * 0.85;
         ctx.beginPath();
         ctx.moveTo(gx, yStart);
-        const waveAmp = 0.8 + rand() * 1.6;
-        const waveFreq = 0.015 + rand() * 0.025;
+        const waveAmp = 0.55 + rand() * 1.1;
+        const waveFreq = 0.015 + rand() * 0.022;
         const phase = rand() * Math.PI * 2;
         for (let py = yStart; py <= yEnd; py += 16) {
           ctx.lineTo(gx + Math.sin(py * waveFreq + phase) * waveAmp, py);
         }
         ctx.stroke();
       }
-
-      // Subtle warm highlight bevel on one plank edge
-      ctx.fillStyle = 'rgba(255, 224, 180, 0.06)';
-      ctx.fillRect(x0 + 1, yStart, 2, yEnd - yStart);
     }
 
-    // Crisp plank seam grooves
-    ctx.fillStyle = 'rgba(34, 19, 9, 0.56)';
-    ctx.fillRect(x0, 0, 1.4, 512);
+    // Subtle hairline plank seam grooves
+    ctx.fillStyle = 'rgba(36, 20, 9, 0.38)';
+    ctx.fillRect(x0, 0, 1.1, 512);
     for (const jy of joints) {
-      ctx.fillRect(x0, jy, plankW, 1.6);
+      ctx.fillRect(x0, jy, plankW, 1.2);
     }
 
     plankMeta.push(colInfo);
@@ -206,7 +203,7 @@ function makeWoodFloorMaps(THREE) {
   const map = new THREE.CanvasTexture(diffCanvas);
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(9, 11);
+  map.repeat.set(23, 27); // 2.0m x 2.0m per tile across 46m x 54m hall
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = 4;
 
@@ -236,10 +233,10 @@ function makeWoodFloorMaps(THREE) {
         }
       }
 
-      const nearSideSeam = localX < 1.15 || localX > plankWScaled - 0.85;
+      const nearSideSeam = localX < 0.85 || localX > plankWScaled - 0.65;
       let nearEndSeam = false;
       for (let j = 0; j < meta.joints.length; j++) {
-        if (Math.abs(srcY - meta.joints[j]) < 2.2) {
+        if (Math.abs(srcY - meta.joints[j]) < 1.8) {
           nearEndSeam = true;
           break;
         }
@@ -247,21 +244,21 @@ function makeWoodFloorMaps(THREE) {
 
       // Wood grain micro-ridge along Y
       const grainRipple =
-        Math.sin(localX * 2.1 + Math.sin(y * 0.08 + seg.grainPhase) * 1.4) * 0.06 +
-        Math.sin(localX * 4.7 + y * 0.04) * 0.03;
+        Math.sin(localX * 2.4 + Math.sin(y * 0.08 + seg.grainPhase) * 1.2) * 0.045 +
+        Math.sin(localX * 5.1 + y * 0.04) * 0.02;
 
-      let h = 0.72 + grainRipple;
-      let rough = seg.sheen + grainRipple * 0.12;
+      let h = 0.74 + grainRipple;
+      let rough = seg.sheen + grainRipple * 0.08;
 
       if (nearSideSeam || nearEndSeam) {
-        h = 0.18;
-        rough = 0.86;
+        h = 0.28;
+        rough = 0.90;
       }
 
       heightData[y * size + x] = Math.max(0, Math.min(1, h));
 
-      // Roughness value (polished lacquer planks ~0.30-0.44 -> 76..112, seams ~0.86 -> 220)
-      const rv = Math.max(66, Math.min(232, Math.round(rough * 255)));
+      // Satin-matte lacquer planks ~0.66-0.78 -> 168..199, seams ~0.90 -> 230
+      const rv = Math.max(156, Math.min(236, Math.round(rough * 255)));
       const idx = (y * size + x) * 4;
       rOut[idx] = rv;
       rOut[idx + 1] = rv;
@@ -271,11 +268,11 @@ function makeWoodFloorMaps(THREE) {
   }
   rCtx.putImageData(rImg, 0, 0);
 
-  const normalMap = buildNormalTextureFromHeight(THREE, heightData, size, size, 2.35, 9, 11);
+  const normalMap = buildNormalTextureFromHeight(THREE, heightData, size, size, 1.65, 23, 27);
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.repeat.set(9, 11);
+  roughnessMap.repeat.set(23, 27);
   if (THREE.NoColorSpace !== undefined) {
     roughnessMap.colorSpace = THREE.NoColorSpace;
   }
@@ -320,179 +317,60 @@ function makeBarrierBannerTexture(THREE) {
 }
 
 /**
- * Procedural Tokyo Neon Night court playing surface (deep midnight indigo with subtle cyber micro-grid).
- */
-function makeNeonCourtMap(THREE) {
-  const canvas = createProceduralCanvas(512, 512);
-  if (!canvas) return null;
-  const ctx = canvas.getContext('2d');
-
-  // Rich midnight blue-black base (keeps crisp contrast for white shuttle & neon lines)
-  ctx.fillStyle = '#0d182f';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Subtle tonal depth bands along court length
-  const bandGrad = ctx.createLinearGradient(0, 0, 512, 0);
-  bandGrad.addColorStop(0, 'rgba(34, 211, 238, 0.045)');
-  bandGrad.addColorStop(0.25, 'rgba(7, 11, 26, 0.08)');
-  bandGrad.addColorStop(0.5, 'rgba(56, 189, 248, 0.05)');
-  bandGrad.addColorStop(0.75, 'rgba(7, 11, 26, 0.08)');
-  bandGrad.addColorStop(1, 'rgba(232, 121, 249, 0.045)');
-  ctx.fillStyle = bandGrad;
-  ctx.fillRect(0, 0, 512, 512);
-
-  const rand = createSeededRandom(9091);
-  for (let i = 0; i < 16000; i++) {
-    const x = rand() * 512;
-    const y = rand() * 512;
-    const sz = rand() > 0.8 ? 2.0 : 1.25;
-    const tone = rand();
-    if (tone > 0.65) {
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.055)';
-    } else if (tone > 0.3) {
-      ctx.fillStyle = 'rgba(5, 9, 22, 0.085)';
-    } else {
-      ctx.fillStyle = 'rgba(192, 132, 252, 0.04)';
-    }
-    ctx.fillRect(x, y, sz, sz);
-  }
-
-  // Subtle cyber tech micro-grid lines
-  ctx.strokeStyle = 'rgba(34, 211, 238, 0.065)';
-  ctx.lineWidth = 1;
-  for (let p = 0; p < 512; p += 64) {
-    ctx.beginPath();
-    ctx.moveTo(p + 0.5, 0);
-    ctx.lineTo(p + 0.5, 512);
-    ctx.moveTo(0, p + 0.5);
-    ctx.lineTo(512, p + 0.5);
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(4, 8);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-/**
- * Procedural Tokyo Neon Night dark slate surround tiles with subtle cyber joint accents.
- */
-function makeNeonFloorMap(THREE) {
-  const canvas = createProceduralCanvas(512, 512);
-  if (!canvas) return null;
-  const ctx = canvas.getContext('2d');
-
-  ctx.fillStyle = '#070b18';
-  ctx.fillRect(0, 0, 512, 512);
-
-  const rand = createSeededRandom(7331);
-  const tiles = 4;
-  const step = 512 / tiles;
-  for (let ty = 0; ty < tiles; ty++) {
-    for (let tx = 0; tx < tiles; tx++) {
-      const shade = Math.round(9 + rand() * 8);
-      const blue = Math.round(22 + rand() * 14);
-      ctx.fillStyle = `rgb(${shade}, ${shade + 4}, ${blue})`;
-      ctx.fillRect(tx * step + 2, ty * step + 2, step - 4, step - 4);
-    }
-  }
-
-  // Crisp subtle cyan/magenta architectural tile seams
-  ctx.strokeStyle = 'rgba(34, 211, 238, 0.12)';
-  ctx.lineWidth = 1.5;
-  for (let i = 0; i <= tiles; i++) {
-    const p = i * step;
-    ctx.beginPath();
-    ctx.moveTo(p, 0);
-    ctx.lineTo(p, 512);
-    ctx.moveTo(0, p);
-    ctx.lineTo(512, p);
-    ctx.stroke();
-  }
-
-  // Subtle magenta corner intersection dots
-  ctx.fillStyle = 'rgba(232, 121, 249, 0.24)';
-  for (let ty = 0; ty <= tiles; ty++) {
-    for (let tx = 0; tx <= tiles; tx++) {
-      ctx.fillRect(tx * step - 2, ty * step - 2, 4, 4);
-    }
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(9, 11);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-/**
- * Procedural Tokyo Neon Night perimeter barrier banner texture.
+ * Procedural Tokyo Night Pro Arena physical LED perimeter cabinet texture (2048x112).
+ * Matches v1.6 BWF broadcast LED cabinet louvers and modular panel seams with restrained cyan/magenta accents.
  */
 function makeNeonBarrierBannerTexture(THREE) {
-  const canvas = createProceduralCanvas(512, 128);
+  const canvas = createProceduralCanvas(2048, 112);
   if (!canvas) return null;
   const ctx = canvas.getContext('2d');
+  const labels = ['TOKYO NIGHT', 'ARIAKE ARENA', 'PRO FINALS'];
+  const chevrons = ['#29b8cc', '#c73a74', '#389eb8'];
 
-  const bg = ctx.createLinearGradient(0, 0, 512, 128);
-  bg.addColorStop(0, '#090b1e');
-  bg.addColorStop(0.5, '#130b2a');
-  bg.addColorStop(1, '#081326');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, 512, 128);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  for (let i = 0; i < labels.length; i++) {
+    const x = (i + 0.5) * canvas.width / 3;
+    ctx.fillStyle = i === 1 ? '#0e1022' : '#090e18';
+    ctx.fillRect(Math.floor(x - 342), 0, 684, 112);
 
-  // Diagonal cyber-cyan & hot-magenta light bars
-  for (let x = -40; x < 540; x += 128) {
-    ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
-    ctx.beginPath();
-    ctx.moveTo(x, 128);
-    ctx.lineTo(x + 30, 0);
-    ctx.lineTo(x + 48, 0);
-    ctx.lineTo(x + 18, 128);
-    ctx.closePath();
-    ctx.fill();
+    // Restrained architectural broadcast chevron emblem
+    ctx.fillStyle = chevrons[i];
+    for (let j = 0; j < 3; j++) {
+      const left = x - 287 + j * 17;
+      ctx.beginPath();
+      ctx.moveTo(left, 80);
+      ctx.lineTo(left + 20, 34);
+      ctx.lineTo(left + 32, 34);
+      ctx.lineTo(left + 12, 80);
+      ctx.fill();
+    }
 
-    ctx.fillStyle = 'rgba(232, 121, 249, 0.14)';
-    ctx.beginPath();
-    ctx.moveTo(x + 56, 128);
-    ctx.lineTo(x + 86, 0);
-    ctx.lineTo(x + 98, 0);
-    ctx.lineTo(x + 68, 128);
-    ctx.closePath();
-    ctx.fill();
+    ctx.font = 'italic 800 51px system-ui, sans-serif';
+    ctx.fillStyle = '#cdd9e4';
+    ctx.fillText(labels[i], x + 36, 60, 480);
   }
 
-  // Glowing top cyan & bottom magenta neon strips
-  ctx.fillStyle = '#22d3ee';
-  ctx.fillRect(0, 12, 512, 5);
-  ctx.fillStyle = '#f472b6';
-  ctx.fillRect(0, 111, 512, 5);
+  // Thin crisp top cyan and bottom magenta LED accent hairlines
+  ctx.fillStyle = 'rgba(41, 184, 204, 0.58)';
+  ctx.fillRect(0, 6, 2048, 3);
+  ctx.fillStyle = 'rgba(199, 58, 116, 0.52)';
+  ctx.fillRect(0, 103, 2048, 3);
 
-  ctx.shadowColor = 'rgba(34, 211, 238, 0.75)';
-  ctx.shadowBlur = 10;
-  ctx.fillStyle = '#e0faff';
-  ctx.font = 'bold 27px system-ui, -apple-system, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('TOKYO NIGHT  •  NEON ARENA', 256, 65);
-  ctx.shadowBlur = 0;
+  // Fine physical LED louvers and modular cabinet seams
+  ctx.fillStyle = 'rgba(0, 4, 10, 0.22)';
+  for (let y = 0; y < 112; y += 4) ctx.fillRect(0, y, 2048, 1);
+  for (let x = 0; x < 2048; x += 2048 / 12) ctx.fillRect(x, 0, 2, 112);
 
   const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.repeat.set(3, 1);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   return tex;
 }
 
 /**
- * Procedural Campus Gymnasium varnished maple parquet court surface (diffuse + normal + roughness maps).
- * Tuned to a rich, warm honey-maple luminance so warm cream lines and the white shuttlecock pop cleanly.
+ * Procedural Campus Gymnasium satin-matte maple hardwood court surface (diffuse + normal + roughness maps).
+ * Calibrated medium-amber maple albedo and anti-glare polyurethane roughness keep white lines & shuttle razor-sharp.
  */
 function makeCampusCourtWoodMaps(THREE) {
   const diffCanvas = createProceduralCanvas(512, 512);
@@ -500,16 +378,16 @@ function makeCampusCourtWoodMaps(THREE) {
   const ctx = diffCanvas.getContext('2d');
 
   const rand = createSeededRandom(5519);
-  const plankCols = 16;
+  const plankCols = 24;
   const plankW = 512 / plankCols;
   const plankMeta = [];
 
-  ctx.fillStyle = '#b47d47';
+  ctx.fillStyle = '#96643a';
   ctx.fillRect(0, 0, 512, 512);
 
   for (let col = 0; col < plankCols; col++) {
     const x0 = col * plankW;
-    const jointOffset = Math.floor(rand() * 210);
+    const jointOffset = Math.floor(rand() * 220);
     const joints = [jointOffset, (jointOffset + 256) % 512];
     const colInfo = { x0, joints, segments: [] };
 
@@ -518,31 +396,32 @@ function makeCampusCourtWoodMaps(THREE) {
       const yEnd = s === 0 ? Math.min(joints[0], joints[1]) : s === 1 ? Math.max(joints[0], joints[1]) : 512;
       if (yEnd <= yStart) continue;
 
-      // Warm varnished campus maple palette (honey amber -> golden maple, balanced for white shuttle contrast)
-      const toneShift = (rand() - 0.5) * 32;
-      const r = Math.max(150, Math.min(212, Math.round(182 + toneShift)));
-      const g = Math.max(102, Math.min(156, Math.round(128 + toneShift * 0.78)));
-      const b = Math.max(58, Math.min(100, Math.round(76 + toneShift * 0.52)));
-      const sheen = 0.26 + rand() * 0.14;
+      // Authentic collegiate gymnasium honey-amber maple (balanced mid-value for strong white shuttle contrast)
+      const toneShift = (rand() - 0.5) * 26;
+      const r = Math.max(128, Math.min(176, Math.round(152 + toneShift)));
+      const g = Math.max(84, Math.min(124, Math.round(104 + toneShift * 0.76)));
+      const b = Math.max(46, Math.min(74, Math.round(60 + toneShift * 0.50)));
+      // Satin-matte gym polyurethane finish (0.62..0.76) avoids blinding specular hotspots
+      const sheen = 0.62 + rand() * 0.14;
 
       colInfo.segments.push({ yStart, yEnd, sheen, grainPhase: rand() * Math.PI * 2 });
 
       ctx.fillStyle = `rgb(${r},${g},${b})`;
       ctx.fillRect(x0, yStart, plankW, yEnd - yStart);
 
-      // Delicate maple wood grain fibers & subtle cathedral arcs
-      const grainLines = 8;
+      // Delicate natural maple wood grain fibers
+      const grainLines = 6;
       for (let gl = 0; gl < grainLines; gl++) {
-        const gx = x0 + 1.8 + (gl + rand() * 0.55) * ((plankW - 3.6) / grainLines);
-        const isDark = rand() > 0.35;
+        const gx = x0 + 1.2 + (gl + rand() * 0.55) * ((plankW - 2.4) / grainLines);
+        const isDark = rand() > 0.36;
         ctx.strokeStyle = isDark
-          ? `rgba(104, 58, 22, ${0.11 + rand() * 0.13})`
-          : `rgba(248, 214, 166, ${0.1 + rand() * 0.1})`;
-        ctx.lineWidth = 0.75 + rand() * 1.05;
+          ? `rgba(82, 46, 18, ${0.09 + rand() * 0.10})`
+          : `rgba(228, 192, 146, ${0.06 + rand() * 0.08})`;
+        ctx.lineWidth = 0.65 + rand() * 0.85;
         ctx.beginPath();
         ctx.moveTo(gx, yStart);
-        const waveAmp = 0.7 + rand() * 1.5;
-        const waveFreq = 0.014 + rand() * 0.022;
+        const waveAmp = 0.55 + rand() * 1.1;
+        const waveFreq = 0.014 + rand() * 0.021;
         const phase = rand() * Math.PI * 2;
         for (let py = yStart; py <= yEnd; py += 16) {
           ctx.lineTo(gx + Math.sin(py * waveFreq + phase) * waveAmp, py);
@@ -550,16 +429,16 @@ function makeCampusCourtWoodMaps(THREE) {
         ctx.stroke();
       }
 
-      // Soft warm sunlit highlight bevel
-      ctx.fillStyle = 'rgba(255, 236, 200, 0.07)';
-      ctx.fillRect(x0 + 1, yStart, 2, yEnd - yStart);
+      // Very subtle edge chamfer luminance
+      ctx.fillStyle = 'rgba(255, 232, 196, 0.04)';
+      ctx.fillRect(x0 + 1, yStart, 1.5, yEnd - yStart);
     }
 
-    // Crisp maple parquet seam lines
-    ctx.fillStyle = 'rgba(72, 40, 16, 0.44)';
-    ctx.fillRect(x0, 0, 1.3, 512);
+    // Crisp hairline maple strip seams
+    ctx.fillStyle = 'rgba(54, 30, 12, 0.34)';
+    ctx.fillRect(x0, 0, 1.0, 512);
     for (const jy of joints) {
-      ctx.fillRect(x0, jy, plankW, 1.4);
+      ctx.fillRect(x0, jy, plankW, 1.1);
     }
 
     plankMeta.push(colInfo);
@@ -568,7 +447,7 @@ function makeCampusCourtWoodMaps(THREE) {
   const map = new THREE.CanvasTexture(diffCanvas);
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(3, 5);
+  map.repeat.set(3.2, 6.85); // 2.0m x 2.0m per tile matching surround floor strip width
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = 4;
 
@@ -596,28 +475,28 @@ function makeCampusCourtWoodMaps(THREE) {
         }
       }
 
-      const nearSideSeam = localX < 1.1 || localX > plankWScaled - 0.85;
+      const nearSideSeam = localX < 0.85 || localX > plankWScaled - 0.65;
       let nearEndSeam = false;
       for (let j = 0; j < meta.joints.length; j++) {
-        if (Math.abs(srcY - meta.joints[j]) < 2.1) {
+        if (Math.abs(srcY - meta.joints[j]) < 1.8) {
           nearEndSeam = true;
           break;
         }
       }
 
       const grainRipple =
-        Math.sin(localX * 2.3 + Math.sin(y * 0.08 + seg.grainPhase) * 1.3) * 0.055 +
-        Math.sin(localX * 4.9 + y * 0.04) * 0.028;
+        Math.sin(localX * 2.5 + Math.sin(y * 0.08 + seg.grainPhase) * 1.2) * 0.042 +
+        Math.sin(localX * 5.2 + y * 0.04) * 0.02;
 
       let h = 0.74 + grainRipple;
-      let rough = seg.sheen + grainRipple * 0.1;
+      let rough = seg.sheen + grainRipple * 0.08;
       if (nearSideSeam || nearEndSeam) {
-        h = 0.22;
-        rough = 0.84;
+        h = 0.28;
+        rough = 0.88;
       }
 
       heightData[y * size + x] = Math.max(0, Math.min(1, h));
-      const rv = Math.max(70, Math.min(228, Math.round(rough * 255)));
+      const rv = Math.max(150, Math.min(232, Math.round(rough * 255)));
       const idx = (y * size + x) * 4;
       rOut[idx] = rv;
       rOut[idx + 1] = rv;
@@ -627,11 +506,11 @@ function makeCampusCourtWoodMaps(THREE) {
   }
   rCtx.putImageData(rImg, 0, 0);
 
-  const normalMap = buildNormalTextureFromHeight(THREE, heightData, size, size, 1.9, 3, 5);
+  const normalMap = buildNormalTextureFromHeight(THREE, heightData, size, size, 1.45, 3.2, 6.85);
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.repeat.set(3, 5);
+  roughnessMap.repeat.set(3.2, 6.85);
   if (THREE.NoColorSpace !== undefined) {
     roughnessMap.colorSpace = THREE.NoColorSpace;
   }
@@ -641,48 +520,50 @@ function makeCampusCourtWoodMaps(THREE) {
 }
 
 /**
- * Procedural Campus Gymnasium warm light-wood / cream barrier panel texture.
+ * Procedural Campus Gymnasium matte collegiate vinyl A-board divider texture (2048x112).
+ * Deep collegiate forest-slate panels provide crisp white-shuttlecock contrast at net level.
  */
 function makeCampusBarrierBannerTexture(THREE) {
-  const canvas = createProceduralCanvas(512, 128);
+  const canvas = createProceduralCanvas(2048, 112);
   if (!canvas) return null;
   const ctx = canvas.getContext('2d');
+  const labels = ['CAMPUS GYM', 'COLLEGIATE OPEN', 'BADMINTON CLUB'];
+  const chevrons = ['#c69a5c', '#508a6f', '#b88b4e'];
 
-  // Warm sunlit cream & light birch paneling
-  const bg = ctx.createLinearGradient(0, 0, 0, 128);
-  bg.addColorStop(0, '#f3e8d4');
-  bg.addColorStop(0.55, '#e8d7bc');
-  bg.addColorStop(1, '#d8be98');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, 512, 128);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  for (let i = 0; i < labels.length; i++) {
+    const x = (i + 0.5) * canvas.width / 3;
+    ctx.fillStyle = i === 1 ? '#1c3429' : '#162921';
+    ctx.fillRect(Math.floor(x - 342), 0, 684, 112);
 
-  // Subtle vertical wood slat paneling
-  ctx.strokeStyle = 'rgba(138, 96, 54, 0.16)';
-  ctx.lineWidth = 1.5;
-  for (let x = 0; x < 512; x += 32) {
-    ctx.beginPath();
-    ctx.moveTo(x + 0.5, 0);
-    ctx.lineTo(x + 0.5, 128);
-    ctx.stroke();
+    ctx.fillStyle = chevrons[i];
+    for (let j = 0; j < 3; j++) {
+      const left = x - 287 + j * 17;
+      ctx.beginPath();
+      ctx.moveTo(left, 80);
+      ctx.lineTo(left + 20, 34);
+      ctx.lineTo(left + 32, 34);
+      ctx.lineTo(left + 12, 80);
+      ctx.fill();
+    }
+
+    ctx.font = 'italic 800 50px system-ui, sans-serif';
+    ctx.fillStyle = '#ddd4c1';
+    ctx.fillText(labels[i], x + 36, 60, 480);
   }
 
-  // Collegiate forest-green & warm oak accent trim stripes
-  ctx.fillStyle = '#c4905a';
-  ctx.fillRect(0, 10, 512, 6);
-  ctx.fillStyle = '#2d6a4f';
-  ctx.fillRect(0, 112, 512, 5);
-
-  ctx.fillStyle = '#4a3522';
-  ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('CAMPUS GYMNASIUM  •  CLUB MATCH', 256, 65);
+  // Subtle top/bottom warm brass-oak trim & matte vinyl panel seams
+  ctx.fillStyle = 'rgba(198, 154, 92, 0.45)';
+  ctx.fillRect(0, 6, 2048, 3);
+  ctx.fillStyle = 'rgba(80, 138, 111, 0.40)';
+  ctx.fillRect(0, 103, 2048, 3);
+  ctx.fillStyle = 'rgba(8, 14, 10, 0.22)';
+  for (let x = 0; x < 2048; x += 2048 / 12) ctx.fillRect(x, 0, 2, 112);
 
   const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.repeat.set(3, 1);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   return tex;
 }
 
@@ -802,13 +683,13 @@ function drawScoreboardCanvas(ctx, width, height, nearScore, farScore, rallyCoun
   // Panel base
   const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
   if (isNeon) {
-    bgGrad.addColorStop(0, '#07091b');
-    bgGrad.addColorStop(0.5, '#100c29');
-    bgGrad.addColorStop(1, '#060817');
+    bgGrad.addColorStop(0, '#070b14');
+    bgGrad.addColorStop(0.5, '#0c1120');
+    bgGrad.addColorStop(1, '#060912');
   } else if (isCampus) {
-    bgGrad.addColorStop(0, '#1e2c26');
-    bgGrad.addColorStop(0.5, '#24352d');
-    bgGrad.addColorStop(1, '#19241f');
+    bgGrad.addColorStop(0, '#16231d');
+    bgGrad.addColorStop(0.5, '#1c2c24');
+    bgGrad.addColorStop(1, '#121d18');
   } else {
     bgGrad.addColorStop(0, '#071122');
     bgGrad.addColorStop(0.5, '#0b182e');
@@ -819,48 +700,48 @@ function drawScoreboardCanvas(ctx, width, height, nearScore, farScore, rallyCoun
 
   // Subtle team-color ambient wash on left and right
   const leftGlow = ctx.createRadialGradient(180, 138, 12, 180, 138, 220);
-  leftGlow.addColorStop(0, isNeon ? 'rgba(34, 211, 238, 0.30)' : isCampus ? 'rgba(56, 189, 248, 0.18)' : 'rgba(14, 165, 233, 0.24)');
+  leftGlow.addColorStop(0, isNeon ? 'rgba(38, 184, 204, 0.20)' : isCampus ? 'rgba(80, 148, 124, 0.16)' : 'rgba(14, 165, 233, 0.24)');
   leftGlow.addColorStop(1, 'rgba(14, 165, 233, 0)');
   ctx.fillStyle = leftGlow;
   ctx.fillRect(0, 0, width * 0.5, height);
 
   const rightGlow = ctx.createRadialGradient(width - 180, 138, 12, width - 180, 138, 220);
-  rightGlow.addColorStop(0, isNeon ? 'rgba(236, 72, 153, 0.30)' : isCampus ? 'rgba(251, 146, 60, 0.20)' : 'rgba(244, 63, 94, 0.24)');
+  rightGlow.addColorStop(0, isNeon ? 'rgba(199, 58, 116, 0.20)' : isCampus ? 'rgba(202, 152, 86, 0.16)' : 'rgba(244, 63, 94, 0.24)');
   rightGlow.addColorStop(1, 'rgba(244, 63, 94, 0)');
   ctx.fillStyle = rightGlow;
   ctx.fillRect(width * 0.5, 0, width * 0.5, height);
 
   // Outer frame border
   ctx.strokeStyle = isNeon
-    ? 'rgba(34, 211, 238, 0.85)'
+    ? 'rgba(41, 184, 204, 0.65)'
     : isCampus
-      ? 'rgba(234, 188, 114, 0.78)'
+      ? 'rgba(204, 162, 98, 0.62)'
       : 'rgba(56, 189, 248, 0.65)';
   ctx.lineWidth = 4;
   ctx.strokeRect(8, 8, width - 16, height - 16);
 
   // Top header bar
   ctx.fillStyle = isNeon
-    ? 'rgba(22, 15, 52, 0.9)'
+    ? 'rgba(15, 20, 36, 0.92)'
     : isCampus
-      ? 'rgba(56, 42, 28, 0.86)'
+      ? 'rgba(34, 46, 38, 0.9)'
       : 'rgba(15, 34, 58, 0.85)';
   ctx.fillRect(12, 12, width - 24, 38);
-  ctx.fillStyle = isNeon ? '#67e8f9' : isCampus ? '#fde68a' : '#7dd3fc';
+  ctx.fillStyle = isNeon ? '#8edae6' : isCampus ? '#e8cfa0' : '#7dd3fc';
   ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const headerTitle = isNeon
-    ? 'TOKYO NIGHT  •  NEON ARENA'
+    ? 'TOKYO NIGHT  •  ARIAKE ARENA'
     : isCampus
-      ? 'CAMPUS GYMNASIUM  •  CLUB MATCH'
+      ? 'CAMPUS GYMNASIUM  •  COLLEGIATE OPEN'
       : 'SHUTTLE BLADE  •  CHAMPIONSHIP ARENA';
   ctx.fillText(headerTitle, width * 0.5, 31);
 
   // Left & Right team accent sidebars
-  ctx.fillStyle = isNeon ? '#22d3ee' : '#0ea5e9';
+  ctx.fillStyle = isNeon ? '#29b8cc' : isCampus ? '#4c8e74' : '#0ea5e9';
   ctx.fillRect(22, 64, 10, 146);
-  ctx.fillStyle = isNeon ? '#ec4899' : '#f43f5e';
+  ctx.fillStyle = isNeon ? '#c73a74' : isCampus ? '#c69554' : '#f43f5e';
   ctx.fillRect(width - 32, 64, 10, 146);
 
   // Team Labels
@@ -868,23 +749,23 @@ function drawScoreboardCanvas(ctx, width, height, nearScore, farScore, rallyCoun
   ctx.textBaseline = 'middle';
 
   ctx.textAlign = 'left';
-  ctx.fillStyle = isNeon ? '#67e8f9' : '#38bdf8';
+  ctx.fillStyle = isNeon ? '#6dd3e2' : isCampus ? '#93c8b2' : '#38bdf8';
   ctx.fillText('NEAR', 56, 124);
 
   ctx.textAlign = 'right';
-  ctx.fillStyle = isNeon ? '#f472b6' : '#fb7185';
+  ctx.fillStyle = isNeon ? '#dd6c9b' : isCampus ? '#dfba84' : '#fb7185';
   ctx.fillText('FAR', width - 56, 124);
 
   // Large high-contrast LED Score Digits ("NEAR 0 - 0 FAR")
   ctx.font = '900 98px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
 
-  ctx.shadowColor = isNeon ? 'rgba(34, 211, 238, 0.72)' : 'rgba(56, 189, 248, 0.55)';
-  ctx.shadowBlur = 16;
-  ctx.fillStyle = isCampus ? '#fffbeb' : '#f8fafc';
+  ctx.shadowColor = isNeon ? 'rgba(41, 184, 204, 0.42)' : 'rgba(56, 189, 248, 0.45)';
+  ctx.shadowBlur = isNeon ? 8 : 12;
+  ctx.fillStyle = isCampus ? '#f6efe0' : '#f4f8fb';
   ctx.fillText(String(nearScore), width * 0.365, 126);
 
-  ctx.shadowColor = isNeon ? 'rgba(236, 72, 153, 0.72)' : 'rgba(244, 63, 94, 0.55)';
+  ctx.shadowColor = isNeon ? 'rgba(199, 58, 116, 0.42)' : 'rgba(244, 63, 94, 0.45)';
   ctx.fillText(String(farScore), width * 0.635, 126);
 
   // Center dash divider
@@ -965,6 +846,8 @@ function buildOfficials(THREE) {
   const metal = new THREE.MeshStandardMaterial({ color: 0x98a7b1, metalness: 0.58, roughness: 0.39 });
   const cushion = new THREE.MeshStandardMaterial({ color: 0x173456, roughness: 0.82 });
   const trim = new THREE.MeshStandardMaterial({ color: 0x142233, roughness: 0.61 });
+  const displayMat = new THREE.MeshBasicMaterial({ color: 0x447487 });
+  officials.userData.materials = { metal, cushion, trim, displayMat };
   const box = new THREE.BoxGeometry();
   const tube = new THREE.CylinderGeometry(1, 1, 1, 10);
   // Local +X faces the net. The front legs also serve as ladder rails.
@@ -1000,8 +883,7 @@ function buildOfficials(THREE) {
       fittings.push([0.34, 1.89, 0, 0.27, 0.04, 0.62]); // scoring desk
       fittings.push([0.39, 1.975, 0, 0.028, 0.17, 0.27, 0, 0, -0.35]);
       fittings.push([0.37, 2.057, 0, 0.12, 0.015, 0.29]); // display hood
-      const display = new THREE.Mesh(new THREE.PlaneGeometry(0.235, 0.128),
-        new THREE.MeshBasicMaterial({ color: 0x447487 }));
+      const display = new THREE.Mesh(new THREE.PlaneGeometry(0.235, 0.128), displayMat);
       display.rotation.order = 'ZYX';
       display.rotation.set(0, -Math.PI / 2, -0.35);
       display.position.set(0.374, 1.981, 0);
@@ -1025,6 +907,7 @@ function buildBroadcastRig(THREE) {
   const steel = new THREE.MeshStandardMaterial({ color: 0x19222d, metalness: 0.46, roughness: 0.71 });
   const white = 0xfff7ed; // 5600 K after broadcast white balance
   const lens = new THREE.MeshBasicMaterial({ color: white, toneMapped: false });
+  rig.userData.materials = { steel, lens };
   const box = new THREE.BoxGeometry();
   const rafters = [[0, 13.65, 0, 42, 0.22, 39]];
   for (const z of [-14, -9.3, -4.65, 0, 4.65, 9.3, 14]) {
@@ -1750,15 +1633,15 @@ export function buildCourtScene(THREE = DefaultTHREE) {
   const rightArmInstanced = new THREE.InstancedMesh(armGeo, armMat, audienceCount);
   rightArmInstanced.frustumCulled = false;
 
-  function setAudienceColors(isOpen) {
+  function setAudienceColors(themeId) {
+    const desat = themeId === 'neon' ? 0.80 : themeId === 'campus' ? 0.58 : 0.75;
+    const scalar = themeId === 'neon' ? 0.14 : themeId === 'campus' ? 0.36 : 0.16;
     const color = new THREE.Color();
     const grey = new THREE.Color();
     const shade = (hex) => {
       color.setHex(hex);
-      if (isOpen) {
-        const luminance = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-        color.lerp(grey.setScalar(luminance), 0.75);
-      }
+      const luminance = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+      color.lerp(grey.setScalar(luminance), desat);
       return color;
     };
     for (let i = 0; i < audienceCount; i++) {
@@ -1769,7 +1652,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
       headInstanced.setColorAt(i, shade(sp.skinColor));
     }
     for (const part of [torsoInstanced, headInstanced, leftArmInstanced, rightArmInstanced]) {
-      part.material.color.setScalar(isOpen ? 0.16 : 1);
+      part.material.color.setScalar(scalar);
       part.instanceColor.needsUpdate = true;
     }
   }
@@ -2111,80 +1994,86 @@ export function buildCourtScene(THREE = DefaultTHREE) {
   group.addEventListener('added', () => matchHostLights(group, broadcastRig));
 
   // 10. Theme-Specific Atmospheric Accents (toggled in place, zero scene rebuild)
-  // 10A. Tokyo Neon Night architectural neon tubes & court perimeter rails
+  // 10A. Tokyo Night architectural recessed column LED strips & subtle upper-wall fascia
   const neonAccentGroup = new THREE.Group();
   neonAccentGroup.name = 'NeonThemeAccents';
   neonAccentGroup.visible = false;
 
+  const neonHousingMat = new THREE.MeshStandardMaterial({
+    color: 0x0b101b,
+    roughness: 0.62,
+    metalness: 0.45,
+  });
   const neonCyanTubeMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee,
+    color: 0x26b7cc,
     transparent: true,
-    opacity: 0.92,
+    opacity: 0.72,
   });
   const neonMagentaTubeMat = new THREE.MeshBasicMaterial({
-    color: 0xf472b6,
+    color: 0xc43b78,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.68,
+  });
+  const neonFarCyanMat = new THREE.MeshBasicMaterial({
+    color: 0x1e8fa3,
+    transparent: true,
+    opacity: 0.42,
+  });
+  const neonFarMagentaMat = new THREE.MeshBasicMaterial({
+    color: 0x9c3062,
+    transparent: true,
+    opacity: 0.34,
   });
 
-  // Vertical neon strips mounted along the inner face of stadium pillars
-  const pillarNeonGeo = new THREE.BoxGeometry(0.08, 10.4, 0.08);
+  // Slim recessed vertical LED diffusers mounted along the inner face of stadium pillars
+  const pillarChannelGeo = new THREE.BoxGeometry(0.085, 9.75, 0.11);
+  const pillarNeonGeo = new THREE.BoxGeometry(0.042, 9.5, 0.045);
   const neonPillarZ = [-11.5, -4.0, 3.5, 11.0];
   for (const sideSign of [-1, 1]) {
     for (let i = 0; i < neonPillarZ.length; i++) {
+      const channel = new THREE.Mesh(pillarChannelGeo, neonHousingMat);
+      channel.position.set(sideSign * 13.42, 5.75, neonPillarZ[i]);
+      neonAccentGroup.add(channel);
+
       const strip = new THREE.Mesh(
         pillarNeonGeo,
         i % 2 === 0 ? neonCyanTubeMat : neonMagentaTubeMat
       );
-      strip.position.set(sideSign * 13.38, 5.8, neonPillarZ[i]);
+      strip.position.set(sideSign * 13.385, 5.75, neonPillarZ[i]);
       neonAccentGroup.add(strip);
     }
   }
 
-  // Far-wall cyber neon accent rails framing the arena upper band
+  // Subtle far-wall upper architectural LED lines well above shuttle flight line
   const farNeonTop = new THREE.Mesh(
-    new THREE.BoxGeometry(30, 0.08, 0.08),
-    neonCyanTubeMat
+    new THREE.BoxGeometry(30, 0.055, 0.06),
+    neonFarCyanMat
   );
-  farNeonTop.position.set(0, 6.45, -18.85);
+  farNeonTop.position.set(0, 6.25, -18.88);
   neonAccentGroup.add(farNeonTop);
 
   const farNeonUpper = new THREE.Mesh(
-    new THREE.BoxGeometry(24, 0.065, 0.08),
-    neonMagentaTubeMat
+    new THREE.BoxGeometry(24, 0.048, 0.06),
+    neonFarMagentaMat
   );
-  farNeonUpper.position.set(0, 7.65, -18.85);
+  farNeonUpper.position.set(0, 7.45, -18.88);
   neonAccentGroup.add(farNeonUpper);
-
-  // Subtle luminous cyber rail framing outer edge of the court mat
-  const neonBorderSideGeo = new THREE.BoxGeometry(0.045, 0.014, 16.56);
-  const neonBorderEndGeo = new THREE.BoxGeometry(8.66, 0.014, 0.045);
-  for (const sideSign of [-1, 1]) {
-    const sideRail = new THREE.Mesh(neonBorderSideGeo, neonMagentaTubeMat);
-    sideRail.position.set(sideSign * 4.33, 0.004, 0);
-    neonAccentGroup.add(sideRail);
-  }
-  for (const endSign of [-1, 1]) {
-    const endRail = new THREE.Mesh(neonBorderEndGeo, neonCyanTubeMat);
-    endRail.position.set(0, 0.004, endSign * 8.28);
-    neonAccentGroup.add(endRail);
-  }
   group.add(neonAccentGroup);
 
-  // 10B. Campus Gymnasium afternoon clerestory windows & diagonal warm sunbeams
+  // 10B. Campus Gymnasium afternoon clerestory windows & delicate natural sunbeams
   const campusSunGroup = new THREE.Group();
   campusSunGroup.name = 'CampusSunAccents';
   campusSunGroup.visible = false;
 
   const windowGlassMat = new THREE.MeshBasicMaterial({
-    color: 0xfff0c7,
+    color: 0xf2dfb8,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.54,
   });
   const windowFrameMat = new THREE.MeshStandardMaterial({
-    color: 0x724f32,
-    roughness: 0.72,
-    metalness: 0.06,
+    color: 0x4e3927,
+    roughness: 0.78,
+    metalness: 0.04,
   });
 
   const addClerestoryWindow = (x, y, z, width, height, rotY) => {
@@ -2256,11 +2145,12 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     campusSunBeams.push({ mat: coneMat, baseOpacity, phase });
   };
 
-  addSunShaft(-12.9, 8.7, -8.2, -2.2, 0.2, -5.8, 2.55, 13.8, 0.115, 0.3);
-  addSunShaft(-12.9, 8.7, -2.5, -1.6, 0.2, -0.4, 2.75, 14.0, 0.12, 1.7);
-  addSunShaft(-12.9, 8.7, 3.2, -1.8, 0.2, 4.8, 2.6, 13.8, 0.105, 3.1);
-  addSunShaft(-11.8, 8.8, -18.5, -5.2, 0.8, -9.8, 2.6, 12.6, 0.095, 4.4);
-  addSunShaft(-5.8, 8.8, -18.5, 0.8, 0.8, -9.4, 2.65, 12.8, 0.095, 5.6);
+  // Soft afternoon daylight shafts kept intentionally subtle so they never wash out shuttle visibility
+  addSunShaft(-12.9, 8.7, -8.2, -2.2, 0.2, -5.8, 2.55, 13.8, 0.028, 0.3);
+  addSunShaft(-12.9, 8.7, -2.5, -1.6, 0.2, -0.4, 2.75, 14.0, 0.032, 1.7);
+  addSunShaft(-12.9, 8.7, 3.2, -1.8, 0.2, 4.8, 2.6, 13.8, 0.026, 3.1);
+  addSunShaft(-11.8, 8.8, -18.5, -5.2, 0.8, -9.8, 2.6, 12.6, 0.024, 4.4);
+  addSunShaft(-5.8, 8.8, -18.5, 0.8, 0.8, -9.4, 2.65, 12.8, 0.024, 5.6);
   group.add(campusSunGroup);
 
   // --- Theme Switching (Instant, In-Place, Zero Material/Texture Leaks) ---
@@ -2270,6 +2160,9 @@ export function buildCourtScene(THREE = DefaultTHREE) {
       courtMap: courtMaps.map,
       courtNormal: null,
       courtRough: courtMaps.grain,
+      apronMap: null,
+      apronNormal: null,
+      apronRough: courtMaps.grain,
       floorMap: null,
       floorNormal: null,
       floorRough: floorGrain,
@@ -2279,16 +2172,28 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     campus: null,
   };
 
+  function cloneRepeatTexture(tex, rx, ry) {
+    if (!tex) return null;
+    const cloned = tex.clone();
+    cloned.repeat.set(rx, ry);
+    cloned.needsUpdate = true;
+    return cloned;
+  }
+
   function getOrCreateThemeTextures(themeId) {
     if (themeTextures[themeId]) return themeTextures[themeId];
     if (themeId === 'neon') {
+      // Share fine-grain anti-slip PVC embossing so neon court matches BWF tournament realism.
       themeTextures.neon = {
-        courtMap: makeNeonCourtMap(THREE),
+        courtMap: courtMaps.map,
         courtNormal: null,
         courtRough: courtMaps.grain,
-        floorMap: makeNeonFloorMap(THREE),
+        apronMap: null,
+        apronNormal: null,
+        apronRough: courtMaps.grain,
+        floorMap: null,
         floorNormal: null,
-        floorRough: null,
+        floorRough: floorGrain,
         bannerTex: makeNeonBarrierBannerTexture(THREE),
       };
       return themeTextures.neon;
@@ -2300,6 +2205,9 @@ export function buildCourtScene(THREE = DefaultTHREE) {
         courtMap: campusCourt.map,
         courtNormal: campusCourt.normalMap,
         courtRough: campusCourt.roughnessMap,
+        apronMap: cloneRepeatTexture(campusCourt.map, 4.28, 8.23),
+        apronNormal: cloneRepeatTexture(campusCourt.normalMap, 4.28, 8.23),
+        apronRough: cloneRepeatTexture(campusCourt.roughnessMap, 4.28, 8.23),
         floorMap: woodMaps.map,
         floorNormal: woodMaps.normalMap,
         floorRough: woodMaps.roughnessMap,
@@ -2314,250 +2222,264 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     return COURT_THEMES.includes(themeId) ? themeId : 'open';
   }
 
-  const neonBeamColors = [0x22d3ee, 0xe879f9, 0x38bdf8, 0xf472b6, 0x22d3ee, 0xe879f9, 0x22d3ee, 0xf472b6];
-  const neonBeamOpacities = [0.13, 0.125, 0.118, 0.115, 0.108, 0.105, 0.135, 0.135];
-  const campusBeamColors = [0xffe7ba, 0xffe7ba, 0xffecc6, 0xffecc6, 0xffe7ba, 0xffe7ba, 0xffe0a3, 0xffe0a3];
-  const campusBeamOpacities = [0.062, 0.056, 0.058, 0.052, 0.052, 0.048, 0.065, 0.062];
-
   function applyTheme(themeId) {
     const id = normalizeThemeId(themeId);
     const tex = getOrCreateThemeTextures(id);
     currentTheme = id;
 
-    const isOpen = id === 'open';
-    broadcastRig.visible = officials.visible = isOpen;
-    lightsGroup.visible = !isOpen;
-    setAudienceColors(isOpen);
-    sbScreenMat.color.setHex(sbTex ? (isOpen ? 0xbfc8cd : 0xffffff) : 0x0b182e);
-    boardFaceMat.roughness = isOpen ? 0.82 : 0.38;
-    boardFaceMat.metalness = isOpen ? 0 : 0.12;
-    boardFaceMat.emissiveMap = isOpen ? tex.bannerTex : null;
-    arenaFloorMat.bumpMap = isOpen ? floorGrain : null;
-    courtMat.bumpMap = apronMat.bumpMap = id === 'campus' ? null : courtMaps.grain;
-    // 1. Floor & Court Surface Maps
+    const isCampus = id === 'campus';
+    const isNeon = id === 'neon';
+    const hasLedBoards = !isCampus;
+
+    // All three themes share the v1.6 realistic broadcast gantry and tournament officials.
+    broadcastRig.visible = true;
+    officials.visible = true;
+    lightsGroup.visible = false;
+    setAudienceColors(id);
+
+    // Match overhead gantry & umpire chair finishes to each venue
+    const rigMats = broadcastRig.userData.materials;
+    if (rigMats) {
+      rigMats.steel.color.setHex(isNeon ? 0x101420 : isCampus ? 0x3b3127 : 0x19222d);
+      rigMats.lens.color.setHex(isNeon ? 0xedf5ff : isCampus ? 0xfff0d4 : 0xfff7ed);
+    }
+    const offMats = officials.userData.materials;
+    if (offMats) {
+      offMats.metal.color.setHex(isNeon ? 0x6f7f91 : isCampus ? 0x8e928c : 0x98a7b1);
+      offMats.cushion.color.setHex(isNeon ? 0x141d2e : isCampus ? 0x243b30 : 0x173456);
+      offMats.trim.color.setHex(isNeon ? 0x0e1422 : isCampus ? 0x232422 : 0x142233);
+      offMats.displayMat.color.setHex(isNeon ? 0x2d8a9c : isCampus ? 0x4b7464 : 0x447487);
+    }
+
+    sbScreenMat.color.setHex(
+      sbTex ? (isNeon ? 0xbac4ce : isCampus ? 0xbfc4bc : 0xbfc8cd) : 0x0b182e
+    );
+
+    // 1. Floor, Apron & Court Surface Maps
     arenaFloorMat.map = tex.floorMap;
     arenaFloorMat.normalMap = tex.floorNormal;
     arenaFloorMat.roughnessMap = tex.floorRough;
+    arenaFloorMat.bumpMap = isCampus ? null : floorGrain;
     arenaFloorMat.needsUpdate = true;
 
     courtMat.map = tex.courtMap;
     courtMat.normalMap = tex.courtNormal;
     courtMat.roughnessMap = tex.courtRough;
+    courtMat.bumpMap = isCampus ? null : courtMaps.grain;
     courtMat.needsUpdate = true;
 
-    apronMat.normalMap = tex.courtNormal;
-    apronMat.roughnessMap = tex.courtRough;
+    apronMat.map = tex.apronMap;
+    apronMat.normalMap = tex.apronNormal;
+    apronMat.roughnessMap = tex.apronRough;
+    apronMat.bumpMap = isCampus ? null : courtMaps.grain;
     apronMat.needsUpdate = true;
 
     boardFaceMat.map = tex.bannerTex;
+    boardFaceMat.emissiveMap = hasLedBoards ? tex.bannerTex : null;
+    boardFaceMat.roughness = isCampus ? 0.88 : isNeon ? 0.80 : 0.82;
+    boardFaceMat.metalness = 0;
     boardFaceMat.needsUpdate = true;
 
-    if (id === 'neon') {
-      // --- Tokyo Neon Night Arena ---
-      arenaFloorMat.color.setHex(tex.floorMap ? 0xdbeafe : 0x090e1f);
-      arenaFloorMat.normalScale.set(0.35, 0.35);
-      arenaFloorMat.roughness = 0.56;
-      arenaFloorMat.metalness = 0.24;
+    if (isNeon) {
+      // --- 'neon': Realistic Tokyo Night E-Sports / Tournament Pro Arena ---
+      arenaFloorMat.color.setHex(0x0b111b);
+      arenaFloorMat.roughness = 0.95;
+      arenaFloorMat.metalness = 0.02;
 
-      borderMat.color.setHex(0x111c36);
-      borderMat.roughness = 0.32;
-      borderMat.metalness = 0.62;
+      borderMat.color.setHex(0x101824);
+      borderMat.roughness = 0.86;
+      borderMat.metalness = 0.06;
 
-      apronMat.color.setHex(0x0c1429);
-      apronMat.emissive.setHex(0x0a1936);
-      apronMat.emissiveIntensity = 0.28;
-      apronMat.roughness = 0.72;
+      apronMat.color.setHex(0x0e2028);
+      apronMat.emissive.setHex(0x000000);
+      apronMat.emissiveIntensity = 0;
+      apronMat.roughness = 0.95;
+      apronMat.metalness = 0;
 
-      courtMat.color.setHex(tex.courtMap ? 0xffffff : 0x0d182f);
-      courtMat.normalScale.set(0.24, 0.24);
-      courtMat.roughness = 0.7;
-      courtMat.metalness = 0.08;
-      courtMat.emissive.setHex(0x07142b);
-      courtMat.emissiveIntensity = 0.26;
+      // Deep charcoal-teal anti-slip matte PVC playing surface (extreme contrast for white shuttle)
+      courtMat.color.setHex(0x142f39);
+      courtMat.roughness = 0.92;
+      courtMat.metalness = 0;
+      courtMat.emissive.setHex(0x000000);
+      courtMat.emissiveIntensity = 0;
 
-      // Cyber cyan outer lines + electric magenta inner service lines
-      lineMat.color.setHex(0x7ff5ff);
-      lineMat.emissive.setHex(0x06b6d4);
-      lineMat.emissiveIntensity = 0.92;
-      lineMat.roughness = 0.24;
+      // Crisp tournament cool-white court tape (zero cheap glowing neon lines)
+      lineMat.color.setHex(0xf4f9fc);
+      lineMat.emissive.setHex(0x263842);
+      lineMat.emissiveIntensity = 0.24;
+      lineMat.roughness = 0.78;
+      lineMat.metalness = 0;
 
-      innerLineMat.color.setHex(0xff9ee0);
-      innerLineMat.emissive.setHex(0xdb2777);
-      innerLineMat.emissiveIntensity = 0.88;
-      innerLineMat.roughness = 0.24;
+      innerLineMat.color.setHex(0xe5f0f5);
+      innerLineMat.emissive.setHex(0x20303a);
+      innerLineMat.emissiveIntensity = 0.20;
+      innerLineMat.roughness = 0.80;
+      innerLineMat.metalness = 0;
 
-      netShadowMat.color.setHex(0x38bdf8);
-      netShadowMat.opacity = 0.36;
+      netShadowMat.color.setHex(0x06141a);
+      netShadowMat.opacity = 0.22;
 
-      postMat.color.setHex(0x181f36);
-      postBaseMat.color.setHex(0x0e1326);
-      postAccentMat.color.setHex(0xf472b6);
-      postAccentMat.emissive.setHex(0xe81cff);
-      postAccentMat.emissiveIntensity = 1.1;
+      postMat.color.setHex(0x1b2330);
+      postBaseMat.color.setHex(0x101622);
+      postAccentMat.color.setHex(0x1b96ab);
+      postAccentMat.emissive.setHex(0x0e5e6e);
+      postAccentMat.emissiveIntensity = 0.35;
 
-      netMat.color.setHex(0xe8f9ff);
-      netMat.opacity = 0.9;
-      tapeMat.color.setHex(0xf8feff);
-      tapeMat.emissive.setHex(0x22d3ee);
-      tapeMat.emissiveIntensity = 0.48;
+      netMat.color.setHex(0xedf5fa);
+      netMat.opacity = 0.88;
+      tapeMat.color.setHex(0xf6fafc);
+      tapeMat.emissive.setHex(0x2b3c4a);
+      tapeMat.emissiveIntensity = 0.24;
 
-      boardBodyMat.color.setHex(0x0d1024);
-      boardFaceMat.color.setHex(tex.bannerTex ? 0xffffff : 0x10142c);
-      boardFaceMat.emissive.setHex(0x130c2e);
+      // Physical dark LED cabinet perimeter boards with restrained cyan/magenta LED rail trim
+      boardBodyMat.color.setHex(0x0b101a);
+      boardFaceMat.color.setHex(tex.bannerTex ? 0xaab4c0 : 0x101624);
+      boardFaceMat.emissive.setHex(tex.bannerTex ? 0xffffff : 0x0e1422);
       boardFaceMat.emissiveIntensity = 0.62;
-      boardCapMat.color.setHex(0x1f2547);
+      boardCapMat.color.setHex(0x1c2536);
 
-      accentStripMat.color.setHex(0x22d3ee);
-      accentStripMat.emissive.setHex(0x06b6d4);
-      accentStripMat.emissiveIntensity = 1.45;
-      emeraldStripMat.color.setHex(0xf472b6);
-      emeraldStripMat.emissive.setHex(0xdb2777);
-      emeraldStripMat.emissiveIntensity = 1.38;
+      accentStripMat.color.setHex(0x25b2c7);
+      accentStripMat.emissive.setHex(0x127b8f);
+      accentStripMat.emissiveIntensity = 0.62;
+      accentStripMat.roughness = 0.32;
+      emeraldStripMat.color.setHex(0xc23c77);
+      emeraldStripMat.emissive.setHex(0x871f4e);
+      emeraldStripMat.emissiveIntensity = 0.56;
+      emeraldStripMat.roughness = 0.32;
 
-      tierMat.color.setHex(0x0b0e1e);
-      seatBankMat.color.setHex(0x151936);
-      seatHighlightMat.color.setHex(0x21183d);
-      handrailMat.color.setHex(0x7dd3fc);
-      aisleGlowMat.color.setHex(0xf472b6);
-      aisleGlowMat.opacity = 0.78;
-      pillarMat.color.setHex(0x11152c);
-      backWallMat.color.setHex(0x060816);
-      fasciaStripMat.color.setHex(0xe879f9);
-      fasciaStripMat.opacity = 0.88;
+      // Moody dark stadium stands & subtle architectural cyan/magenta accents
+      tierMat.color.setHex(0x0a0e16);
+      seatBankMat.color.setHex(0x141a26);
+      seatHighlightMat.color.setHex(0x191d2d);
+      handrailMat.color.setHex(0x455264);
+      aisleGlowMat.color.setHex(0x2299ad);
+      aisleGlowMat.opacity = 0.42;
+      pillarMat.color.setHex(0x0e131e);
+      backWallMat.color.setHex(0x050810);
+      fasciaStripMat.color.setHex(0xb83b72);
+      fasciaStripMat.opacity = 0.40;
 
-      sbHousingMat.color.setHex(0x0b0f22);
-      sbBezelAccentMat.color.setHex(0x22d3ee);
-      sbBezelAccentMat.emissive.setHex(0x06b6d4);
-      sbBezelAccentMat.emissiveIntensity = 1.25;
-
-      trussMat.color.setHex(0x12162b);
-      fixtureHousingMat.color.setHex(0x0c1022);
-      ledStripMat.color.setHex(0xa5f3fc);
-      ledGlowMat.color.setHex(0xe879f9);
-      ledGlowMat.opacity = 0.52;
-
-      for (let i = 0; i < volumetricBeams.length; i++) {
-        volumetricBeams[i].mat.color.setHex(neonBeamColors[i] ?? 0x22d3ee);
-        volumetricBeams[i].baseOpacity = neonBeamOpacities[i] ?? 0.12;
-      }
+      sbHousingMat.color.setHex(0x0e131e);
+      sbBezelAccentMat.color.setHex(0x249fb3);
+      sbBezelAccentMat.emissive.setHex(0x13697a);
+      sbBezelAccentMat.emissiveIntensity = 0.38;
 
       neonAccentGroup.visible = true;
       campusSunGroup.visible = false;
-    } else if (id === 'campus') {
-      // --- Campus Wooden Gymnasium (Sunlit Afternoon) ---
-      arenaFloorMat.color.setHex(tex.floorMap ? 0xdec09a : 0xa57449);
-      arenaFloorMat.normalScale.set(0.42, 0.42);
-      arenaFloorMat.roughness = 0.78;
-      arenaFloorMat.metalness = 0.04;
+    } else if (isCampus) {
+      // --- 'campus': Realistic Collegiate Maple Hardwood Gymnasium ---
+      arenaFloorMat.color.setHex(tex.floorMap ? 0xc4aa8e : 0x7d5432);
+      arenaFloorMat.normalScale.set(0.28, 0.28);
+      arenaFloorMat.roughness = 0.94;
+      arenaFloorMat.metalness = 0;
 
-      borderMat.color.setHex(0x6e4a2b);
-      borderMat.roughness = 0.65;
-      borderMat.metalness = 0.08;
+      borderMat.color.setHex(0x4d3623);
+      borderMat.roughness = 0.78;
+      borderMat.metalness = 0;
 
-      apronMat.color.setHex(0x9a6b3e);
-      apronMat.emissive.setHex(0x291808);
-      apronMat.emissiveIntensity = 0.1;
-      apronMat.roughness = 0.68;
+      apronMat.color.setHex(tex.apronMap ? 0xd6bfa2 : 0x8b5d36);
+      apronMat.normalScale.set(0.22, 0.22);
+      apronMat.emissive.setHex(0x000000);
+      apronMat.emissiveIntensity = 0;
+      apronMat.roughness = 0.92;
+      apronMat.metalness = 0;
 
-      courtMat.color.setHex(tex.courtMap ? 0xf6e6d0 : 0xb47d47);
-      courtMat.normalScale.set(0.32, 0.32);
-      courtMat.roughness = 0.64;
-      courtMat.metalness = 0.04;
-      courtMat.emissive.setHex(0x241508);
-      courtMat.emissiveIntensity = 0.09;
+      // Authentic satin-matte maple hardwood playing court (zero glare, strong white shuttle contrast)
+      courtMat.color.setHex(tex.courtMap ? 0xebd9c3 : 0x96643a);
+      courtMat.normalScale.set(0.20, 0.20);
+      courtMat.roughness = 0.88;
+      courtMat.metalness = 0;
+      courtMat.emissive.setHex(0x000000);
+      courtMat.emissiveIntensity = 0;
 
-      // Crisp warm cream-ivory gym lines
-      lineMat.color.setHex(0xfff9ea);
-      lineMat.emissive.setHex(0x4d3f28);
-      lineMat.emissiveIntensity = 0.34;
-      lineMat.roughness = 0.42;
-
-      innerLineMat.color.setHex(0xfff9ea);
-      innerLineMat.emissive.setHex(0x4d3f28);
-      innerLineMat.emissiveIntensity = 0.34;
-      innerLineMat.roughness = 0.42;
-
-      netShadowMat.color.setHex(0x52341a);
-      netShadowMat.opacity = 0.38;
-
-      postMat.color.setHex(0x3a4752);
-      postBaseMat.color.setHex(0x2e363d);
-      postAccentMat.color.setHex(0xd97706);
-      postAccentMat.emissive.setHex(0x92400e);
-      postAccentMat.emissiveIntensity = 0.25;
-
-      netMat.color.setHex(0xf6f1e7);
-      netMat.opacity = 0.9;
-      tapeMat.color.setHex(0xfffcf5);
-      tapeMat.emissive.setHex(0x4d4332);
-      tapeMat.emissiveIntensity = 0.24;
-
-      boardBodyMat.color.setHex(0xdcc7a8);
-      boardFaceMat.color.setHex(tex.bannerTex ? 0xffffff : 0xe8d7bc);
-      boardFaceMat.emissive.setHex(0x2a1f12);
-      boardFaceMat.emissiveIntensity = 0.14;
-      boardCapMat.color.setHex(0xbc8c5b);
-
-      accentStripMat.color.setHex(0xf5e9d3);
-      accentStripMat.emissive.setHex(0x8c6d42);
-      accentStripMat.emissiveIntensity = 0.22;
-      emeraldStripMat.color.setHex(0xe8d4b4);
-      emeraldStripMat.emissive.setHex(0x7c5d36);
-      emeraldStripMat.emissiveIntensity = 0.2;
-
-      tierMat.color.setHex(0x6d5037);
-      seatBankMat.color.setHex(0xa87c52);
-      seatHighlightMat.color.setHex(0x946b45);
-      handrailMat.color.setHex(0xd6cfc2);
-      aisleGlowMat.color.setHex(0xf59e0b);
-      aisleGlowMat.opacity = 0.42;
-      pillarMat.color.setHex(0x7a5c41);
-      // Warm muted cedar-taupe upper wall keeps white shuttlecock clearly readable
-      backWallMat.color.setHex(0x473d33);
-      fasciaStripMat.color.setHex(0xd9a05b);
-      fasciaStripMat.opacity = 0.65;
-
-      sbHousingMat.color.setHex(0x3a2d21);
-      sbBezelAccentMat.color.setHex(0xe6b873);
-      sbBezelAccentMat.emissive.setHex(0x9c6d2c);
-      sbBezelAccentMat.emissiveIntensity = 0.35;
-
-      trussMat.color.setHex(0x5c4736);
-      fixtureHousingMat.color.setHex(0x48382b);
-      ledStripMat.color.setHex(0xfff6e0);
-      ledGlowMat.color.setHex(0xffdfa3);
-      ledGlowMat.opacity = 0.28;
-
-      for (let i = 0; i < volumetricBeams.length; i++) {
-        volumetricBeams[i].mat.color.setHex(campusBeamColors[i] ?? 0xffe7ba);
-        volumetricBeams[i].baseOpacity = campusBeamOpacities[i] ?? 0.055;
+      // Crisp painted matte white gymnasium court lines
+      for (const paint of [lineMat, innerLineMat]) {
+        paint.color.setHex(0xf8faf6);
+        paint.emissive.setHex(0x2e2d28);
+        paint.emissiveIntensity = 0.16;
+        paint.roughness = 0.72;
+        paint.metalness = 0;
       }
+
+      netShadowMat.color.setHex(0x3d2612);
+      netShadowMat.opacity = 0.24;
+
+      postMat.color.setHex(0x2f3a44);
+      postBaseMat.color.setHex(0x22282e);
+      postAccentMat.color.setHex(0xb47b32);
+      postAccentMat.emissive.setHex(0x6b4514);
+      postAccentMat.emissiveIntensity = 0.16;
+
+      netMat.color.setHex(0xf3f0e8);
+      netMat.opacity = 0.89;
+      tapeMat.color.setHex(0xfcfaf4);
+      tapeMat.emissive.setHex(0x3b362d);
+      tapeMat.emissiveIntensity = 0.20;
+
+      // Non-emissive matte collegiate forest-slate vinyl A-board dividers
+      boardBodyMat.color.setHex(0x1b2822);
+      boardFaceMat.color.setHex(tex.bannerTex ? 0xd2d6d0 : 0x1c3429);
+      boardFaceMat.emissive.setHex(0x000000);
+      boardFaceMat.emissiveIntensity = 0;
+      boardCapMat.color.setHex(0x3a4a40);
+
+      accentStripMat.color.setHex(0x8f6b43);
+      accentStripMat.emissive.setHex(0x1a120a);
+      accentStripMat.emissiveIntensity = 0.06;
+      accentStripMat.roughness = 0.72;
+      emeraldStripMat.color.setHex(0x2c5240);
+      emeraldStripMat.emissive.setHex(0x0a1610);
+      emeraldStripMat.emissiveIntensity = 0.06;
+      emeraldStripMat.roughness = 0.72;
+
+      // Warm walnut bleachers & deep charcoal-umber upper gym wall keep white shuttle sharp
+      tierMat.color.setHex(0x2e241b);
+      seatBankMat.color.setHex(0x4b3828);
+      seatHighlightMat.color.setHex(0x3f2f21);
+      handrailMat.color.setHex(0x7b756c);
+      aisleGlowMat.color.setHex(0xd49b4a);
+      aisleGlowMat.opacity = 0.26;
+      pillarMat.color.setHex(0x382c21);
+      backWallMat.color.setHex(0x231d18);
+      fasciaStripMat.color.setHex(0x9c7648);
+      fasciaStripMat.opacity = 0.34;
+
+      sbHousingMat.color.setHex(0x241d17);
+      sbBezelAccentMat.color.setHex(0xa67c46);
+      sbBezelAccentMat.emissive.setHex(0x5c4220);
+      sbBezelAccentMat.emissiveIntensity = 0.20;
 
       neonAccentGroup.visible = false;
       campusSunGroup.visible = true;
     } else {
-      // --- 'open': Default BWF Championship Emerald Arena ---
+      // --- 'open': Classic BWF Championship Emerald Broadcast Arena ---
       arenaFloorMat.color.setHex(0x123759);
-      arenaFloorMat.roughness = 0.98;
+      arenaFloorMat.roughness = 0.96;
       arenaFloorMat.metalness = 0;
+
       borderMat.color.setHex(0x102d49);
-      borderMat.roughness = 0.9;
+      borderMat.roughness = 0.90;
       borderMat.metalness = 0;
 
       apronMat.color.setHex(0x145f47);
+      apronMat.emissive.setHex(0x000000);
       apronMat.emissiveIntensity = 0;
-      apronMat.roughness = 0.97;
+      apronMat.roughness = 0.95;
+      apronMat.metalness = 0;
 
+      // Fine-grain deep emerald matte PVC with gentle overhead light reflection
       courtMat.color.setHex(0x197652);
-      courtMat.roughness = 0.94;
+      courtMat.roughness = 0.92;
       courtMat.metalness = 0;
+      courtMat.emissive.setHex(0x000000);
       courtMat.emissiveIntensity = 0;
 
       for (const paint of [lineMat, innerLineMat]) {
         paint.color.setHex(0xffffff);
-        paint.emissive.setHex(0x363936);
-        paint.emissiveIntensity = 0.22;
-        paint.roughness = 0.79;
+        paint.emissive.setHex(0x383e3b);
+        paint.emissiveIntensity = 0.24;
+        paint.roughness = 0.78;
+        paint.metalness = 0;
       }
       netShadowMat.color.setHex(0x06291e);
       netShadowMat.opacity = 0.18;
@@ -2583,6 +2505,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
         strip.color.setHex(0x344958);
         strip.emissive.setHex(0x263946);
         strip.emissiveIntensity = 0.24;
+        strip.roughness = 0.35;
       }
 
       tierMat.color.setHex(0x10151d);
@@ -2802,11 +2725,11 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     }
 
     // D. Brief LED scoreboard bezel highlight pulse when score changes
-    const baseBezelIntensity = currentTheme === 'neon' ? 1.25 : currentTheme === 'campus' ? 0.35 : 0.22;
+    const baseBezelIntensity = currentTheme === 'neon' ? 0.38 : currentTheme === 'campus' ? 0.20 : 0.22;
     if (sbPulseTimer > 0) {
       sbPulseTimer = Math.max(0, sbPulseTimer - safeDt);
       const glowBoost = Math.sin((sbPulseTimer / 0.65) * Math.PI);
-      sbBezelAccentMat.emissiveIntensity = baseBezelIntensity + glowBoost * 1.1;
+      sbBezelAccentMat.emissiveIntensity = baseBezelIntensity + glowBoost * 0.72;
     } else {
       sbBezelAccentMat.emissiveIntensity = baseBezelIntensity;
     }

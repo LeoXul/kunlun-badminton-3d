@@ -8,6 +8,23 @@ const CAMERA_MODE_LABELS = Object.freeze({
   behind: '背视', broadcast: '转播', low: '贴地', sideline: '侧视'
 });
 const CAMERA_MODE_ORDER = ['behind', 'broadcast', 'low', 'sideline'];
+const SHUTTLE_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.7c-1.15 0-2-.62-2.1-1.45L4.1 4.2l2.3 1.05L8 2.1l1.6 3.15L11.9 4.2l-1.8 8.05c-.1.83-.95 1.45-2.1 1.45Z" fill="currentColor"/><path d="M5.9 12.2h4.2l-.7 1.9H6.6l-.7-1.9Z" fill="currentColor"/><path d="M8 4.3v7.5M5.2 5.1 8 11.4M10.8 5.1 8 11.4" stroke="#0b1e2c" stroke-width=".65" stroke-linecap="round" opacity=".6"/></svg>';
+const HOT_SPEED_TAGS = new Set(['SMASH', 'NET KILL', 'BLADE', 'PARRY']);
+
+function resolveSpeedTag(shotType = 'clear', quality = 'good') {
+  if (typeof quality === 'number' && Number.isFinite(quality) && quality >= 1.15) return 'PARRY';
+  const shot = String(shotType || '').trim().toLowerCase();
+  const q = typeof quality === 'string' ? quality.trim().toLowerCase() : '';
+  const combined = `${shot} ${q}`;
+  if (/burst|blade|必杀|羽刃|奥义/.test(combined)) return 'BLADE';
+  if (/parry|弹反/.test(combined)) return 'PARRY';
+  if (/net_kill|net kill|扑杀|网前/.test(combined)) return 'NET KILL';
+  if (/dive_save|dive|鱼跃|救球/.test(combined)) return 'DIVE';
+  if (/smash|jump_smash|重杀|杀球/.test(combined)) return 'SMASH';
+  if (/drive|平抽/.test(combined)) return 'DRIVE';
+  if (/drop|吊球|搓球|放网/.test(combined)) return 'DROP';
+  return 'CLEAR';
+}
 
 function resolveHitQuality(label, quality) {
   if (typeof quality === 'string') {
@@ -85,7 +102,7 @@ function ensureMatchUI() {
     '<div id="hud-reconnect-banner" class="reconnect-banner" hidden role="status" aria-live="polite"></div>');
   // v1.8 机位切换按钮与提示兜底（旧缓存页补齐缺失控件）
   if (!$('btn-camera')) $('hud-settings-btn')?.insertAdjacentHTML?.('beforebegin',
-    '<button id="btn-camera" class="hud-camera-btn" type="button" aria-label="切换镜头机位" title="切换镜头机位">机位·背视</button>');
+    '<button id="btn-camera" class="hud-camera-btn" type="button" aria-label="切换镜头机位" title="切换镜头机位"><span class="cam-prefix">机位·</span>背视</button>');
   if (!$('camera-mode-toast')) hud?.insertAdjacentHTML?.('afterend',
     '<div id="camera-mode-toast" class="camera-mode-toast" hidden aria-live="polite"></div>');
   if (!$('rematch-hint')) $('rematch-btn')?.parentElement?.insertAdjacentHTML?.('beforebegin',
@@ -122,6 +139,24 @@ function ensureMatchUI() {
         <div id="replay-speed-tag" class="replay-speed-tag" hidden>348 km/h · SMASH 重杀</div>
       </div>
       <div id="replay-skip-hint" class="replay-skip-hint">点击屏幕 / SPACE 跳过</div>
+    </div>`);
+
+  // v2.0 BWF 转播比分牌与球速测速仪兜底（旧缓存页补齐缺失控件）
+  if (!$('hud-near-flag')) $('hud-name-near')?.insertAdjacentHTML?.('beforebegin',
+    '<i class="hud-flag" id="hud-near-flag" aria-hidden="true"></i>');
+  if (!$('hud-serve-near')) $('hud-near-flag')?.insertAdjacentHTML?.('beforebegin',
+    `<i class="serve-dot" id="hud-serve-near" aria-hidden="true">${SHUTTLE_SVG}</i>`);
+  if (!$('hud-far-flag')) $('hud-name-far')?.insertAdjacentHTML?.('afterend',
+    '<i class="hud-flag" id="hud-far-flag" aria-hidden="true"></i>');
+  if (!$('hud-serve-far')) $('hud-far-flag')?.insertAdjacentHTML?.('afterend',
+    `<i class="serve-dot" id="hud-serve-far" aria-hidden="true">${SHUTTLE_SVG}</i>`);
+  if (!$('hud-point-banner')) $('hud-score')?.insertAdjacentHTML?.('afterend',
+    '<div id="hud-point-banner" class="hud-point-banner" hidden role="status" aria-live="polite">MATCH POINT</div>');
+  if (!$('hud-speed-radar')) hud?.insertAdjacentHTML?.('afterend', `
+    <div id="hud-speed-radar" class="hud-speed-radar" hidden aria-live="polite">
+      <strong id="hud-speed-value" class="hud-speed-value">0</strong>
+      <span class="hud-speed-unit">km/h</span>
+      <span id="hud-speed-tag" class="hud-speed-tag">CLEAR</span>
     </div>`);
 
   const grid = $('stat-longest')?.closest?.('.stats-grid');
@@ -536,7 +571,7 @@ export function createUI(handlers = {}) {
     const changed = next !== cameraMode;
     cameraMode = next;
     if (cameraBtn) {
-      cameraBtn.textContent = `机位·${label}`;
+      cameraBtn.innerHTML = `<span class="cam-prefix">机位·</span>${label}`;
       cameraBtn.title = `切换镜头机位（当前：${label}）`;
       cameraBtn.setAttribute('aria-label', cameraBtn.title);
       cameraBtn.dataset.currentCameraMode = next;
@@ -634,6 +669,71 @@ export function createUI(handlers = {}) {
     delete replayOverlay.dataset.reason;
   }
 
+  // v2.0 BWF 转播比分牌：发球权 / 局点赛点 / 双方队色条
+  function updateBroadcastState(state = {}) {
+    const opts = state && typeof state === 'object' ? state : {};
+    const { serverSide, isMatchPoint = false, isGamePoint = false, nearColor, farColor } = opts;
+    if (serverSide !== undefined) {
+      const near = $('hud-serve-near');
+      const far = $('hud-serve-far');
+      const nearActive = serverSide === 'near';
+      const farActive = serverSide === 'far';
+      if (near) {
+        near.classList.toggle('active', nearActive);
+        near.classList.toggle('is-server', nearActive);
+      }
+      if (far) {
+        far.classList.toggle('active', farActive);
+        far.classList.toggle('is-server', farActive);
+      }
+    }
+    const banner = $('hud-point-banner');
+    if (banner) {
+      const label = isMatchPoint ? 'MATCH POINT' : isGamePoint ? 'GAME POINT' : '';
+      banner.textContent = label || 'MATCH POINT';
+      banner.hidden = !label;
+    }
+    for (const [id, color] of [['hud-near-flag', nearColor], ['hud-far-flag', farColor]]) {
+      if (color === undefined) continue;
+      const el = $(id);
+      if (!el) continue;
+      const css = typeof color === 'string' ? color.trim() : '';
+      if (css) el.style.background = css;
+      else el.style.removeProperty('background');
+    }
+  }
+
+  // v2.0 实时球速测速仪：紧凑转播标签 + 高光强度 + 对打全程常驻最近一次球速
+  function hideSpeedRadar() {
+    const radar = $('hud-speed-radar');
+    if (!radar) return;
+    radar.hidden = true;
+    radar.classList.remove('hot');
+    radar.style.transition = '';
+    radar.style.opacity = '';
+    radar.style.transform = '';
+  }
+
+  function showSpeedRadar(speedKmh, shotType = 'clear', quality = 'good') {
+    const speed = Number(speedKmh);
+    const radar = $('hud-speed-radar');
+    if (!Number.isFinite(speed) || speed <= 0 || !radar) {
+      hideSpeedRadar();
+      return;
+    }
+    const rounded = Math.round(speed);
+    const tag = resolveSpeedTag(shotType, quality);
+    hideSpeedRadar();
+    const valueEl = $('hud-speed-value');
+    const tagEl = $('hud-speed-tag');
+    if (valueEl) valueEl.textContent = String(rounded);
+    if (tagEl) tagEl.textContent = tag;
+    radar.classList.toggle('hot', HOT_SPEED_TAGS.has(tag) || rounded >= 260);
+    radar.hidden = false;
+    void radar.offsetWidth;
+    radar.style.transition = 'opacity .24s ease, transform .24s ease';
+  }
+
   function clearMatchOverlays() {
     hideCameraToast();
     hideEmotePicker();
@@ -641,6 +741,7 @@ export function createUI(handlers = {}) {
     hideBubble('far');
     hideTutorial();
     hideReplayOverlay();
+    hideSpeedRadar();
   }
 
   function showHome() {
@@ -702,8 +803,14 @@ export function createUI(handlers = {}) {
     const score = state.score || { near: 0, far: 0 };
     if (hudScoreNear) hudScoreNear.textContent = String(score.near ?? 0);
     if (hudScoreFar) hudScoreFar.textContent = String(score.far ?? 0);
-    if (hudServeNear) hudServeNear.classList.toggle('is-server', state.server === 'near');
-    if (hudServeFar) hudServeFar.classList.toggle('is-server', state.server === 'far');
+    if (hudServeNear) {
+      hudServeNear.classList.toggle('is-server', state.server === 'near');
+      hudServeNear.classList.toggle('active', state.server === 'near');
+    }
+    if (hudServeFar) {
+      hudServeFar.classList.toggle('is-server', state.server === 'far');
+      hudServeFar.classList.toggle('active', state.server === 'far');
+    }
     if (hudRally) hudRally.textContent = `${state.rallyCount ?? 0} 拍`;
     if (state.nearName && hudNameNear) hudNameNear.textContent = state.nearName;
     if (state.farName && hudNameFar) hudNameFar.textContent = state.farName;
@@ -1145,6 +1252,9 @@ export function createUI(handlers = {}) {
     hideTutorial,
     showReplayOverlay,
     hideReplayOverlay,
+    updateBroadcastState,
+    showSpeedRadar,
+    hideSpeedRadar,
     announce,
     showHitFeedback,
     applySettingsUI,

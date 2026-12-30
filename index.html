@@ -16,7 +16,8 @@
     <header id="hud" class="hud" hidden>
       <div class="hud-score">
         <span class="hud-side hud-side-near">
-          <i class="serve-dot" id="hud-serve-near" aria-hidden="true"></i>
+          <i class="serve-dot" id="hud-serve-near" aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.7c-1.15 0-2-.62-2.1-1.45L4.1 4.2l2.3 1.05L8 2.1l1.6 3.15L11.9 4.2l-1.8 8.05c-.1.83-.95 1.45-2.1 1.45Z" fill="currentColor"/><path d="M5.9 12.2h4.2l-.7 1.9H6.6l-.7-1.9Z" fill="currentColor"/><path d="M8 4.3v7.5M5.2 5.1 8 11.4M10.8 5.1 8 11.4" stroke="#0b1e2c" stroke-width=".65" stroke-linecap="round" opacity=".6"/></svg></i>
+          <i class="hud-flag" id="hud-near-flag" aria-hidden="true"></i>
           <span id="hud-name-near" class="hud-name">我方</span>
           <strong id="hud-score-near">0</strong>
         </span>
@@ -24,9 +25,11 @@
         <span class="hud-side hud-side-far">
           <strong id="hud-score-far">0</strong>
           <span id="hud-name-far" class="hud-name">对手</span>
-          <i class="serve-dot" id="hud-serve-far" aria-hidden="true"></i>
+          <i class="hud-flag" id="hud-far-flag" aria-hidden="true"></i>
+          <i class="serve-dot" id="hud-serve-far" aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.7c-1.15 0-2-.62-2.1-1.45L4.1 4.2l2.3 1.05L8 2.1l1.6 3.15L11.9 4.2l-1.8 8.05c-.1.83-.95 1.45-2.1 1.45Z" fill="currentColor"/><path d="M5.9 12.2h4.2l-.7 1.9H6.6l-.7-1.9Z" fill="currentColor"/><path d="M8 4.3v7.5M5.2 5.1 8 11.4M10.8 5.1 8 11.4" stroke="#0b1e2c" stroke-width=".65" stroke-linecap="round" opacity=".6"/></svg></i>
         </span>
       </div>
+      <div id="hud-point-banner" class="hud-point-banner" hidden role="status" aria-live="polite">MATCH POINT</div>
       <div class="hud-meta">
         <span id="hud-rally" class="hud-chip" title="多拍计数">0 拍</span>
         <span id="hud-ping" class="hud-chip hud-ping" hidden>-- ms</span>
@@ -57,6 +60,13 @@
         <span id="hud-mode-badge" class="hud-chip hud-mode-badge" hidden></span>
       </div>
     </header>
+
+    <!-- v2.0 实时击球球速测速仪（右上角 HUD 下方安全区，默认 hidden） -->
+    <div id="hud-speed-radar" class="hud-speed-radar" hidden aria-live="polite">
+      <strong id="hud-speed-value" class="hud-speed-value">0</strong>
+      <span class="hud-speed-unit">km/h</span>
+      <span id="hud-speed-tag" class="hud-speed-tag">CLEAR</span>
+    </div>
 
     <!-- v1.5 网络重连状态提示条（居中悬浮于 HUD 下方，不遮挡球场与操控） -->
     <div id="hud-reconnect-banner" class="reconnect-banner" hidden role="status" aria-live="polite"></div>

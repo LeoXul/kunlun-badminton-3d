@@ -103,6 +103,49 @@ async function checkLayout(page, { width, height }, mobile) {
   return boxes;
 }
 
+async function checkServeBadge(page, side) {
+  assert.equal((await getState(page)).server, side);
+  await page.locator(`#hud-serve-${side}.active`).waitFor({ state: 'visible' });
+  const other = side === 'near' ? 'far' : 'near';
+  assert.equal(await page.locator(`#hud-serve-${other}:not(.active)`).count(), 1);
+}
+
+async function checkBroadcast(page, mobile) {
+  const camera = page.locator('#btn-camera');
+  assert.equal((await getState(page)).cameraMode, 'behind');
+  for (const mode of ['broadcast', 'low', 'sideline', 'behind']) {
+    if (mobile) await camera.tap();
+    else await camera.click();
+    assert.equal((await getState(page)).cameraMode, mode);
+  }
+
+  await checkServeBadge(page, 'near');
+  const replay = page.locator('#replay-overlay');
+  assert.equal(await page.evaluate(() => window.__game.triggerReplayDemo()), true);
+  await replay.waitFor({ state: 'visible' });
+  const text = await replay.innerText();
+  assert.match(text, /REPLAY/);
+  assert.match(text, /\d+\s*km\/h/i);
+  assert(await page.evaluate(() => window.__game.isReplaying()));
+  await page.evaluate(() => window.__game.skipReplay());
+  await replay.waitFor({ state: 'hidden', timeout: 1000 });
+  assert.equal(await page.evaluate(() => window.__game.isReplaying()), false);
+  assert.equal((await getState(page)).phase, 'serve');
+
+  const radar = page.locator('#hud-speed-radar');
+  assert.equal(await radar.isVisible(), false);
+  await page.evaluate(() => window.__game.showSpeedRadarDemo(342, 'smash'));
+  await radar.waitFor({ state: 'visible' });
+  assert.match(await radar.innerText(), /km\/h/i);
+  assert.equal(await radar.locator('#hud-speed-value').innerText(), '342');
+  assert.match(await radar.locator('#hud-speed-tag').innerText(), /SMASH/);
+  assert(await radar.evaluate(el => el.classList.contains('hot')));
+  // 真实对打中测速仪需常驻显示最近一次球速，不能再在 2.4 秒后自动隐藏。
+  await page.waitForTimeout(2600);
+  assert(await radar.isVisible(), '测速仪不应在 2.4 秒后自动隐藏');
+  assert.equal(await radar.locator('#hud-speed-value').innerText(), '342');
+}
+
 async function rally(page, boxes) {
   const mobile = Boolean(boxes);
   const touch = mobile && await page.context().newCDPSession(page);
@@ -113,6 +156,7 @@ async function rally(page, boxes) {
     await page.locator('#tutorial-overlay').waitFor({ state: 'hidden' });
   }
 
+  await checkBroadcast(page, mobile);
   if (mobile) await tap(boxes[4]);
   else await page.keyboard.press('Space');
 
@@ -226,12 +270,12 @@ async function testRoomAndSync(page, log, name, mobile) {
   assert(log.received.some(m => m.type === 'room_created' && m.roomId === code));
 
   const guestBrowser = await launchBrowser();
-  const guestLog = { closing: false };
+  let guestLog;
   try {
     const guestCtx = await guestBrowser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 });
     const guestPage = await guestCtx.newPage();
     guestPage.setDefaultTimeout(45000);
-    Object.assign(guestLog, observe(guestPage, `${name}-guest`));
+    guestLog = observe(guestPage, `${name}-guest`);
     await guestPage.goto(inviteUrl);
     await guestPage.waitForFunction(() => !!window.__game, null, { timeout: 20000 });
     await guestPage.locator('#room-url-hint').waitFor();
@@ -254,27 +298,29 @@ async function testRoomAndSync(page, log, name, mobile) {
     assert(guestLog.sent.some(m => m.type === 'join_room' && m.roomId === code));
     assert(guestLog.received.some(m => m.type === 'match_start' && m.roomId === code));
 
+    await Promise.all([checkServeBadge(page, 'near'), checkServeBadge(guestPage, 'far')]);
     if (mobile) await page.locator('[data-shot="smash"]').tap();
     else await page.keyboard.press('Space');
 
     await Promise.all([
       page.waitForFunction(() => {
         const s = window.__game.getState();
-        return s.phase === 'rally' && s.rallyCount >= 1 && s.shuttle.inFlight && s.shuttle.lastHitter === 'near';
+        return s.phase === 'rally' && s.rallyCount === 1 && s.shuttle.inFlight && s.shuttle.shotType === 'serve' && s.shuttle.lastHitter === 'near';
       }),
       guestPage.waitForFunction(() => {
         const s = window.__game.getState();
-        return s.phase === 'rally' && s.rallyCount >= 1 && s.shuttle.inFlight && s.shuttle.lastHitter === 'far';
+        return s.phase === 'rally' && s.rallyCount === 1 && s.shuttle.inFlight && s.shuttle.shotType === 'serve' && s.shuttle.lastHitter === 'far';
       }),
     ]);
 
+    log.closing = guestLog.closing = true;
     await guestPage.locator('#hud-exit-btn').click();
     await Promise.all([
       guestPage.locator('#home-screen').waitFor(),
       page.locator('#home-screen').waitFor(),
     ]);
   } finally {
-    guestLog.closing = true;
+    if (guestLog) guestLog.closing = true;
     await guestBrowser.close();
   }
   return { code, inviteUrl, wsUrl: log.sockets[0].url() };
@@ -311,14 +357,29 @@ async function runDevice(name, viewport) {
     );
     assert.equal(await page.locator('#hud:visible, #game-canvas:visible, .shot-btn:visible').count(), 6);
 
+    await page.waitForFunction(() => {
+      const radar = document.querySelector('#hud-speed-radar');
+      if (!radar || radar.hidden) return false;
+      const value = parseInt(document.querySelector('#hud-speed-value')?.textContent || '', 10);
+      const s = window.__game.getState();
+      return /\d+\s*km\/h/i.test(radar.innerText || '') && s.lastShotSpeedKmh > 0 &&
+        value === Math.round(s.lastShotSpeedKmh) && Number(getComputedStyle(radar).opacity) > 0.9;
+    });
+    const radarBox = await page.locator('#hud-speed-radar').boundingBox();
+    assert(radarBox && radarBox.width > 0 && radarBox.height > 0 &&
+      radarBox.x >= 0 && radarBox.y >= 0 &&
+      radarBox.x + radarBox.width <= viewport.width && radarBox.y + radarBox.height <= viewport.height,
+      `真实对打截图时测速仪不可见或越界 ${JSON.stringify(radarBox)}`);
+
     const png = await page.screenshot({ type: 'png', scale: 'device' });
     const after = await getState(page);
     assert(after.phase === 'rally' && after.shuttle.inFlight && after.rallyCount >= 3, '截屏期间回合异常结束');
+    assert(await page.locator('#hud-speed-radar').isVisible(), '真实对打截图后测速仪不可见');
     assert.equal(png.readUInt32BE(16), viewport.width * deviceScaleFactor);
     assert.equal(png.readUInt32BE(20), viewport.height * deviceScaleFactor);
     assert(png.length > 50 * 1024, '截图文件异常小');
 
-    const shotUrl = new URL(`live_${name}.png`, import.meta.url);
+    const shotUrl = new URL(`live_${name}_v2.png`, import.meta.url);
     await writeFile(shotUrl, png);
     console.log(`✓ [${name}] 单机 WebGL 正常，对打 ${rallyInfo.rallyCount} 拍 (${rallyInfo.elapsed} ms)，截图 ${shotUrl.pathname} (${png.length} bytes)`);
 
@@ -332,6 +393,13 @@ async function runDevice(name, viewport) {
 }
 
 console.log(`Live E2E Target: ${LIVE_URL} (WS: ${WS_URL})`);
+const health = await fetch(new URL('/health', LIVE_URL), { redirect: 'manual', signal: AbortSignal.timeout(15000) });
+assert.equal(health.status, 200, `/health HTTP ${health.status}`);
+const data = await health.json();
+assert.equal(data.ok, true);
+assert.equal(data.version, '2.0');
+console.log('✓ /health', data);
+
 const results = {};
 const failures = [];
 

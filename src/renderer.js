@@ -54,17 +54,44 @@ function cameraProfile(mode, aspect) {
   }
 }
 
-// Bake only the light boxes, so animated court elements never enter the reflection map.
-function createArenaEnvironment(renderer) {
+// Bake only the light boxes and venue bounce planes, so animated court elements never enter the reflection map.
+function createArenaEnvironment(renderer, themeId = 'open') {
+  const isNeon = themeId === 'neon';
+  const isCampus = themeId === 'campus';
+
   const arena = new THREE.Scene();
-  arena.background = new THREE.Color(0x101929);
+  arena.background = new THREE.Color(isNeon ? 0x0a0f1c : isCampus ? 0x28211b : 0x101929);
   const box = new THREE.BoxGeometry();
+
+  const overheadColor = isNeon ? 0xf0f6ff : isCampus ? 0xfff0d4 : MATCH_WHITE;
+  const overheadGain = isNeon ? 7.8 : isCampus ? 5.2 : 9.0;
   const overhead = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(MATCH_WHITE).multiplyScalar(9),
+    color: new THREE.Color(overheadColor).multiplyScalar(overheadGain),
     toneMapped: false,
   });
-  const sideline = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.32, 0.46, 0.64) });
-  const floor = new THREE.MeshBasicMaterial({ color: 0x164835 });
+  const sidelineLeft = new THREE.MeshBasicMaterial({
+    color: isNeon
+      ? new THREE.Color(0.14, 0.44, 0.54)
+      : isCampus
+        ? new THREE.Color(0.18, 0.24, 0.20)
+        : new THREE.Color(0.32, 0.46, 0.64),
+  });
+  const sidelineRight = new THREE.MeshBasicMaterial({
+    color: isNeon
+      ? new THREE.Color(0.46, 0.16, 0.34)
+      : isCampus
+        ? new THREE.Color(0.18, 0.24, 0.20)
+        : new THREE.Color(0.32, 0.46, 0.64),
+  });
+  const floor = new THREE.MeshBasicMaterial({
+    color: isNeon ? 0x0e222a : isCampus ? 0x7c5534 : 0x164835,
+  });
+  const clerestory = isCampus
+    ? new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0xffe9c2).multiplyScalar(2.2),
+        toneMapped: false,
+      })
+    : null;
 
   function addBox(material, x, y, z, width, height, depth) {
     const panel = new THREE.Mesh(box, material);
@@ -81,13 +108,17 @@ function createArenaEnvironment(renderer) {
       return null;
     }
 
-    // Split strips resolve on glossy racket frames and blend on rough PVC.
+    // Split strips resolve on glossy racket frames and blend on matte PVC / satin maple.
     for (const [x, y, z] of LIGHT_BANKS) {
       addBox(overhead, x - 0.32, y, z, 0.48, 0.1, 4.4);
       addBox(overhead, x + 0.32, y, z, 0.48, 0.1, 4.4);
     }
-    for (const side of [-1, 1]) {
-      addBox(sideline, side * 6.45, 0.65, 0, 0.1, 0.48, 18.8);
+    addBox(sidelineLeft, -6.45, 0.65, 0, 0.1, 0.48, 18.8);
+    addBox(sidelineRight, 6.45, 0.65, 0, 0.1, 0.48, 18.8);
+    if (clerestory) {
+      // Soft afternoon daylight clerestory windows on upper-left and far gym walls
+      addBox(clerestory, -12.8, 8.4, -1.0, 0.1, 2.2, 16.0);
+      addBox(clerestory, 0, 8.6, -15.0, 18.0, 2.2, 0.1);
     }
     addBox(floor, 0, -1.5, 0, 8.56, 0.1, 16.46);
     generator = new THREE.PMREMGenerator(renderer);
@@ -101,8 +132,10 @@ function createArenaEnvironment(renderer) {
     generator?.dispose();
     box.dispose();
     overhead.dispose();
-    sideline.dispose();
+    sidelineLeft.dispose();
+    sidelineRight.dispose();
     floor.dispose();
+    clerestory?.dispose();
   }
 }
 
@@ -165,8 +198,20 @@ export function createRenderer(canvas) {
   scene.background = new THREE.Color();
   scene.fog = new THREE.FogExp2();
 
-  const pmremTarget = createArenaEnvironment(renderer);
-  scene.environment = pmremTarget?.texture ?? null;
+  const pmremCache = {};
+  let pmremSupported = true;
+  function getArenaEnvironment(themeId) {
+    if (!pmremSupported) return null;
+    if (pmremCache[themeId] !== undefined) return pmremCache[themeId];
+    const target = createArenaEnvironment(renderer, themeId);
+    if (!target) {
+      pmremSupported = false;
+      return null;
+    }
+    pmremCache[themeId] = target;
+    return target;
+  }
+  scene.environment = getArenaEnvironment('open')?.texture ?? null;
 
   // Camera
   const camera = new THREE.PerspectiveCamera(51, 390 / 844, 0.1, 120);
@@ -211,62 +256,80 @@ export function createRenderer(canvas) {
   const audience = courtScene.group.getObjectByName('StadiumAudience');
 
   // Theme lighting presets synchronized with courtScene.setTheme(themeId)
+  // All three venues share v1.6 realistic BWF broadcast PBR lighting discipline:
+  // neutral match key + feathered overhead banks + tailored PMREM so 7.5-head athletes'
+  // skin tones, jerseys, and grounded shadows stay natural and sculptural without glare.
   const THEME_LIGHTING = {
     open: {
       background: 0x050914,
       fogColor: 0x070d18,
-      fogDensity: 0.016,
+      fogDensity: 0.0155,
       hemiSky: 0xdceaff,
       hemiGround: 0x425850,
       hemiIntensity: 0.36,
       mainColor: MATCH_WHITE,
       mainIntensity: 1.6,
       mainPos: [4, 12, 6.5],
+      bankColor: MATCH_WHITE,
+      bankIntensity: BANK_INTENSITY,
+      rimColor: 0xdce8f8,
+      rimIntensity: 0.14,
+      rimPos: [-6.5, 9.0, -9.0],
+      fillColor: 0xffffff,
+      fillIntensity: 0,
+      audienceScalar: 0.16,
       envIntensity: 0.42,
       exposurePmrem: 1.1,
       exposureDirect: 1.15,
     },
     neon: {
-      background: 0x050714,
-      fogColor: 0x070a1c,
-      fogDensity: 0.0165,
-      hemiSky: 0x7dd3fc,
-      hemiGround: 0x2a1040,
-      hemiIntensity: 0.64,
-      mainColor: 0xdbeafe,
-      mainIntensity: 1.24,
-      mainPos: [5.0, 16.0, 7.0],
-      rimColor: 0xe879f9,
-      rimIntensity: 0.96,
-      rimPos: [-8.0, 9.5, -9.5],
-      fillColor: 0x38bdf8,
-      fillIntensity: 22,
-      envIntensity: 0.38,
-      exposurePmrem: 1.06,
+      background: 0x04070e,
+      fogColor: 0x060a14,
+      fogDensity: 0.015,
+      hemiSky: 0xc8dcf2,
+      hemiGround: 0x26293a,
+      hemiIntensity: 0.3,
+      mainColor: 0xf7faff,
+      mainIntensity: 1.48,
+      mainPos: [4.2, 12.5, 6.2],
+      bankColor: 0xf0f6ff,
+      bankIntensity: 142,
+      rimColor: 0x8cd8eb,
+      rimIntensity: 0.34,
+      rimPos: [-7.5, 7.8, -9.2],
+      fillColor: 0xffffff,
+      fillIntensity: 0,
+      audienceScalar: 0.14,
+      envIntensity: 0.4,
+      exposurePmrem: 1.08,
       exposureDirect: 1.14,
     },
     campus: {
-      background: 0x2b241d,
-      fogColor: 0x3a2f24,
-      fogDensity: 0.0088,
-      hemiSky: 0xfff4dc,
-      hemiGround: 0x8c5e34,
-      hemiIntensity: 1.02,
-      mainColor: 0xffe5b8,
-      mainIntensity: 1.52,
-      mainPos: [-7.2, 15.0, 6.2],
-      rimColor: 0xffd9a0,
-      rimIntensity: 0.48,
-      rimPos: [8.5, 10.5, -8.5],
-      fillColor: 0xfff1d6,
-      fillIntensity: 14,
-      envIntensity: 0.42,
-      exposurePmrem: 0.98,
-      exposureDirect: 1.05,
+      background: 0x18130f,
+      fogColor: 0x1f1914,
+      fogDensity: 0.0082,
+      hemiSky: 0xfff3de,
+      hemiGround: 0x6e4e32,
+      hemiIntensity: 0.5,
+      mainColor: 0xfff0d4,
+      mainIntensity: 1.42,
+      mainPos: [-5.2, 13.5, 5.8],
+      bankColor: 0xfff2dc,
+      bankIntensity: 112,
+      rimColor: 0xffe8c4,
+      rimIntensity: 0.22,
+      rimPos: [7.5, 9.5, -8.5],
+      fillColor: 0xffffff,
+      fillIntensity: 0,
+      audienceScalar: 0.36,
+      envIntensity: 0.36,
+      exposurePmrem: 1.0,
+      exposureDirect: 1.06,
     },
   };
 
-  let baseKeyIntensity;
+  let baseKeyIntensity = 1.6;
+  let baseBankIntensity = BANK_INTENSITY;
   function setTheme(themeId) {
     const activeTheme = courtScene.setTheme?.(themeId) || 'open';
     const preset = THEME_LIGHTING[activeTheme] || THEME_LIGHTING.open;
@@ -292,25 +355,38 @@ export function createRenderer(canvas) {
     baseKeyIntensity = mainLight.intensity = preset.mainIntensity;
     mainLight.position.fromArray(preset.mainPos);
 
-    const isOpen = activeTheme === 'open';
-    matchLights.visible = isOpen;
-    rimLight.visible = courtFill.visible = !isOpen;
-    if (!isOpen) {
-      rimLight.color.setHex(preset.rimColor);
-      rimLight.intensity = preset.rimIntensity;
-      rimLight.position.fromArray(preset.rimPos);
-      courtFill.color.setHex(preset.fillColor);
-      courtFill.intensity = preset.fillIntensity;
+    baseBankIntensity = preset.bankIntensity ?? BANK_INTENSITY;
+    matchLights.visible = baseBankIntensity > 0;
+    for (const spot of bankSpots) {
+      spot.color.setHex(preset.bankColor ?? MATCH_WHITE);
+      spot.intensity = baseBankIntensity;
     }
 
-    // The directional key also reaches the stands. Attenuate the white base
-    // of the instanced crowd, preserving individual jersey and skin colors.
+    const rimInt = preset.rimIntensity || 0;
+    rimLight.visible = rimInt > 0;
+    if (rimLight.visible) {
+      rimLight.color.setHex(preset.rimColor ?? 0xffffff);
+      rimLight.intensity = rimInt;
+      if (preset.rimPos) rimLight.position.fromArray(preset.rimPos);
+    }
+
+    const fillInt = preset.fillIntensity || 0;
+    courtFill.visible = fillInt > 0;
+    if (courtFill.visible) {
+      courtFill.color.setHex(preset.fillColor ?? 0xffffff);
+      courtFill.intensity = fillInt;
+    }
+
+    // Attenuate the white base of the instanced crowd per venue so the court & shuttle stay primary.
+    const audienceScalar = preset.audienceScalar ?? 0.16;
     audience?.traverse((obj) => {
-      if (obj.isInstancedMesh) obj.material.color.setScalar(isOpen ? 0.16 : 1);
+      if (obj.isInstancedMesh) obj.material.color.setScalar(audienceScalar);
     });
 
+    const envTarget = getArenaEnvironment(activeTheme);
+    scene.environment = envTarget?.texture ?? null;
     scene.environmentIntensity = preset.envIntensity;
-    renderer.toneMappingExposure = pmremTarget ? preset.exposurePmrem : preset.exposureDirect;
+    renderer.toneMappingExposure = envTarget ? preset.exposurePmrem : preset.exposureDirect;
 
     return activeTheme;
   }
@@ -575,7 +651,7 @@ export function createRenderer(canvas) {
     push = smooth(burstAge, 0, 0.17) * (1 - smooth(burstAge, 0.17, BURST_DURATION));
     const flash = smooth(burstAge, 0, 0.032) * (1 - smooth(burstAge, 0.032, 0.21));
     mainLight.intensity = baseKeyIntensity * (1 + 0.76 * flash);
-    for (const spot of bankSpots) spot.intensity = BANK_INTENSITY * (1 + 1.1 * flash);
+    for (const spot of bankSpots) spot.intensity = baseBankIntensity * (1 + 1.1 * flash);
     const air = smooth(burstAge, 0.085, 0.145) * (1 - smooth(burstAge, 0.29, 0.40));
     return dt * (1 - 0.7 * air);
   }
@@ -1378,7 +1454,9 @@ export function createRenderer(canvas) {
     vfx.dispose();
     courtScene.dispose?.();
     scene.environment = null;
-    pmremTarget?.dispose();
+    for (const target of Object.values(pmremCache)) {
+      target?.dispose();
+    }
     // Court fixtures and player parts share geometry, materials and textures.
     const resources = new Set();
     scene.traverse((obj) => {

@@ -23,7 +23,7 @@ import { createControls } from './controls.js';
 import { createAudio } from './audio.js';
 import { createNetClient, getRoomFromUrl, buildRoomInviteUrl, getSpectateFromUrl, buildSpectateUrl } from './net.js';
 import { createUI } from './ui.js';
-import { CAMERA_MODES, loadSettings, saveSettings } from './settings.js';
+import { CAMERA_MODES, COURT_THEMES, loadSettings, saveSettings } from './settings.js';
 import { createReplayBuffer, createReplayController, shouldTriggerHighlight, speedMpsToKmh } from './replay.js';
 import {
   TOURNAMENT_ROUNDS, getRankForPoints, getDailySeed, getCharacterById, getRacketById,
@@ -199,6 +199,7 @@ function selectLoadout(characterId, racketId) {
   profile = setLoadout(characterId, racketId);
   renderProfile();
   applyLoadout();
+  if (mode !== 'idle') syncBroadcastHud();
   return { ...profile };
 }
 
@@ -220,6 +221,7 @@ function resetRally() {
   }
   bufferedShot = null;
   landing = null;
+  syncBroadcastHud();
 }
 
 function freshStats() {
@@ -627,6 +629,22 @@ function showHit(player, shotType, quality, pos, actionType = hitAction(player, 
   recordReplayHit(player.side, shotType, q, actionType, pos, speed);
   if (Number.isFinite(speed)) {
     matchStats.speedSamples.push(speed * 3.6);
+    const radarShot = (q === 'burst' || shotType === 'burst' || actionType === 'burst')
+      ? 'blade_burst'
+      : q === 'parry'
+        ? 'parry'
+        : (actionType === 'net_kill' || shotType === 'net_kill')
+          ? 'net_kill'
+          : (actionType === 'dive_save' || shotType === 'dive_save')
+            ? 'dive_save'
+            : (shotType || 'clear');
+    const radarQuality = typeof q === 'string'
+      ? q
+      : (q >= 1.15 ? 'parry' : q >= 0.98 ? 'perfect' : q >= 0.72 ? 'good' : 'late');
+    const speedKmh = lastWinningHit?.speedKmh ?? speedMpsToKmh(speed, radarShot);
+    if (Number.isFinite(speedKmh) && speedKmh > 0) {
+      ui.showSpeedRadar?.(speedKmh, radarShot, radarQuality);
+    }
     if (shotType === 'smash' || q === 'burst' || (shotType === 'drive' && speed >= 35)) {
       audio.playWhoosh?.(clamp(speed / 80, 0, 1));
     }
@@ -659,10 +677,39 @@ function showHit(player, shotType, quality, pos, actionType = hitAction(player, 
   return actionType;
 }
 
+function toCssColor(color, fallback) {
+  if (typeof color === 'string' && color.trim()) return color;
+  if (typeof color === 'number' && Number.isFinite(color)) {
+    return `#${(color & 0xffffff).toString(16).padStart(6, '0')}`;
+  }
+  return fallback;
+}
+
 function isMatchPoint() {
+  if (mode === 'training' || matchState.phase === 'match_over') return false;
   const { score: { near, far }, winScore, maxScore } = matchState;
   const lead = Math.max(near, far);
   return lead >= maxScore - 1 || (lead >= winScore - 1 && near !== far);
+}
+
+function isGamePoint() {
+  if (mode === 'training' || matchState.phase === 'match_over') return false;
+  const { score: { near, far }, winScore, maxScore } = matchState;
+  const lead = Math.max(near, far);
+  return lead >= maxScore - 1 || (lead >= winScore - 1 && near !== far);
+}
+
+function syncBroadcastHud() {
+  const nearColor = toCssColor(getCharacterById(profile.characterId)?.primaryColor, '#3df0a6');
+  const farColor = toCssColor(tournamentRound?.opponentColor ?? 0xe11d48, '#ffb830');
+  const activeMatch = mode !== 'idle' && matchState.phase !== 'match_over';
+  ui.updateBroadcastState?.({
+    serverSide: activeMatch ? matchState.server : null,
+    isMatchPoint: activeMatch ? isMatchPoint() : false,
+    isGamePoint: activeMatch ? isGamePoint() : false,
+    nearColor,
+    farColor
+  });
 }
 
 function recordPoint(scorer, wasMatchPoint) {
@@ -714,6 +761,7 @@ function applyAuthoritativeScore(data, initial = false) {
     audio.playMatchPointHeartbeat?.();
   }
   ui.updateHUD({ score: matchState.score, server: matchState.server, rallyCount: matchState.rallyCount });
+  syncBroadcastHud();
   if (matchState.phase === 'match_over') {
     audio.playWhistle();
     finishMatch();
@@ -825,6 +873,7 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   if (isNetworkMatch()) updatePing(netClient.getPingMs?.());
   if (mode === 'spectator') ui.updateBars?.(nearPlayer.stamina, nearPlayer.energy, '', farPlayer.stamina);
   ui.updateHUD({ score: matchState.score, server: matchState.server, rallyCount: 0 });
+  syncBroadcastHud();
   controls.setVisible(canPlay());
   audio.unlock();
   audio.startBgm?.();
@@ -981,6 +1030,7 @@ function backHome() {
   slowMoStart = -Infinity;
   controls.setVisible(false);
   ui.showHome();
+  syncBroadcastHud();
 }
 
 function rematch() {
@@ -1120,6 +1170,39 @@ function cycleCameraMode() {
   return setCameraMode(CAMERA_MODES[(index + 1) % CAMERA_MODES.length]);
 }
 
+function setTheme(themeId) {
+  const nextTheme = COURT_THEMES.includes(themeId) ? themeId : 'open';
+  const applied = renderer.setTheme?.(nextTheme) || nextTheme;
+  settings = saveSettings({ courtTheme: applied });
+  ui.applySettingsUI?.(settings);
+  if (!replayCtrl.isActive()) {
+    renderer.render({
+      nearPlayer,
+      farPlayer,
+      shuttle: renderedShuttle(0),
+      landing,
+      hitWindow: mode === 'spectator' ? null : hitWindow,
+      matchState,
+      dt: 0
+    });
+  }
+  return applied;
+}
+
+function showSpeedRadarDemo(speedKmh = 342, shotType = 'smash') {
+  const speed = Number.isFinite(Number(speedKmh)) ? Math.max(0, Math.round(Number(speedKmh))) : 342;
+  const shot = typeof shotType === 'string' && shotType.trim() ? shotType.trim() : 'smash';
+  const quality = (shot === 'blade_burst' || shot === 'burst')
+    ? 'burst'
+    : shot === 'parry'
+      ? 'parry'
+      : (shot === 'smash' || shot === 'net_kill')
+        ? 'perfect'
+        : 'good';
+  ui.showSpeedRadar?.(speed, shot, quality);
+  return { speedKmh: speed, shotType: shot, quality };
+}
+
 function applySettings(previous) {
   controls.applySettings?.(settings);
   ui.applySettingsUI?.(settings);
@@ -1188,6 +1271,7 @@ function handleLanded(result) {
   matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
   matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);
   matchState.phase = point.matchOver ? 'match_over' : 'point_over';
+  syncBroadcastHud();
 
   const mine = point.scorer === 'near';
   audio.playWhistle();
@@ -1342,6 +1426,7 @@ function frame(now) {
     matchState.winner = bestTrainingStreak > 0 ? 'near' : 'far';
     matchState.score.near = bestTrainingStreak;
     shuttle.inFlight = false;
+    syncBroadcastHud();
     audio.playWhistle();
     finishMatch();
   }
@@ -1406,6 +1491,7 @@ function getState() {
   return {
     mode,
     cameraMode: renderer.getCameraMode?.() || settings.cameraMode || 'behind',
+    courtTheme: renderer.getTheme?.() || settings.courtTheme || 'open',
     tournamentRound: tournamentRound?.index ?? null,
     trainingStreak,
     bestTrainingStreak,
@@ -1433,6 +1519,7 @@ function getState() {
       speedSamples: [...matchStats.speedSamples]
     },
     stats: getMatchStats(),
+    lastShotSpeedKmh: lastWinningHit?.speedKmh ?? 0,
     hitstopMs: lastHitstopMs,
     nearPlayer: { ...nearPlayer },
     farPlayer: { ...farPlayer },
@@ -1484,6 +1571,8 @@ window.__game = {
   getSettings: () => ({ ...settings }),
   setCameraMode: (mode) => setCameraMode(mode),
   cycleCameraMode: () => cycleCameraMode(),
+  setTheme: (themeId) => setTheme(themeId),
+  showSpeedRadarDemo,
   updateSettings,
   startSinglePlayer,
   createOnlineRoom,
