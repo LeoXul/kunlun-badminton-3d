@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
-const VERSION = '2.0';
+const VERSION = '2.1';
 const RUNTIME = 'cloudflare-workers';
 const MAX_PAYLOAD_BYTES = 16 * 1024;
 const MAX_SPECTATORS = 20;

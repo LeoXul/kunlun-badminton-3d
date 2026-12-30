@@ -115,23 +115,23 @@ export function createControls({
   burstStyle.textContent = `
     .touch-layer .shot-btn-burst.is-burst-ready {
       display: flex;
-      right: 12px;
-      bottom: calc(var(--safe-bottom, 0px) + 208px);
+      right: calc(12px * var(--ctrl-scale, 1));
+      bottom: calc(var(--safe-bottom, 0px) + 208px * var(--ctrl-scale, 1));
       width: calc(50% - 86px);
       min-width: 44px;
-      max-width: 104px;
-      height: 46px;
+      max-width: calc(104px * var(--ctrl-scale, 1));
+      height: calc(46px * var(--ctrl-scale, 1));
       padding: 0;
       border: 2px solid #fff4b0;
-      border-radius: 23px;
+      border-radius: calc(23px * var(--ctrl-scale, 1));
       background: linear-gradient(165deg, #fff7bb, #ffca29 48%, #f5820b);
       color: #422000;
-      font-size: 13px;
+      font-size: calc(13px * var(--ctrl-scale, 1));
       line-height: 1.1;
       white-space: normal;
       animation: gold-pulse 0.65s ease-in-out infinite alternate;
     }
-    .touch-layer.controls-left-handed .shot-btn-burst { left: 12px; right: auto; }
+    .touch-layer.controls-left-handed .shot-btn-burst { left: calc(12px * var(--ctrl-scale, 1)); right: auto; }
     .touch-layer.mode-onehand .shot-btn-burst { bottom: calc(50% + 8px); }
   `;
   root.appendChild(burstStyle);
@@ -258,6 +258,7 @@ export function createControls({
 
   function startJoystick(e) {
     const rect = joyBase.getBoundingClientRect();
+    const size = rect.width || 108;
     const insideBase = rect.width > 0 &&
       e.clientX >= rect.left && e.clientX <= rect.right &&
       e.clientY >= rect.top && e.clientY <= rect.bottom;
@@ -268,8 +269,7 @@ export function createControls({
     } else {
       joyOriginX = e.clientX;
       joyOriginY = e.clientY;
-      joyRadius = 46;
-      const size = rect.width || 108;
+      joyRadius = Math.max(46, size * 0.38);
       joyBase.classList.add('is-floating');
       joyBase.style.right = joyBase.style.bottom = 'auto';
       joyBase.style.left = `${Math.max(8, Math.min(window.innerWidth - size - 8, e.clientX - size / 2))}px`;
@@ -287,7 +287,7 @@ export function createControls({
     if (zone === onehandZone) {
       joyOriginX = e.clientX;
       joyOriginY = e.clientY;
-      joyRadius = 40;
+      joyRadius = Math.max(40, (ring.offsetWidth || 104) * 0.38);
       const start = { x: joyOriginX, y: joyOriginY, time: e.timeStamp };
       gesture = { start, samples: [start], travel: 0, consumed: false };
       const bounds = zone.getBoundingClientRect();

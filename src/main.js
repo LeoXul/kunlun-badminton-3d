@@ -48,25 +48,29 @@ const ui = createUI({
   onSettingsChange: updateSettings,
   onCycleCamera: cycleCameraMode,
   onCameraModeChange: setCameraMode,
+  onToggleFullscreen: () => toggleGameFullscreen(),
   onToggleBgm: () => {
     audio.unlock();
     updateSettings({ bgmEnabled: settings.bgmEnabled === false });
   },
   onEmote: sendEmote,
-  onReplayTutorial: replayTutorial,
+  onReplayTutorial: () => {
+    if (mode === 'idle') requestGameFullscreen();
+    replayTutorial();
+  },
   onSkipReplay: stopReplay,
   onSkipTutorial: finishTutorial,
   onLoadoutChange: selectLoadout,
-  onStartTournament: startTournament,
-  onStartTraining: startTraining,
-  onStartDaily: startDailyChallenge,
+  onStartTournament: () => { requestGameFullscreen(); startTournament(); },
+  onStartTraining: () => { requestGameFullscreen(); startTraining(); },
+  onStartDaily: () => { requestGameFullscreen(); startDailyChallenge(); },
   onNextTournamentRound: nextTournamentRound,
-  onStartSingle: (difficulty) => startSinglePlayer(difficulty),
-  onCreateRoom: () => createOnlineRoom(),
-  onJoinRoom: (roomId) => joinOnlineRoom(roomId),
-  onSpectateRoom: spectateRoom,
+  onStartSingle: (difficulty) => { requestGameFullscreen(); startSinglePlayer(difficulty); },
+  onCreateRoom: () => { requestGameFullscreen(); createOnlineRoom(); },
+  onJoinRoom: (roomId) => { requestGameFullscreen(); joinOnlineRoom(roomId); },
+  onSpectateRoom: (roomId) => { requestGameFullscreen(); spectateRoom(roomId); },
   onCopySpectateLink: copySpectateLink,
-  onQuickMatch: () => startQuickMatch(),
+  onQuickMatch: () => { requestGameFullscreen(); startQuickMatch(); },
   onCancelMatch: () => cancelWaiting(),
   onRematch: () => rematch(),
   onBackHome: () => backHome(),
@@ -79,6 +83,148 @@ const ui = createUI({
   onNicknameChange: (name) => { nickname = name; }
 });
 ui.setMuted(audio.isMuted());
+
+let userExitedFullscreen = false;
+let wasFullscreen = false;
+let touchDetected = false;
+
+function isGameFullscreen() {
+  if (typeof document === 'undefined') return false;
+  return Boolean(
+    document.fullscreenElement ||
+    document.webkitFullscreenElement ||
+    document.mozFullScreenElement ||
+    document.msFullscreenElement
+  );
+}
+
+function swallowPromise(result) {
+  if (result && typeof result.then === 'function') {
+    result.then(undefined, () => {});
+  }
+}
+
+function requestGameFullscreen({ manual = false } = {}) {
+  if (typeof document === 'undefined') return false;
+  if (!manual && userExitedFullscreen) return false;
+  if (isGameFullscreen()) {
+    if (manual) userExitedFullscreen = false;
+    return true;
+  }
+  if (manual) userExitedFullscreen = false;
+  const el = document.documentElement;
+  if (!el) return false;
+  try {
+    if (typeof el.requestFullscreen === 'function') {
+      try {
+        swallowPromise(el.requestFullscreen({ navigationUI: 'hide' }));
+      } catch (_) {
+        swallowPromise(el.requestFullscreen());
+      }
+      return true;
+    }
+    if (typeof el.webkitRequestFullscreen === 'function') {
+      swallowPromise(el.webkitRequestFullscreen());
+      return true;
+    }
+    if (typeof el.mozRequestFullScreen === 'function') {
+      swallowPromise(el.mozRequestFullScreen());
+      return true;
+    }
+    if (typeof el.msRequestFullscreen === 'function') {
+      swallowPromise(el.msRequestFullscreen());
+      return true;
+    }
+  } catch (_) {
+    return false;
+  }
+  return false;
+}
+
+function exitGameFullscreen() {
+  userExitedFullscreen = true;
+  if (typeof document === 'undefined' || !isGameFullscreen()) return true;
+  try {
+    if (typeof document.exitFullscreen === 'function') {
+      swallowPromise(document.exitFullscreen());
+      return true;
+    }
+    if (typeof document.webkitExitFullscreen === 'function') {
+      swallowPromise(document.webkitExitFullscreen());
+      return true;
+    }
+    if (typeof document.mozCancelFullScreen === 'function') {
+      swallowPromise(document.mozCancelFullScreen());
+      return true;
+    }
+    if (typeof document.msExitFullscreen === 'function') {
+      swallowPromise(document.msExitFullscreen());
+      return true;
+    }
+  } catch (_) {
+    return false;
+  }
+  return false;
+}
+
+function toggleGameFullscreen() {
+  return isGameFullscreen() ? exitGameFullscreen() : requestGameFullscreen({ manual: true });
+}
+
+function detectTouchDevice() {
+  if (typeof window === 'undefined') return false;
+  const coarse = Boolean(
+    window.matchMedia?.('(pointer: coarse)')?.matches ||
+    window.matchMedia?.('(any-pointer: coarse)')?.matches
+  );
+  const maxTouch = typeof navigator !== 'undefined' && Number(navigator.maxTouchPoints) > 0;
+  const hasTouchStart = 'ontouchstart' in window;
+  const fineHover = Boolean(
+    window.matchMedia?.('(pointer: fine) and (hover: hover)')?.matches
+  );
+  // Avoid false positives on non-touch desktop Chrome exposing ontouchstart with maxTouchPoints === 0
+  const touchStartReliable = hasTouchStart && (
+    typeof navigator?.maxTouchPoints !== 'number' ||
+    navigator.maxTouchPoints > 0 ||
+    !fineHover
+  );
+  return touchDetected || coarse || maxTouch || touchStartReliable;
+}
+
+function updateViewportState() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const w = Math.max(1, window.innerWidth || 390);
+  const h = Math.max(1, window.innerHeight || 844);
+  const isTouch = detectTouchDevice();
+  const isWidePortrait = w < h && w >= 600;
+  const body = document.body;
+  if (body) {
+    body.classList.toggle('is-touch', isTouch);
+    body.classList.toggle('is-wide-portrait', isWidePortrait);
+  }
+  const rootStyle = document.documentElement?.style;
+  if (!rootStyle) return;
+  if (isWidePortrait) {
+    rootStyle.setProperty('--portrait-scale', clamp(w / 485, 1.25, 2.25).toFixed(3));
+    rootStyle.setProperty('--hud-scale', clamp(w / 520, 1.2, 1.92).toFixed(3));
+    rootStyle.setProperty('--ctrl-scale', clamp(Math.min(w / 475, h / 900), 1.25, 2.1).toFixed(3));
+  } else {
+    rootStyle.removeProperty('--portrait-scale');
+    rootStyle.removeProperty('--hud-scale');
+    rootStyle.removeProperty('--ctrl-scale');
+  }
+}
+
+function syncFullscreenState() {
+  const active = isGameFullscreen();
+  if (wasFullscreen && !active) userExitedFullscreen = true;
+  if (active) userExitedFullscreen = false;
+  wasFullscreen = active;
+  ui.setFullscreenState?.(active);
+  resize();
+  requestAnimationFrame(resize);
+  setTimeout(resize, 120);
+}
 
 let mode = 'idle';
 let tournamentRound = null;
@@ -1481,15 +1627,36 @@ function frame(now) {
 }
 
 function resize() {
-  safeCall(() => renderer.resize(window.innerWidth, window.innerHeight));
+  updateViewportState();
+  safeCall(() => renderer.resize(canvas?.clientWidth || window.innerWidth, canvas?.clientHeight || window.innerHeight));
 }
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 120));
+window.visualViewport?.addEventListener('resize', resize);
+window.matchMedia?.('(pointer: coarse)')?.addEventListener?.('change', updateViewportState);
+window.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'touch' && !touchDetected) {
+    touchDetected = true;
+    updateViewportState();
+  }
+}, { passive: true });
+window.addEventListener('touchstart', () => {
+  if (!touchDetected) {
+    touchDetected = true;
+    updateViewportState();
+  }
+}, { passive: true, once: true });
+for (const ev of ['fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange', 'MSFullscreenChange']) {
+  document.addEventListener(ev, syncFullscreenState);
+}
 resize();
+syncFullscreenState();
 
 function getState() {
   return {
     mode,
+    isFullscreen: isGameFullscreen(),
+    isTouch: Boolean(document.body?.classList?.contains('is-touch')),
     cameraMode: renderer.getCameraMode?.() || settings.cameraMode || 'behind',
     courtTheme: renderer.getTheme?.() || settings.courtTheme || 'open',
     tournamentRound: tournamentRound?.index ?? null,
@@ -1560,6 +1727,10 @@ function getMatchStats() {
 
 window.__game = {
   getState,
+  requestGameFullscreen,
+  exitGameFullscreen,
+  toggleGameFullscreen,
+  isGameFullscreen,
   triggerReplayDemo,
   isReplaying: () => replayCtrl.isActive(),
   skipReplay: stopReplay,

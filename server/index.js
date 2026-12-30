@@ -26,7 +26,7 @@ async function serveHttp(req, res, getStats) {
   }
   if (path === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    return res.end(JSON.stringify({ ok: true, runtime: 'node', version: '2.0', ...getStats() }));
+    return res.end(JSON.stringify({ ok: true, runtime: 'node', version: '2.1', ...getStats() }));
   }
   if (path === '/') path = '/index.html';
   const mime = MIME.get(extname(path));

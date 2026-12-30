@@ -3,6 +3,8 @@ const $ = (id) => document.getElementById(id);
 
 const ICON_SOUND = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg>';
 const ICON_MUTE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><line x1="16" y1="9" x2="21" y2="15"></line><line x1="21" y1="9" x2="16" y2="15"></line></svg>';
+const ICON_FULLSCREEN_ENTER = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
+const ICON_FULLSCREEN_EXIT = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
 const HIT_FEEDBACK_QUALITIES = new Set(['burst', 'perfect', 'parry', 'net_kill', 'dive_save', 'good', 'late', 'serve']);
 const CAMERA_MODE_LABELS = Object.freeze({
   behind: '背视', broadcast: '转播', low: '贴地', sideline: '侧视'
@@ -103,6 +105,9 @@ function ensureMatchUI() {
   // v1.8 机位切换按钮与提示兜底（旧缓存页补齐缺失控件）
   if (!$('btn-camera')) $('hud-settings-btn')?.insertAdjacentHTML?.('beforebegin',
     '<button id="btn-camera" class="hud-camera-btn" type="button" aria-label="切换镜头机位" title="切换镜头机位"><span class="cam-prefix">机位·</span>背视</button>');
+  // v2.1 全屏切换按钮兜底（旧缓存页补齐缺失控件）
+  if (!$('btn-fullscreen')) $('hud-settings-btn')?.insertAdjacentHTML?.('beforebegin',
+    `<button id="btn-fullscreen" class="hud-icon-btn hud-fullscreen-btn" type="button" aria-label="进入全屏" title="进入全屏" aria-pressed="false">${ICON_FULLSCREEN_ENTER}</button>`);
   if (!$('camera-mode-toast')) hud?.insertAdjacentHTML?.('afterend',
     '<div id="camera-mode-toast" class="camera-mode-toast" hidden aria-live="polite"></div>');
   if (!$('rematch-hint')) $('rematch-btn')?.parentElement?.insertAdjacentHTML?.('beforebegin',
@@ -231,6 +236,7 @@ export function createUI(handlers = {}) {
   const hudEnergyLabel = $('hud-energy-label');
   const hudModeBadge = $('hud-mode-badge');
   const cameraBtn = $('btn-camera');
+  const fullscreenBtn = $('btn-fullscreen');
   const cameraModeToast = $('camera-mode-toast');
   const cameraModeBtns = Array.from(document.querySelectorAll('[data-camera-mode]'));
   const hudSettingsBtn = $('hud-settings-btn');
@@ -873,6 +879,18 @@ export function createUI(handlers = {}) {
     hudMuteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
   }
 
+  function setFullscreenState(active) {
+    if (!fullscreenBtn) return;
+    const on = !!active;
+    fullscreenBtn.innerHTML = on ? ICON_FULLSCREEN_EXIT : ICON_FULLSCREEN_ENTER;
+    fullscreenBtn.classList.toggle('is-active', on);
+    fullscreenBtn.classList.toggle('is-fullscreen', on);
+    fullscreenBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const label = on ? '退出全屏' : '进入全屏';
+    fullscreenBtn.title = label;
+    fullscreenBtn.setAttribute('aria-label', label);
+  }
+
   function renderRallyChart(history) {
     if (!rallyChart) return;
     rallyChart.replaceChildren();
@@ -996,6 +1014,7 @@ export function createUI(handlers = {}) {
 
   // 事件绑定
   cameraBtn?.addEventListener('click', () => handlers.onCycleCamera?.());
+  fullscreenBtn?.addEventListener('click', () => handlers.onToggleFullscreen?.());
   for (const btn of cameraModeBtns) {
     btn.addEventListener('click', () => {
       const mode = btn.dataset.cameraMode;
@@ -1245,6 +1264,7 @@ export function createUI(handlers = {}) {
     setSpectatorMode,
     setRematchHint,
     setMuted,
+    setFullscreenState,
     setBgmEnabled,
     showEmoteBubble,
     hideEmotePicker,

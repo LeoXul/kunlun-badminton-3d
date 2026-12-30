@@ -397,7 +397,7 @@ const health = await fetch(new URL('/health', LIVE_URL), { redirect: 'manual', s
 assert.equal(health.status, 200, `/health HTTP ${health.status}`);
 const data = await health.json();
 assert.equal(data.ok, true);
-assert.equal(data.version, '2.0');
+assert.equal(data.version, '2.1');
 console.log('✓ /health', data);
 
 const results = {};
