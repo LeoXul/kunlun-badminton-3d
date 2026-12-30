@@ -1,26 +1,53 @@
 import * as THREE from '../vendor/three.module.js';
-import {
-  buildCourtScene,
-  buildPlayerMesh,
-  buildShuttleMesh,
-} from './court_mesh.js';
+import { buildCourtScene, buildShuttleMesh } from './court_mesh.js';
+import { buildPlayerMesh } from './player_mesh.js';
+import { createVfxSystem } from './vfx.js';
 
-function createSoftGlowTexture() {
-  if (typeof document === 'undefined' || !document.createElement) {
-    return null;
+// Bake only the light boxes, so animated court elements never enter the reflection map.
+function createArenaEnvironment(renderer) {
+  const arena = new THREE.Scene();
+  arena.background = new THREE.Color(0x34435a);
+  const box = new THREE.BoxGeometry();
+  const overhead = new THREE.MeshBasicMaterial({ color: new THREE.Color(5.2, 5.6, 6) });
+  const sideline = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 0.94, 1.35) });
+  const floor = new THREE.MeshBasicMaterial({ color: 0x143c34 });
+
+  function addBox(material, x, y, z, width, height, depth) {
+    const panel = new THREE.Mesh(box, material);
+    panel.position.set(x, y, z);
+    panel.scale.set(width, height, depth);
+    arena.add(panel);
   }
-  const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
-  grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
-  grad.addColorStop(0.32, 'rgba(255, 255, 255, 0.85)');
-  grad.addColorStop(0.7, 'rgba(255, 255, 255, 0.22)');
-  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 64, 64);
-  return new THREE.CanvasTexture(canvas);
+
+  let generator;
+  try {
+    // Some headless contexts expose WebGL 2 without renderable half-float textures.
+    const extensions = renderer.extensions;
+    if (!extensions.has('EXT_color_buffer_float') && !extensions.has('EXT_color_buffer_half_float')) {
+      return null;
+    }
+
+    for (const side of [-1, 1]) {
+      for (const z of [-7.2, -3.6, 0, 3.6, 7.2]) {
+        addBox(overhead, side * 4.9, 9, z, 1.1, 0.12, 2.6);
+      }
+      addBox(sideline, side * 10, 1.5, 0, 0.1, 1.2, 19);
+    }
+    addBox(floor, 0, -2, 0, 18, 0.1, 24);
+    generator = new THREE.PMREMGenerator(renderer);
+    return generator.fromScene(arena);
+  } catch (error) {
+    // A failed cube capture can leave a face bound instead of the canvas.
+    renderer.setRenderTarget(null);
+    console.warn('Arena reflections unavailable, using direct lighting.', error);
+    return null;
+  } finally {
+    generator?.dispose();
+    box.dispose();
+    overhead.dispose();
+    sideline.dispose();
+    floor.dispose();
+  }
 }
 
 function createShadowDotTexture() {
@@ -58,168 +85,6 @@ function createLandingFillTexture() {
   return new THREE.CanvasTexture(canvas);
 }
 
-function createRibbonTrail(maxPoints, baseWidth) {
-  const vertexCount = maxPoints * 2;
-  const positions = new Float32Array(vertexCount * 3);
-  const colors = new Float32Array(vertexCount * 3);
-  const indices = [];
-
-  for (let i = 0; i < maxPoints - 1; i++) {
-    const a = i * 2;
-    const b = a + 1;
-    const c = a + 2;
-    const d = a + 3;
-    indices.push(a, b, c, b, d, c);
-  }
-
-  const geo = new THREE.BufferGeometry();
-  const posAttr = new THREE.BufferAttribute(positions, 3);
-  posAttr.setUsage(THREE.DynamicDrawUsage);
-  const colAttr = new THREE.BufferAttribute(colors, 3);
-  colAttr.setUsage(THREE.DynamicDrawUsage);
-
-  geo.setAttribute('position', posAttr);
-  geo.setAttribute('color', colAttr);
-  geo.setIndex(indices);
-  geo.setDrawRange(0, 0);
-
-  const mat = new THREE.MeshBasicMaterial({
-    vertexColors: true,
-    transparent: true,
-    opacity: 0.92,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.frustumCulled = false;
-  mesh.renderOrder = 5;
-
-  const headColor = new THREE.Color(0xe0f2fe);
-  const midColor = new THREE.Color(0x93c5fd);
-  const tailColor = new THREE.Color(0x000000);
-  const tmpDir = new THREE.Vector3();
-  const tmpToCam = new THREE.Vector3();
-  const tmpSide = new THREE.Vector3();
-  const tmpCol = new THREE.Color();
-
-  function updateMesh(points, cameraPos, style, elapsed) {
-    const count = points.length;
-    if (count < 2) {
-      geo.setDrawRange(0, 0);
-      mesh.visible = false;
-      return;
-    }
-
-    mesh.visible = true;
-    let widthScale = 1.0;
-    let jitterAmp = 0;
-
-    if (style === 'parry') {
-      headColor.setHex(0xe0faff);
-      midColor.setHex(0x8b5cf6);
-      tailColor.setHex(0x0891b2);
-      widthScale = 1.68;
-      jitterAmp = 0.055;
-      mat.opacity = 0.96;
-    } else if (style === 'perfect') {
-      headColor.setHex(0xfffbeb);
-      midColor.setHex(0xfbbf24);
-      tailColor.setHex(0xea580c);
-      widthScale = 1.82;
-      jitterAmp = 0.018;
-      mat.opacity = 0.98;
-    } else if (style === 'smash') {
-      headColor.setHex(0xfff7ed);
-      midColor.setHex(0xfb923c);
-      tailColor.setHex(0xc2410c);
-      widthScale = 1.38;
-      mat.opacity = 0.88;
-    } else {
-      headColor.setHex(0xf8fafc);
-      midColor.setHex(0xbae6fd);
-      tailColor.setHex(0x38bdf8);
-      widthScale = 0.92;
-      mat.opacity = 0.72;
-    }
-
-    for (let i = 0; i < count; i++) {
-      const p = points[i];
-      const t = i / (count - 1); // 0 = newest head, 1 = oldest tail
-
-      if (i === 0) {
-        tmpDir.subVectors(points[0], points[1]);
-      } else if (i === count - 1) {
-        tmpDir.subVectors(points[i - 1], points[i]);
-      } else {
-        tmpDir.subVectors(points[i - 1], points[i + 1]);
-      }
-      if (tmpDir.lengthSq() < 1e-6) {
-        tmpDir.set(0, 0, -1);
-      } else {
-        tmpDir.normalize();
-      }
-
-      tmpToCam.subVectors(cameraPos, p).normalize();
-      tmpSide.crossVectors(tmpDir, tmpToCam);
-      if (tmpSide.lengthSq() < 1e-6) {
-        tmpSide.set(1, 0, 0);
-      } else {
-        tmpSide.normalize();
-      }
-
-      // Taper smoothly toward the tail
-      const taper = Math.pow(1 - t, 1.25);
-      const halfW = baseWidth * widthScale * taper;
-
-      // Subtle electric lightning zigzag for parry trail
-      let offsetJ = 0;
-      if (jitterAmp > 0 && i > 0 && i < count - 1) {
-        offsetJ =
-          Math.sin(i * 4.7 + elapsed * 48) * jitterAmp * (1 - t * 0.4);
-      }
-
-      const cx = p.x + tmpSide.x * offsetJ;
-      const cy = p.y + tmpSide.y * offsetJ;
-      const cz = p.z + tmpSide.z * offsetJ;
-
-      const vi = i * 2;
-      positions[vi * 3] = cx + tmpSide.x * halfW;
-      positions[vi * 3 + 1] = cy + tmpSide.y * halfW;
-      positions[vi * 3 + 2] = cz + tmpSide.z * halfW;
-
-      positions[(vi + 1) * 3] = cx - tmpSide.x * halfW;
-      positions[(vi + 1) * 3 + 1] = cy - tmpSide.y * halfW;
-      positions[(vi + 1) * 3 + 2] = cz - tmpSide.z * halfW;
-
-      // Gradient color + alpha fade into black (for additive blending)
-      if (t < 0.45) {
-        tmpCol.copy(headColor).lerp(midColor, t / 0.45);
-      } else {
-        tmpCol.copy(midColor).lerp(tailColor, (t - 0.45) / 0.55);
-      }
-      const fade = Math.pow(1 - t, 1.55);
-      const r = tmpCol.r * fade;
-      const g = tmpCol.g * fade;
-      const b = tmpCol.b * fade;
-
-      colors[vi * 3] = r;
-      colors[vi * 3 + 1] = g;
-      colors[vi * 3 + 2] = b;
-      colors[(vi + 1) * 3] = r;
-      colors[(vi + 1) * 3 + 1] = g;
-      colors[(vi + 1) * 3 + 2] = b;
-    }
-
-    posAttr.needsUpdate = true;
-    colAttr.needsUpdate = true;
-    geo.setDrawRange(0, (count - 1) * 6);
-  }
-
-  return { mesh, updateMesh };
-}
-
 /**
  * Create the complete Three.js badminton renderer with portrait-first adaptive camera and hit VFX.
  */
@@ -235,7 +100,6 @@ export function createRenderer(canvas) {
   );
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -244,8 +108,14 @@ export function createRenderer(canvas) {
   scene.background = new THREE.Color(0x0b1320);
   scene.fog = new THREE.FogExp2(0x0b1320, 0.0135);
 
+  const pmremTarget = createArenaEnvironment(renderer);
+  scene.environment = pmremTarget?.texture ?? null;
+  scene.environmentIntensity = 0.55;
+  renderer.toneMappingExposure = pmremTarget ? 1.04 : 1.12;
+
   // Camera
   const camera = new THREE.PerspectiveCamera(51, 390 / 844, 0.1, 120);
+  scene.userData.camera = camera; // Orient VFX ribbons and flashes in both camera profiles.
 
   // Lighting: bright, clear, stadium-grade lighting with soft ground shadows
   const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x163d2d, 0.85);
@@ -316,18 +186,11 @@ export function createRenderer(canvas) {
   shuttleShadow.position.y = 0.01;
   scene.add(shuttleShadow);
 
-  // 4. Dual-Layer Glowing Ribbon Trail (outer aura + hot bright core)
-  const MAX_TRAIL_POINTS = 22;
-  const trailPoints = [];
-  const trailPool = Array.from({ length: MAX_TRAIL_POINTS }, () => new THREE.Vector3());
-  const outerRibbon = createRibbonTrail(MAX_TRAIL_POINTS, 0.115);
-  const coreRibbon = createRibbonTrail(MAX_TRAIL_POINTS, 0.044);
-  scene.add(outerRibbon.mesh);
-  scene.add(coreRibbon.mesh);
-
-  let trailSampleAccum = 0;
-  const lastShuttlePos = new THREE.Vector3();
-  let hasLastShuttlePos = false;
+  // 4. The VFX system owns all flight trails and impact effects.
+  const vfx = createVfxSystem(THREE, scene);
+  let wasInFlight = false;
+  let wasServing = false;
+  let lastHitTime;
 
   // 5. Real-Time Ground Landing Prediction Ring
   const landingGroup = new THREE.Group();
@@ -350,12 +213,13 @@ export function createRenderer(canvas) {
   landingFillDisc.rotation.x = -Math.PI / 2;
   landingGroup.add(landingFillDisc);
 
+  // Only the fill glows. Keep the outlines legible against bright court reflections.
   const landingOuterMat = new THREE.MeshBasicMaterial({
     color: 0xf8fafc,
     transparent: true,
     opacity: 0.92,
     side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
+    toneMapped: false,
     depthWrite: false,
   });
   const landingOuterRing = new THREE.Mesh(
@@ -370,7 +234,7 @@ export function createRenderer(canvas) {
     transparent: true,
     opacity: 0.85,
     side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
+    toneMapped: false,
     depthWrite: false,
   });
   const landingInnerRing = new THREE.Mesh(
@@ -388,7 +252,7 @@ export function createRenderer(canvas) {
     color: 0xfde047,
     transparent: true,
     opacity: 0,
-    blending: THREE.AdditiveBlending,
+    toneMapped: false,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
@@ -403,107 +267,10 @@ export function createRenderer(canvas) {
   landingGroup.add(tickGroup);
   scene.add(landingGroup);
 
-  // 6. Impact VFX Pools: Shockwave Rings, Flash Spheres, and Spark Particles
-  const SHOCKWAVE_POOL_SIZE = 10;
-  const shockwaveGeo = new THREE.RingGeometry(0.16, 0.28, 32);
-  const shockwaves = [];
-  for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(shockwaveGeo, mat);
-    mesh.visible = false;
-    mesh.renderOrder = 6;
-    scene.add(mesh);
-    shockwaves.push({
-      mesh,
-      mat,
-      active: false,
-      age: 0,
-      delay: 0,
-      duration: 0.3,
-      startScale: 0.4,
-      endScale: 3.5,
-      baseOpacity: 0.9,
-    });
-  }
-
-  const FLASH_POOL_SIZE = 4;
-  const flashGeo = new THREE.SphereGeometry(0.16, 12, 10);
-  const flashes = [];
-  for (let i = 0; i < FLASH_POOL_SIZE; i++) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(flashGeo, mat);
-    mesh.visible = false;
-    mesh.renderOrder = 7;
-    scene.add(mesh);
-    flashes.push({
-      mesh,
-      mat,
-      active: false,
-      age: 0,
-      duration: 0.14,
-      maxScale: 2.2,
-    });
-  }
-
-  const MAX_SPARKS = 140;
-  const sparkPositions = new Float32Array(MAX_SPARKS * 3);
-  const sparkColors = new Float32Array(MAX_SPARKS * 3);
-  const sparkGeo = new THREE.BufferGeometry();
-  const sparkPosAttr = new THREE.BufferAttribute(sparkPositions, 3);
-  sparkPosAttr.setUsage(THREE.DynamicDrawUsage);
-  const sparkColAttr = new THREE.BufferAttribute(sparkColors, 3);
-  sparkColAttr.setUsage(THREE.DynamicDrawUsage);
-  sparkGeo.setAttribute('position', sparkPosAttr);
-  sparkGeo.setAttribute('color', sparkColAttr);
-
-  const glowTex = createSoftGlowTexture();
-  const sparkMat = new THREE.PointsMaterial({
-    size: 0.24,
-    map: glowTex,
-    vertexColors: true,
-    transparent: true,
-    opacity: 0.95,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    sizeAttenuation: true,
-  });
-  const sparkPoints = new THREE.Points(sparkGeo, sparkMat);
-  sparkPoints.frustumCulled = false;
-  sparkPoints.renderOrder = 7;
-  scene.add(sparkPoints);
-
-  const sparks = Array.from({ length: MAX_SPARKS }, () => ({
-    active: false,
-    x: 0,
-    y: -100,
-    z: 0,
-    vx: 0,
-    vy: 0,
-    vz: 0,
-    age: 0,
-    maxAge: 0.5,
-    r: 1,
-    g: 1,
-    b: 1,
-  }));
-  let sparkCursor = 0;
-
-  for (let i = 0; i < MAX_SPARKS; i++) {
-    sparkPositions[i * 3 + 1] = -100;
-  }
+  // Match state is mutated in place. Compare the displayed values, not the object.
+  let lastNearScore;
+  let lastFarScore;
+  let lastRallyCount;
 
   // Camera layout & smooth tracking state
   const camState = {
@@ -512,6 +279,8 @@ export function createRenderer(canvas) {
     aspect: 390 / 844,
     mode: 'portrait',
     fov: 51,
+    zoomDegrees: 0,
+    targetZoomDegrees: 0,
     basePos: new THREE.Vector3(0, 11.4, 17.3),
     baseLookAt: new THREE.Vector3(0, -0.1, 0.9),
     currentPos: new THREE.Vector3(0, 11.4, 17.3),
@@ -564,7 +333,7 @@ export function createRenderer(canvas) {
       camState.baseLookAt.set(0, 0.65, 0.1);
     }
 
-    camera.fov = camState.fov;
+    camera.fov = camState.fov - camState.zoomDegrees;
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
 
@@ -584,69 +353,17 @@ export function createRenderer(canvas) {
     applyCameraProfile(w, h);
   }
 
-  function spawnShockwave(pos, colorHex, startScale, endScale, duration, delay = 0) {
-    let slot = shockwaves.find((s) => !s.active);
-    if (!slot) slot = shockwaves[0];
-    slot.active = true;
-    slot.age = -delay;
-    slot.delay = delay;
-    slot.duration = duration;
-    slot.startScale = startScale;
-    slot.endScale = endScale;
-    slot.baseOpacity = 0.92;
-    slot.mat.color.setHex(colorHex);
-    slot.mesh.position.set(pos.x, pos.y, pos.z);
-    slot.mesh.scale.setScalar(startScale);
-    slot.mesh.visible = delay <= 0;
+  function triggerPlayerSwing(side, shotType = 'clear', quality = 'good', poseHint) {
+    const player = side === 'far' ? farPlayerMesh : nearPlayerMesh;
+    player.triggerSwing(shotType, quality, poseHint);
   }
 
-  function spawnFlash(pos, colorHex, maxScale, duration) {
-    let slot = flashes.find((f) => !f.active);
-    if (!slot) slot = flashes[0];
-    slot.active = true;
-    slot.age = 0;
-    slot.duration = duration;
-    slot.maxScale = maxScale;
-    slot.mat.color.setHex(colorHex);
-    slot.mesh.position.set(pos.x, pos.y, pos.z);
-    slot.mesh.scale.setScalar(0.5);
-    slot.mesh.visible = true;
+  function triggerAudienceCheer(intensity = 1) {
+    courtScene.triggerAudienceCheer?.(intensity);
   }
 
-  function spawnSparks(pos, count, paletteHex, speedMin, speedMax) {
-    const colorTmp = new THREE.Color();
-    for (let i = 0; i < count; i++) {
-      const sp = sparks[sparkCursor];
-      sparkCursor = (sparkCursor + 1) % MAX_SPARKS;
-
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(2 * Math.random() - 1);
-      const speed = speedMin + Math.random() * (speedMax - speedMin);
-
-      sp.active = true;
-      sp.x = pos.x;
-      sp.y = pos.y;
-      sp.z = pos.z;
-      sp.vx = Math.sin(phi) * Math.cos(theta) * speed;
-      sp.vy = Math.abs(Math.cos(phi)) * speed * 0.85 + 0.6;
-      sp.vz = Math.sin(phi) * Math.sin(theta) * speed;
-      sp.age = 0;
-      sp.maxAge = 0.24 + Math.random() * 0.34;
-
-      const hex = paletteHex[i % paletteHex.length];
-      colorTmp.setHex(hex);
-      sp.r = colorTmp.r;
-      sp.g = colorTmp.g;
-      sp.b = colorTmp.b;
-    }
-  }
-
-  function triggerPlayerSwing(side, shotType = 'clear', quality = 'good') {
-    if (side === 'far') {
-      farPlayerMesh.triggerSwing(shotType, quality);
-    } else {
-      nearPlayerMesh.triggerSwing(shotType, quality);
-    }
+  function setSlowMoFactor(factor = 1) {
+    camState.targetZoomDegrees = factor < 0.8 ? 3.5 : 0;
   }
 
   function triggerShake(intensity = 0.18, duration = 0.22) {
@@ -665,104 +382,21 @@ export function createRenderer(canvas) {
 
   function triggerHitEffect(pos, shotType = 'clear', quality = 'good') {
     if (!pos) return;
-    const p = {
-      x: Number(pos.x) || 0,
-      y: Number(pos.y) || 1.2,
-      z: Number(pos.z) || 0,
-    };
+    vfx.spawnHitBurst(pos, shotType, quality);
 
-    if (quality === 'parry') {
-      // Electric cyan-violet counter burst
-      spawnShockwave(p, 0x22d3ee, 0.45, 5.2, 0.38, 0);
-      spawnShockwave(p, 0xa855f7, 0.35, 3.8, 0.34, 0.05);
-      spawnFlash(p, 0x67e8f9, 3.4, 0.18);
-      spawnSparks(p, 34, [0x67e8f9, 0x22d3ee, 0xa855f7, 0xffffff], 3.2, 9.2);
+    if (quality === 'parry' || quality >= 1.15) {
       triggerShake(0.32, 0.26);
-    } else if (quality === 'perfect') {
-      // Blazing golden perfect smash burst
-      spawnShockwave(p, 0xfde047, 0.45, 5.4, 0.38, 0);
-      spawnShockwave(p, 0xf97316, 0.35, 3.8, 0.34, 0.05);
-      spawnFlash(p, 0xfef08a, 3.5, 0.18);
-      spawnSparks(p, 36, [0xfef08a, 0xfbbf24, 0xf97316, 0xffffff], 3.0, 9.0);
+    } else if (quality === 'perfect' || (shotType === 'smash' && quality >= 0.98)) {
       triggerShake(0.28, 0.24);
     } else if (shotType === 'smash') {
-      // Power smash fiery ring & sparks
-      spawnShockwave(p, 0xfdba74, 0.4, 3.8, 0.30, 0);
-      spawnFlash(p, 0xfed7aa, 2.5, 0.14);
-      spawnSparks(p, 20, [0xfdba74, 0xfb923c, 0xfff7ed], 2.4, 6.8);
       triggerShake(0.16, 0.18);
-    } else {
-      // Clean crisp white-cyan hit pop
-      spawnShockwave(p, 0xe0f2fe, 0.32, 2.2, 0.22, 0);
-      spawnFlash(p, 0xf0f9ff, 1.5, 0.1);
-      spawnSparks(p, 8, [0xf8fafc, 0xbae6fd], 1.5, 4.2);
     }
   }
 
-  function updateTrail(shuttle, dt) {
-    if (!shuttle || !shuttle.pos || !shuttle.inFlight) {
-      trailPoints.length = 0;
-      hasLastShuttlePos = false;
-      outerRibbon.updateMesh(trailPoints, camera.position, 'normal', elapsedTime);
-      coreRibbon.updateMesh(trailPoints, camera.position, 'normal', elapsedTime);
-      return;
-    }
-
-    const sx = Number(shuttle.pos.x) || 0;
-    const sy = Number(shuttle.pos.y) || 0;
-    const sz = Number(shuttle.pos.z) || 0;
-
-    if (hasLastShuttlePos) {
-      const jumpDistSq =
-        (sx - lastShuttlePos.x) ** 2 +
-        (sy - lastShuttlePos.y) ** 2 +
-        (sz - lastShuttlePos.z) ** 2;
-      if (jumpDistSq > 4.5) {
-        // Shuttle teleported (e.g., reset for serve)
-        trailPoints.length = 0;
-      }
-    }
-    lastShuttlePos.set(sx, sy, sz);
-    hasLastShuttlePos = true;
-
-    let style = 'normal';
-    let targetLen = 14;
-    if (shuttle.quality === 'parry') {
-      style = 'parry';
-      targetLen = 22;
-    } else if (shuttle.quality === 'perfect') {
-      style = 'perfect';
-      targetLen = 22;
-    } else if (shuttle.shotType === 'smash') {
-      style = 'smash';
-      targetLen = 18;
-    }
-
-    trailSampleAccum += dt;
-    const sampleStep = 1 / 75;
-    if (trailPoints.length === 0) {
-      const pt = trailPool[0];
-      pt.set(sx, sy, sz);
-      trailPoints.push(pt);
-    } else if (trailSampleAccum >= sampleStep) {
-      trailSampleAccum = 0;
-      // Rotate pool vector to front
-      const reused =
-        trailPoints.length >= targetLen
-          ? trailPoints.pop()
-          : trailPool[trailPoints.length];
-      reused.set(sx, sy, sz);
-      trailPoints.unshift(reused);
-      while (trailPoints.length > targetLen) {
-        trailPoints.pop();
-      }
-    } else {
-      // Always keep head pinned tightly to current shuttle position
-      trailPoints[0].set(sx, sy, sz);
-    }
-
-    outerRibbon.updateMesh(trailPoints, camera.position, style, elapsedTime);
-    coreRibbon.updateMesh(trailPoints, camera.position, style, elapsedTime);
+  function triggerSmashImpact(pos, quality = 'good') {
+    if (!pos) return;
+    vfx.spawnShockwave(pos, quality);
+    triggerShake(0.9, 0.3);
   }
 
   function updateLandingIndicator(shuttle, landing, hitWindow) {
@@ -841,86 +475,17 @@ export function createRenderer(canvas) {
     landingInnerRing.scale.setScalar(converge);
   }
 
-  function updateVfx(dt) {
-    // Update shockwave rings (always face camera for crisp readability)
-    for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
-      const sw = shockwaves[i];
-      if (!sw.active) continue;
-      sw.age += dt;
-      if (sw.age < 0) continue;
-      sw.mesh.visible = true;
-      const t = sw.age / sw.duration;
-      if (t >= 1) {
-        sw.active = false;
-        sw.mesh.visible = false;
-        continue;
-      }
-      const easeOut = 1 - Math.pow(1 - t, 3);
-      const scale = sw.startScale + (sw.endScale - sw.startScale) * easeOut;
-      sw.mesh.scale.setScalar(scale);
-      sw.mesh.quaternion.copy(camera.quaternion);
-      sw.mat.opacity = sw.baseOpacity * (1 - t) * (1 - t);
-    }
-
-    // Update impact core flashes
-    for (let i = 0; i < FLASH_POOL_SIZE; i++) {
-      const fl = flashes[i];
-      if (!fl.active) continue;
-      fl.age += dt;
-      const t = fl.age / fl.duration;
-      if (t >= 1) {
-        fl.active = false;
-        fl.mesh.visible = false;
-        continue;
-      }
-      const s = 0.4 + fl.maxScale * Math.sin(t * Math.PI * 0.7);
-      fl.mesh.scale.setScalar(s);
-      fl.mat.opacity = 0.9 * (1 - t);
-    }
-
-    // Update spark particles
-    let anyActive = false;
-    let sparkDirty = false;
-    for (let i = 0; i < MAX_SPARKS; i++) {
-      const sp = sparks[i];
-      if (!sp.active) continue;
-      sparkDirty = true;
-      sp.age += dt;
-      if (sp.age >= sp.maxAge) {
-        sp.active = false;
-        sparkPositions[i * 3 + 1] = -100;
-        sparkColors[i * 3] = 0;
-        sparkColors[i * 3 + 1] = 0;
-        sparkColors[i * 3 + 2] = 0;
-        continue;
-      }
-      anyActive = true;
-      const drag = Math.exp(-dt * 3.4);
-      sp.vx *= drag;
-      sp.vz *= drag;
-      sp.vy = sp.vy * drag - 7.5 * dt;
-
-      sp.x += sp.vx * dt;
-      sp.y = Math.max(0.03, sp.y + sp.vy * dt);
-      sp.z += sp.vz * dt;
-
-      const fade = 1 - sp.age / sp.maxAge;
-      sparkPositions[i * 3] = sp.x;
-      sparkPositions[i * 3 + 1] = sp.y;
-      sparkPositions[i * 3 + 2] = sp.z;
-      sparkColors[i * 3] = sp.r * fade;
-      sparkColors[i * 3 + 1] = sp.g * fade;
-      sparkColors[i * 3 + 2] = sp.b * fade;
-    }
-
-    if (sparkDirty) {
-      sparkPosAttr.needsUpdate = true;
-      sparkColAttr.needsUpdate = true;
-    }
-    sparkPoints.visible = anyActive;
-  }
-
   function updateCamera(frameState, dt) {
+    // Ease the lens offset separately so resizing preserves the current zoom.
+    const delta = camState.targetZoomDegrees - camState.zoomDegrees;
+    if (delta !== 0) {
+      const response = delta > 0 ? 16 : 10;
+      const alpha = Math.abs(delta) < 0.001 ? 1 : 1 - Math.exp(-dt * response);
+      camState.zoomDegrees += delta * alpha;
+      camera.fov = camState.fov - camState.zoomDegrees;
+      camera.updateProjectionMatrix();
+    }
+
     // Landscape mode: smooth subtle lateral tracking of shuttle & near player
     // Portrait mode: rock-steady centered framing so sidelines NEVER clip
     let targetTrackX = 0;
@@ -959,8 +524,15 @@ export function createRenderer(canvas) {
         shakeState.intensity = 0;
       } else {
         const decay = (1 - progress) * (1 - progress);
-        const amp = shakeState.intensity * decay;
+        const strength = shakeState.intensity * decay;
         const t = elapsedTime * 58;
+        // At full zoom the portrait sidelines have only a few pixels to spare.
+        // Pitch the view for impact and keep translation and roll small.
+        const portrait = camState.mode === 'portrait';
+        const amp = portrait ? strength * 0.06 : strength;
+        if (portrait) {
+          camState.currentLookAt.y += Math.cos(t * 1.47) * strength * 0.5;
+        }
         camState.currentPos.x += Math.sin(t * 1.13) * amp;
         camState.currentPos.y += Math.cos(t * 1.47) * amp * 0.82;
         camState.currentLookAt.x += Math.sin(t * 1.13 + 0.5) * amp * 0.45;
@@ -976,12 +548,21 @@ export function createRenderer(canvas) {
   }
 
   function render(frameState = {}) {
-    const dt = Math.min(0.05, Math.max(0, Number(frameState.dt) || 1 / 60));
+    const rawDt = Number(frameState.dt);
+    const dt = Number.isFinite(rawDt) ? THREE.MathUtils.clamp(rawDt, 0, 0.05) : 1 / 60;
     elapsedTime += dt;
 
-    const { nearPlayer, farPlayer, shuttle, landing, hitWindow } = frameState;
+    const { nearPlayer, farPlayer, shuttle, landing, hitWindow, matchState } = frameState;
 
-    // Update animated court net
+    const near = matchState?.score?.near ?? 0;
+    const far = matchState?.score?.far ?? 0;
+    const rallyCount = matchState?.rallyCount ?? 0;
+    if (near !== lastNearScore || far !== lastFarScore || rallyCount !== lastRallyCount) {
+      courtScene.setScoreboard?.(near, far, rallyCount);
+      lastNearScore = near;
+      lastFarScore = far;
+      lastRallyCount = rallyCount;
+    }
     courtScene.update(dt);
 
     // Update players
@@ -1008,17 +589,21 @@ export function createRenderer(canvas) {
       shuttleShadow.visible = false;
     }
 
-    // Update camera before ribbon/billboards so they orient accurately
     updateCamera(frameState, dt);
 
-    // Update dynamic glowing shuttle trail
-    updateTrail(shuttle, dt);
-
-    // Update real-time ground landing prediction ring
+    const inFlight = Boolean(shuttle?.inFlight);
+    const serving = matchState?.phase === 'serve';
+    // A remote serve can arrive between frames without a visible idle phase.
+    const newServe = inFlight && wasInFlight && shuttle.shotType === 'serve' &&
+      shuttle.hitTime !== lastHitTime;
+    if ((wasInFlight && !inFlight) || (serving && !wasServing) || newServe) {
+      vfx.resetTrail();
+    }
+    wasInFlight = inFlight;
+    wasServing = serving;
+    lastHitTime = shuttle?.hitTime;
+    vfx.update(dt, shuttle, hitWindow);
     updateLandingIndicator(shuttle, landing, hitWindow);
-
-    // Update shockwaves, impact flash & spark particles
-    updateVfx(dt);
 
     renderer.render(scene, camera);
   }
@@ -1043,19 +628,30 @@ export function createRenderer(canvas) {
     };
   }
 
+  let disposed = false;
   function dispose() {
+    if (disposed) return;
+    disposed = true;
+    vfx.dispose();
+    scene.environment = null;
+    pmremTarget?.dispose();
+    // Court fixtures and player parts share geometry, materials and textures.
+    const resources = new Set();
     scene.traverse((obj) => {
-      if (obj.geometry && typeof obj.geometry.dispose === 'function') {
-        obj.geometry.dispose();
-      }
-      if (obj.material) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m.map && typeof m.map.dispose === 'function') m.map.dispose();
-          if (typeof m.dispose === 'function') m.dispose();
+      if (obj.isInstancedMesh) resources.add(obj);
+      if (obj.shadow) resources.add(obj.shadow);
+      if (obj.geometry) resources.add(obj.geometry);
+      if (!obj.material) return;
+      const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const material of materials) {
+        if (!material || resources.has(material)) continue;
+        resources.add(material);
+        for (const value of Object.values(material)) {
+          if (value?.isTexture) resources.add(value);
         }
       }
     });
+    for (const resource of resources) resource.dispose();
     renderer.dispose();
   }
 
@@ -1075,6 +671,9 @@ export function createRenderer(canvas) {
     render,
     triggerPlayerSwing,
     triggerHitEffect,
+    triggerSmashImpact,
+    triggerAudienceCheer,
+    setSlowMoFactor,
     triggerNetShake,
     triggerShake,
     getCameraInfo,

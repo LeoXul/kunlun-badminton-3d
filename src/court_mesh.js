@@ -33,91 +33,394 @@ function createProceduralCanvas(width, height) {
   return canvas;
 }
 
-function makeCourtMatTexture(THREE) {
-  const canvas = createProceduralCanvas(512, 512);
-  if (!canvas) return null;
-  const ctx = canvas.getContext('2d');
-
-  // Rich BWF emerald PVC base
-  ctx.fillStyle = '#14824f';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Subtle matte PVC granular micro-speckle
-  let seed = 1337;
-  const rand = () => {
+function createSeededRandom(initialSeed) {
+  let seed = initialSeed >>> 0 || 1337;
+  return () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
+}
 
-  for (let i = 0; i < 16000; i++) {
-    const x = rand() * 512;
-    const y = rand() * 512;
-    const bright = rand() > 0.5;
-    ctx.fillStyle = bright
-      ? 'rgba(130, 240, 185, 0.045)'
-      : 'rgba(6, 48, 28, 0.055)';
-    ctx.fillRect(x, y, 2, 2);
+/**
+ * Convert a single-channel [0..1] Float32Array heightmap into a tangent-space normal map CanvasTexture.
+ */
+function buildNormalTextureFromHeight(THREE, heightData, width, height, strength = 2.0, repeatX = 1, repeatY = 1) {
+  const canvas = createProceduralCanvas(width, height);
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(width, height);
+  const out = img.data;
+
+  for (let y = 0; y < height; y++) {
+    const ym = (y - 1 + height) % height;
+    const yp = (y + 1) % height;
+    for (let x = 0; x < width; x++) {
+      const xm = (x - 1 + width) % width;
+      const xp = (x + 1) % width;
+
+      const hL = heightData[y * width + xm];
+      const hR = heightData[y * width + xp];
+      const hD = heightData[ym * width + x];
+      const hU = heightData[yp * width + x];
+
+      const dx = (hL - hR) * strength;
+      const dy = (hD - hU) * strength;
+      const dz = 1.0;
+      const invLen = 1 / Math.hypot(dx, dy, dz);
+
+      const idx = (y * width + x) * 4;
+      out[idx] = Math.max(0, Math.min(255, Math.round((dx * invLen * 0.5 + 0.5) * 255)));
+      out[idx + 1] = Math.max(0, Math.min(255, Math.round((dy * invLen * 0.5 + 0.5) * 255)));
+      out[idx + 2] = Math.max(0, Math.min(255, Math.round((dz * invLen * 0.5 + 0.5) * 255)));
+      out[idx + 3] = 255;
+    }
   }
 
-  // Faint anti-slip micro-weave lines
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.018)';
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  if (THREE.NoColorSpace !== undefined) {
+    tex.colorSpace = THREE.NoColorSpace;
+  }
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Procedural BWF emerald anti-slip PVC court mat: diffuse + normal + roughness maps.
+ * Tuned to stay rich, vivid emerald green under stadium lights (never dark/muddy).
+ */
+function makeCourtMatMaps(THREE) {
+  const diffCanvas = createProceduralCanvas(512, 512);
+  if (!diffCanvas) return { map: null, normalMap: null, roughnessMap: null };
+  const ctx = diffCanvas.getContext('2d');
+
+  // Rich, vibrant BWF championship emerald base
+  ctx.fillStyle = '#169658';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle roll-mat tonal bands along court length
+  const bandGrad = ctx.createLinearGradient(0, 0, 512, 0);
+  bandGrad.addColorStop(0, 'rgba(28, 178, 108, 0.06)');
+  bandGrad.addColorStop(0.25, 'rgba(10, 96, 56, 0.04)');
+  bandGrad.addColorStop(0.5, 'rgba(28, 178, 108, 0.06)');
+  bandGrad.addColorStop(0.75, 'rgba(10, 96, 56, 0.04)');
+  bandGrad.addColorStop(1, 'rgba(28, 178, 108, 0.06)');
+  ctx.fillStyle = bandGrad;
+  ctx.fillRect(0, 0, 512, 512);
+
+  const rand = createSeededRandom(1337);
+
+  // Fine anti-slip PVC crystal-sand granular speckle
+  for (let i = 0; i < 20000; i++) {
+    const x = rand() * 512;
+    const y = rand() * 512;
+    const sz = rand() > 0.78 ? 2.2 : 1.4;
+    const tone = rand();
+    if (tone > 0.56) {
+      ctx.fillStyle = 'rgba(116, 244, 178, 0.075)';
+    } else if (tone > 0.22) {
+      ctx.fillStyle = 'rgba(12, 86, 48, 0.065)';
+    } else {
+      ctx.fillStyle = 'rgba(42, 206, 128, 0.055)';
+    }
+    ctx.fillRect(x, y, sz, sz);
+  }
+
+  // Subtle embossed cross-micro-grain lines
+  ctx.strokeStyle = 'rgba(220, 255, 236, 0.025)';
   ctx.lineWidth = 1;
-  for (let y = 0; y < 512; y += 16) {
+  for (let y = 0; y < 512; y += 12) {
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(512, y);
     ctx.stroke();
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(4, 8);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
+  const map = new THREE.CanvasTexture(diffCanvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(4, 8);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  // Height & roughness data (256x256 for fast startup + crisp close-up detail)
+  const size = 256;
+  const heightData = new Float32Array(size * size);
+  const roughCanvas = createProceduralCanvas(size, size);
+  const rCtx = roughCanvas.getContext('2d');
+  const rImg = rCtx.createImageData(size, size);
+  const rOut = rImg.data;
+  const randN = createSeededRandom(8841);
+
+  for (let y = 0; y < size; y++) {
+    const weaveY = Math.sin((y / size) * Math.PI * 32) * 0.08;
+    for (let x = 0; x < size; x++) {
+      const weaveX = Math.sin((x / size) * Math.PI * 32) * 0.08;
+      const pebble = (randN() - 0.5) * 0.72;
+      const h = Math.max(0, Math.min(1, 0.5 + pebble * 0.45 + weaveX + weaveY));
+      heightData[y * size + x] = h;
+
+      // Satin-matte anti-slip roughness (0.58 .. 0.76 -> 148..194)
+      const rv = Math.max(140, Math.min(208, Math.round(176 - (h - 0.5) * 44)));
+      const idx = (y * size + x) * 4;
+      rOut[idx] = rv;
+      rOut[idx + 1] = rv;
+      rOut[idx + 2] = rv;
+      rOut[idx + 3] = 255;
+    }
+  }
+  rCtx.putImageData(rImg, 0, 0);
+
+  const normalMap = buildNormalTextureFromHeight(THREE, heightData, size, size, 1.45, 4, 8);
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(4, 8);
+  if (THREE.NoColorSpace !== undefined) {
+    roughnessMap.colorSpace = THREE.NoColorSpace;
+  }
+  roughnessMap.anisotropy = 4;
+
+  return { map, normalMap, roughnessMap };
 }
 
-function makeArenaFloorTexture(THREE) {
-  const canvas = createProceduralCanvas(512, 512);
+/**
+ * Procedural tournament maple hardwood surround floor: diffuse + normal + roughness maps.
+ * Warm polished sports parquet with staggered planks, wood grain, recessed seams, and soft satin sheen.
+ */
+function makeWoodFloorMaps(THREE) {
+  const diffCanvas = createProceduralCanvas(512, 512);
+  if (!diffCanvas) return { map: null, normalMap: null, roughnessMap: null };
+  const ctx = diffCanvas.getContext('2d');
+
+  const rand = createSeededRandom(4242);
+  const plankCols = 16; // 32px wide planks
+  const plankW = 512 / plankCols;
+  const plankMeta = [];
+
+  // Base fill
+  ctx.fillStyle = '#8b5d38';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Staggered maple hardwood planks
+  for (let col = 0; col < plankCols; col++) {
+    const x0 = col * plankW;
+    const jointOffset = Math.floor(rand() * 190);
+    const segLen = 256;
+    const joints = [jointOffset, (jointOffset + segLen) % 512];
+    const colInfo = { x0, joints, segments: [] };
+
+    for (let s = 0; s < 3; s++) {
+      const yStart = s === 0 ? 0 : s === 1 ? Math.min(joints[0], joints[1]) : Math.max(joints[0], joints[1]);
+      const yEnd = s === 0 ? Math.min(joints[0], joints[1]) : s === 1 ? Math.max(joints[0], joints[1]) : 512;
+      if (yEnd <= yStart) continue;
+
+      // Warm championship maple / honey-oak tonal range
+      const toneShift = (rand() - 0.5) * 28;
+      const r = Math.max(92, Math.min(182, Math.round(142 + toneShift)));
+      const g = Math.max(60, Math.min(132, Math.round(96 + toneShift * 0.72)));
+      const b = Math.max(36, Math.min(88, Math.round(58 + toneShift * 0.48)));
+      const sheen = 0.28 + rand() * 0.16; // subtle plank-to-plank gloss variation
+
+      colInfo.segments.push({ yStart, yEnd, sheen, grainPhase: rand() * Math.PI * 2 });
+
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(x0, yStart, plankW, yEnd - yStart);
+
+      // Longitudinal fine wood grain fibers
+      const grainLines = 7;
+      for (let gl = 0; gl < grainLines; gl++) {
+        const gx = x0 + 2 + (gl + rand() * 0.6) * ((plankW - 4) / grainLines);
+        const isDark = rand() > 0.38;
+        ctx.strokeStyle = isDark
+          ? `rgba(54, 30, 14, ${0.12 + rand() * 0.14})`
+          : `rgba(218, 174, 122, ${0.09 + rand() * 0.11})`;
+        ctx.lineWidth = 0.8 + rand() * 1.1;
+        ctx.beginPath();
+        ctx.moveTo(gx, yStart);
+        const waveAmp = 0.8 + rand() * 1.6;
+        const waveFreq = 0.015 + rand() * 0.025;
+        const phase = rand() * Math.PI * 2;
+        for (let py = yStart; py <= yEnd; py += 16) {
+          ctx.lineTo(gx + Math.sin(py * waveFreq + phase) * waveAmp, py);
+        }
+        ctx.stroke();
+      }
+
+      // Subtle warm highlight bevel on one plank edge
+      ctx.fillStyle = 'rgba(255, 224, 180, 0.06)';
+      ctx.fillRect(x0 + 1, yStart, 2, yEnd - yStart);
+    }
+
+    // Crisp plank seam grooves
+    ctx.fillStyle = 'rgba(34, 19, 9, 0.56)';
+    ctx.fillRect(x0, 0, 1.4, 512);
+    for (const jy of joints) {
+      ctx.fillRect(x0, jy, plankW, 1.6);
+    }
+
+    plankMeta.push(colInfo);
+  }
+
+  const map = new THREE.CanvasTexture(diffCanvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(9, 11);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  // Heightmap & Roughness map (256x256)
+  const size = 256;
+  const scale = size / 512;
+  const heightData = new Float32Array(size * size);
+  const roughCanvas = createProceduralCanvas(size, size);
+  const rCtx = roughCanvas.getContext('2d');
+  const rImg = rCtx.createImageData(size, size);
+  const rOut = rImg.data;
+  const plankWScaled = plankW * scale;
+
+  for (let y = 0; y < size; y++) {
+    const srcY = y / scale;
+    for (let x = 0; x < size; x++) {
+      const col = Math.min(plankCols - 1, Math.floor(x / plankWScaled));
+      const localX = x - col * plankWScaled;
+      const meta = plankMeta[col];
+
+      // Find plank segment
+      let seg = meta.segments[0];
+      for (let s = 0; s < meta.segments.length; s++) {
+        if (srcY >= meta.segments[s].yStart && srcY <= meta.segments[s].yEnd) {
+          seg = meta.segments[s];
+          break;
+        }
+      }
+
+      const nearSideSeam = localX < 1.15 || localX > plankWScaled - 0.85;
+      let nearEndSeam = false;
+      for (let j = 0; j < meta.joints.length; j++) {
+        if (Math.abs(srcY - meta.joints[j]) < 2.2) {
+          nearEndSeam = true;
+          break;
+        }
+      }
+
+      // Wood grain micro-ridge along Y
+      const grainRipple =
+        Math.sin(localX * 2.1 + Math.sin(y * 0.08 + seg.grainPhase) * 1.4) * 0.06 +
+        Math.sin(localX * 4.7 + y * 0.04) * 0.03;
+
+      let h = 0.72 + grainRipple;
+      let rough = seg.sheen + grainRipple * 0.12;
+
+      if (nearSideSeam || nearEndSeam) {
+        h = 0.18;
+        rough = 0.86;
+      }
+
+      heightData[y * size + x] = Math.max(0, Math.min(1, h));
+
+      // Roughness value (polished lacquer planks ~0.30-0.44 -> 76..112, seams ~0.86 -> 220)
+      const rv = Math.max(66, Math.min(232, Math.round(rough * 255)));
+      const idx = (y * size + x) * 4;
+      rOut[idx] = rv;
+      rOut[idx + 1] = rv;
+      rOut[idx + 2] = rv;
+      rOut[idx + 3] = 255;
+    }
+  }
+  rCtx.putImageData(rImg, 0, 0);
+
+  const normalMap = buildNormalTextureFromHeight(THREE, heightData, size, size, 2.35, 9, 11);
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(9, 11);
+  if (THREE.NoColorSpace !== undefined) {
+    roughnessMap.colorSpace = THREE.NoColorSpace;
+  }
+  roughnessMap.anisotropy = 4;
+
+  return { map, normalMap, roughnessMap };
+}
+
+function makeBarrierBannerTexture(THREE) {
+  const canvas = createProceduralCanvas(512, 128);
   if (!canvas) return null;
   const ctx = canvas.getContext('2d');
 
-  ctx.fillStyle = '#131d2c';
-  ctx.fillRect(0, 0, 512, 512);
+  // Deep tournament navy background
+  const bg = ctx.createLinearGradient(0, 0, 0, 128);
+  bg.addColorStop(0, '#102036');
+  bg.addColorStop(1, '#0a1424');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 512, 128);
 
-  // Subtle architectural tile seams
-  ctx.strokeStyle = 'rgba(148, 179, 214, 0.055)';
-  ctx.lineWidth = 2;
-  for (let i = 0; i <= 512; i += 128) {
+  // Diagonal dynamic sport stripes
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+  for (let x = -40; x < 540; x += 128) {
     ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i, 512);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, i);
-    ctx.lineTo(512, i);
-    ctx.stroke();
+    ctx.moveTo(x, 128);
+    ctx.lineTo(x + 34, 0);
+    ctx.lineTo(x + 56, 0);
+    ctx.lineTo(x + 22, 128);
+    ctx.closePath();
+    ctx.fill();
   }
 
-  // Subtle tonal grain
-  let seed = 4242;
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-  for (let i = 0; i < 9000; i++) {
-    const x = rand() * 512;
-    const y = rand() * 512;
-    ctx.fillStyle =
-      rand() > 0.5 ? 'rgba(180, 210, 255, 0.022)' : 'rgba(4, 8, 16, 0.04)';
-    ctx.fillRect(x, y, 2, 2);
+  // Crisp glowing top & bottom accent lines
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(0, 14, 512, 4);
+  ctx.fillStyle = '#10b981';
+  ctx.fillRect(0, 112, 512, 3);
+
+  // Clean tournament typography
+  ctx.fillStyle = '#e2f2ff';
+  ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('SHUTTLE BLADE  •  WORLD TOUR', 256, 66);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(3, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeVolumetricBeamTexture(THREE) {
+  const canvas = createProceduralCanvas(128, 256);
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, 128, 256);
+
+  // Smooth vertical attenuation: bright near spotlight emitter (top), fading completely to 0 at bottom
+  const vGrad = ctx.createLinearGradient(0, 0, 0, 256);
+  vGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+  vGrad.addColorStop(0.06, 'rgba(235, 248, 255, 0.85)');
+  vGrad.addColorStop(0.28, 'rgba(210, 238, 255, 0.45)');
+  vGrad.addColorStop(0.65, 'rgba(186, 228, 255, 0.14)');
+  vGrad.addColorStop(1.0, 'rgba(186, 228, 255, 0.0)');
+  ctx.fillStyle = vGrad;
+  ctx.fillRect(0, 0, 128, 256);
+
+  // Subtle soft light-shaft striations around the cone circumference
+  for (let i = 0; i < 8; i++) {
+    const x = (i / 8) * 128;
+    const hGrad = ctx.createLinearGradient(x, 0, x + 16, 0);
+    hGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    hGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.12)');
+    hGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = hGrad;
+    ctx.fillRect(x, 12, 16, 220);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(12, 14);
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -130,14 +433,14 @@ function makeNetTexture(THREE) {
   ctx.clearRect(0, 0, 512, 128);
 
   // Semi-transparent subtle dark tint so net plane reads cleanly against green court
-  ctx.fillStyle = 'rgba(12, 18, 28, 0.16)';
+  ctx.fillStyle = 'rgba(10, 16, 26, 0.18)';
   ctx.fillRect(0, 0, 512, 128);
 
   // Crisp badminton cord grid
   const stepX = 16;
   const stepY = 16;
-  ctx.strokeStyle = 'rgba(232, 244, 250, 0.52)';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = 'rgba(236, 246, 252, 0.56)';
+  ctx.lineWidth = 1.65;
   for (let x = 0; x <= 512; x += stepX) {
     ctx.beginPath();
     ctx.moveTo(x + 0.5, 0);
@@ -152,7 +455,7 @@ function makeNetTexture(THREE) {
   }
 
   // Dark cross-knot accents
-  ctx.fillStyle = 'rgba(20, 28, 38, 0.35)';
+  ctx.fillStyle = 'rgba(18, 26, 36, 0.38)';
   for (let x = 0; x <= 512; x += stepX) {
     for (let y = 0; y <= 128; y += stepY) {
       ctx.fillRect(x - 1, y - 1, 2.5, 2.5);
@@ -215,45 +518,80 @@ function makeFeatherSkirtTexture(THREE) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, 256, 128);
 
-  // Subtle off-white base skirt translucency (canvas y=0 -> v=1 wide tips, y=128 -> v=0 narrow cork base)
-  const grad = ctx.createLinearGradient(0, 0, 0, 128);
-  grad.addColorStop(0, 'rgba(232, 242, 255, 0.68)');
-  grad.addColorStop(0.65, 'rgba(246, 250, 255, 0.90)');
-  grad.addColorStop(1, 'rgba(255, 255, 255, 0.98)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 256, 128);
-
-  // 16 feather quills + crisp vane separation lines
+  // 16 sculpted goose-feather blades with soft scalloped upper tips
   const feathers = 16;
   const step = 256 / feathers;
+
   for (let i = 0; i < feathers; i++) {
     const x = i * step;
-    // Feather spine (bright white)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 1.0)';
-    ctx.lineWidth = 2.2;
+    const cx = x + step * 0.5;
+
+    // Individual overlapping feather vane silhouette
+    const vaneGrad = ctx.createLinearGradient(0, 4, 0, 128);
+    vaneGrad.addColorStop(0, 'rgba(244, 250, 255, 0.86)');
+    vaneGrad.addColorStop(0.55, 'rgba(250, 253, 255, 0.94)');
+    vaneGrad.addColorStop(1, 'rgba(255, 255, 255, 0.99)');
+    ctx.fillStyle = vaneGrad;
+
     ctx.beginPath();
-    ctx.moveTo(x + step * 0.5, 0);
-    ctx.lineTo(x + step * 0.5, 128);
+    ctx.moveTo(x + 1.2, 128);
+    ctx.lineTo(x + 0.8, 16);
+    ctx.quadraticCurveTo(cx, 1.5, x + step - 0.8, 16);
+    ctx.lineTo(x + step - 1.2, 128);
+    ctx.closePath();
+    ctx.fill();
+
+    // Fine diagonal feather barb micro-lines
+    ctx.strokeStyle = 'rgba(175, 198, 224, 0.24)';
+    ctx.lineWidth = 0.8;
+    for (let by = 18; by < 82; by += 8) {
+      ctx.beginPath();
+      ctx.moveTo(cx, by + 3);
+      ctx.lineTo(x + 1.5, by);
+      ctx.moveTo(cx, by + 3);
+      ctx.lineTo(x + step - 1.5, by);
+      ctx.stroke();
+    }
+
+    // Bright white central feather quill / rachis
+    ctx.strokeStyle = 'rgba(255, 255, 255, 1.0)';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(cx, 6);
+    ctx.lineTo(cx, 128);
     ctx.stroke();
 
-    // Subtle gap line between overlapping feathers toward tips
-    ctx.strokeStyle = 'rgba(120, 145, 175, 0.34)';
-    ctx.lineWidth = 1.4;
+    // Subtle separation shadow between adjacent overlapping feathers
+    ctx.strokeStyle = 'rgba(108, 134, 164, 0.36)';
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, 110);
+    ctx.moveTo(x, 10);
+    ctx.lineTo(x, 104);
     ctx.stroke();
   }
 
-  // Horizontal binding thread rings near the narrow cork base
-  ctx.strokeStyle = 'rgba(210, 224, 240, 0.88)';
-  ctx.lineWidth = 2;
+  // Dual cotton binding thread rings near the narrow cork base
+  ctx.strokeStyle = 'rgba(218, 232, 246, 0.95)';
+  ctx.lineWidth = 2.6;
   ctx.beginPath();
   ctx.moveTo(0, 86);
   ctx.lineTo(256, 86);
   ctx.moveTo(0, 108);
   ctx.lineTo(256, 108);
   ctx.stroke();
+
+  // Subtle cross-stitching along binding rings
+  ctx.strokeStyle = 'rgba(160, 182, 206, 0.65)';
+  ctx.lineWidth = 1.1;
+  for (let i = 0; i < feathers; i++) {
+    const cx = i * step + step * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(cx - 2.5, 83.5);
+    ctx.lineTo(cx + 2.5, 88.5);
+    ctx.moveTo(cx - 2.5, 105.5);
+    ctx.lineTo(cx + 2.5, 110.5);
+    ctx.stroke();
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
@@ -262,7 +600,123 @@ function makeFeatherSkirtTexture(THREE) {
 }
 
 /**
- * Build the 3D BWF badminton court, net (with animated shake), overhead lights, and arena stands.
+ * Draw the championship 3D LED scoreboard canvas.
+ */
+function drawScoreboardCanvas(ctx, width, height, nearScore, farScore, rallyCount) {
+  ctx.clearRect(0, 0, width, height);
+
+  // Deep obsidian LED panel base
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+  bgGrad.addColorStop(0, '#071122');
+  bgGrad.addColorStop(0.5, '#0b182e');
+  bgGrad.addColorStop(1, '#060e1c');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle team-color ambient wash on left (sky-blue) and right (crimson)
+  const leftGlow = ctx.createRadialGradient(180, 138, 12, 180, 138, 220);
+  leftGlow.addColorStop(0, 'rgba(14, 165, 233, 0.24)');
+  leftGlow.addColorStop(1, 'rgba(14, 165, 233, 0)');
+  ctx.fillStyle = leftGlow;
+  ctx.fillRect(0, 0, width * 0.5, height);
+
+  const rightGlow = ctx.createRadialGradient(width - 180, 138, 12, width - 180, 138, 220);
+  rightGlow.addColorStop(0, 'rgba(244, 63, 94, 0.24)');
+  rightGlow.addColorStop(1, 'rgba(244, 63, 94, 0)');
+  ctx.fillStyle = rightGlow;
+  ctx.fillRect(width * 0.5, 0, width * 0.5, height);
+
+  // Outer glowing LED frame border
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(8, 8, width - 16, height - 16);
+
+  // Top championship header bar
+  ctx.fillStyle = 'rgba(15, 34, 58, 0.85)';
+  ctx.fillRect(12, 12, width - 24, 38);
+  ctx.fillStyle = '#7dd3fc';
+  ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('SHUTTLE BLADE  •  CHAMPIONSHIP ARENA', width * 0.5, 31);
+
+  // Left & Right team accent sidebars
+  ctx.fillStyle = '#0ea5e9';
+  ctx.fillRect(22, 64, 10, 146);
+  ctx.fillStyle = '#f43f5e';
+  ctx.fillRect(width - 32, 64, 10, 146);
+
+  // Team Labels
+  ctx.font = 'bold 44px system-ui, -apple-system, sans-serif';
+  ctx.textBaseline = 'middle';
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText('NEAR', 56, 124);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#fb7185';
+  ctx.fillText('FAR', width - 56, 124);
+
+  // Large high-contrast LED Score Digits ("NEAR 0 - 0 FAR")
+  ctx.font = '900 98px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+
+  ctx.shadowColor = 'rgba(56, 189, 248, 0.55)';
+  ctx.shadowBlur = 16;
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(String(nearScore), width * 0.365, 126);
+
+  ctx.shadowColor = 'rgba(244, 63, 94, 0.55)';
+  ctx.fillText(String(farScore), width * 0.635, 126);
+
+  // Center dash divider
+  ctx.shadowBlur = 8;
+  ctx.shadowColor = 'rgba(148, 163, 184, 0.4)';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 68px system-ui, -apple-system, sans-serif';
+  ctx.fillText('-', width * 0.5, 122);
+  ctx.shadowBlur = 0;
+
+  // Bottom Rally Counter Pill
+  const isHotRally = rallyCount >= 6;
+  const pillW = 248;
+  const pillH = 38;
+  const pillX = (width - pillW) * 0.5;
+  const pillY = height - 62;
+
+  ctx.fillStyle = isHotRally ? 'rgba(245, 158, 11, 0.24)' : 'rgba(16, 185, 129, 0.18)';
+  ctx.strokeStyle = isHotRally ? '#fbbf24' : '#34d399';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(pillX, pillY, pillW, pillH, 10);
+  } else {
+    ctx.rect(pillX, pillY, pillW, pillH);
+  }
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = isHotRally ? '#fde68a' : '#a7f3d0';
+  ctx.font = 'bold 23px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`RALLY  ${rallyCount}`, width * 0.5, pillY + pillH * 0.5 + 1);
+
+  // Subtle LED matrix scanline grid overlay for physical display realism
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+  for (let y = 0; y < height; y += 4) {
+    ctx.fillRect(0, y, width, 1);
+  }
+}
+
+/**
+ * Build the championship 3D BWF badminton arena:
+ * - Procedural hardwood surround + vibrant BWF emerald anti-slip PVC court (with normal & roughness maps)
+ * - Precision white BWF lines & physically rippling net
+ * - Multi-tier 3D stadium stands with 200+ instanced athletic audience silhouettes & cheer wave
+ * - Overhead truss spotlights with soft volumetric additive cones
+ * - Dynamic 3D LED scoreboard with dirty-checked CanvasTexture
  */
 export function buildCourtScene(THREE = DefaultTHREE) {
   const group = new THREE.Group();
@@ -270,59 +724,76 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
   const C = COURT_DIMENSIONS;
 
-  // 1. Arena surround floor (deep slate-blue matte floor)
-  const arenaFloorTex = makeArenaFloorTexture(THREE);
+  // 1. Championship Hardwood Wood Surround Floor (diffuse + normal + roughness maps)
+  const woodMaps = makeWoodFloorMaps(THREE);
   const arenaFloorMat = new THREE.MeshStandardMaterial({
-    color: 0x162233,
-    map: arenaFloorTex,
-    roughness: 0.78,
-    metalness: 0.08,
+    color: 0xd6b695,
+    map: woodMaps.map,
+    normalMap: woodMaps.normalMap,
+    normalScale: new THREE.Vector2(0.48, 0.48),
+    roughnessMap: woodMaps.roughnessMap,
+    roughness: 0.92,
+    metalness: 0.06,
   });
   const arenaFloor = new THREE.Mesh(
     new THREE.PlaneGeometry(46, 54),
     arenaFloorMat
   );
   arenaFloor.rotation.x = -Math.PI / 2;
-  arenaFloor.position.y = -0.012;
+  arenaFloor.position.y = -0.014;
   arenaFloor.receiveShadow = true;
   group.add(arenaFloor);
 
-  // 2. Outer PVC mat apron (deeper tournament emerald frame)
-  const apronMat = new THREE.MeshStandardMaterial({
-    color: 0x0d5c39,
-    roughness: 0.72,
-    metalness: 0.04,
-  });
-  const matApron = new THREE.Mesh(
-    new THREE.BoxGeometry(8.5, 0.016, 16.4),
-    apronMat
-  );
-  matApron.position.y = -0.008;
-  matApron.receiveShadow = true;
-  group.add(matApron);
-
-  // Subtle dark slate bevel border around mat
+  // Subtle outer court-floor shadow boundary border strip (dark brushed aluminum trim)
   const borderMat = new THREE.MeshStandardMaterial({
-    color: 0x1e2f45,
-    roughness: 0.55,
-    metalness: 0.2,
+    color: 0x1b293d,
+    roughness: 0.45,
+    metalness: 0.45,
   });
   const matBorder = new THREE.Mesh(
-    new THREE.BoxGeometry(8.72, 0.012, 16.62),
+    new THREE.BoxGeometry(8.78, 0.014, 16.68),
     borderMat
   );
   matBorder.position.y = -0.01;
   matBorder.receiveShadow = true;
   group.add(matBorder);
 
-  // 3. Main emerald-green anti-slip playing surface
-  const courtTex = makeCourtMatTexture(THREE);
-  const courtMat = new THREE.MeshStandardMaterial({
-    color: 0x168d55,
-    map: courtTex,
-    roughness: 0.66,
+  // 2. Outer PVC mat apron (rich tournament emerald frame sharing micro-pebble normal/roughness)
+  const courtMaps = makeCourtMatMaps(THREE);
+  const apronMat = new THREE.MeshStandardMaterial({
+    color: 0x117849,
+    normalMap: courtMaps.normalMap,
+    normalScale: new THREE.Vector2(0.22, 0.22),
+    roughnessMap: courtMaps.roughnessMap,
+    roughness: 0.8,
     metalness: 0.03,
+    emissive: 0x031a0e,
+    emissiveIntensity: 0.12,
   });
+  const matApron = new THREE.Mesh(
+    new THREE.BoxGeometry(8.56, 0.016, 16.46),
+    apronMat
+  );
+  matApron.position.y = -0.008;
+  matApron.receiveShadow = true;
+  group.add(matApron);
+
+  // 3. Main vibrant BWF emerald-green anti-slip PVC playing surface
+  const courtMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: courtMaps.map,
+    normalMap: courtMaps.normalMap,
+    normalScale: new THREE.Vector2(0.25, 0.25),
+    roughnessMap: courtMaps.roughnessMap,
+    roughness: 0.78,
+    metalness: 0.03,
+    emissive: 0x062d1a,
+    emissiveIntensity: 0.16,
+  });
+  // Fallback vibrant green if running headless without CanvasTexture
+  if (!courtMaps.map) {
+    courtMat.color.setHex(0x169658);
+  }
   const courtSurface = new THREE.Mesh(
     new THREE.PlaneGeometry(C.DOUBLES_WIDTH + 0.3, C.LENGTH + 0.3),
     courtMat
@@ -336,10 +807,10 @@ export function buildCourtScene(THREE = DefaultTHREE) {
   const lineGroup = new THREE.Group();
   lineGroup.name = 'CourtLines';
   const lineMat = new THREE.MeshStandardMaterial({
-    color: 0xf4faf7,
-    emissive: 0x2a3c36,
-    emissiveIntensity: 0.32,
-    roughness: 0.42,
+    color: 0xf8fffb,
+    emissive: 0x354c43,
+    emissiveIntensity: 0.36,
+    roughness: 0.4,
     metalness: 0.02,
   });
   const LW = 0.046; // 46mm crisp visual width
@@ -390,13 +861,13 @@ export function buildCourtScene(THREE = DefaultTHREE) {
   addLineZ(0, centerSegLen, centerSegMid);
   addLineZ(0, centerSegLen, -centerSegMid);
 
-  // Subtle net center line guide on court floor
+  // Subtle net center shadow guide on court floor
   const netShadowStrip = new THREE.Mesh(
-    new THREE.PlaneGeometry(C.DOUBLES_WIDTH + 0.1, 0.03),
+    new THREE.PlaneGeometry(C.DOUBLES_WIDTH + 0.1, 0.032),
     new THREE.MeshBasicMaterial({
-      color: 0x093b24,
+      color: 0x073821,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.44,
     })
   );
   netShadowStrip.rotation.x = -Math.PI / 2;
@@ -405,24 +876,24 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
   group.add(lineGroup);
 
-  // 5. 3D Net Posts & Animated Semi-Transparent Net
+  // 5. 3D Net Posts & Physically Rippling Semi-Transparent Net
   const netAssembly = new THREE.Group();
   netAssembly.name = 'NetAssembly';
 
   const postMat = new THREE.MeshStandardMaterial({
-    color: 0x2a3545,
-    roughness: 0.35,
-    metalness: 0.72,
+    color: 0x263345,
+    roughness: 0.32,
+    metalness: 0.78,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xd9e4f0,
-    roughness: 0.22,
-    metalness: 0.88,
+    color: 0xe2ecf7,
+    roughness: 0.2,
+    metalness: 0.9,
   });
   const postBaseMat = new THREE.MeshStandardMaterial({
-    color: 0x161f2c,
-    roughness: 0.55,
-    metalness: 0.45,
+    color: 0x151e2b,
+    roughness: 0.52,
+    metalness: 0.5,
   });
 
   const postX = C.HALF_DOUBLES_WIDTH + 0.06;
@@ -437,9 +908,9 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     post.castShadow = true;
     netAssembly.add(post);
 
-    // Chrome top finial & tension pulley
+    // Chrome top finial & tension pulley wheel
     const cap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03, 0.026, 0.04, 14),
+      new THREE.CylinderGeometry(0.031, 0.026, 0.042, 14),
       chromeMat
     );
     cap.position.set(px, C.NET_HEIGHT_POST + 0.015, 0);
@@ -447,7 +918,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
     // Heavy T-base counter-weight (placed outside court)
     const base = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 0.065, 0.34),
+      new THREE.BoxGeometry(0.28, 0.065, 0.36),
       postBaseMat
     );
     base.position.set(px + sign * 0.11, 0.0325, 0);
@@ -455,25 +926,25 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     base.receiveShadow = true;
     netAssembly.add(base);
 
-    // Subtle accent band near top of post
+    // Subtle emerald tournament accent band near top of post
     const accent = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.027, 0.027, 0.06, 14),
+      new THREE.CylinderGeometry(0.027, 0.027, 0.062, 14),
       new THREE.MeshStandardMaterial({
         color: 0x10b981,
         emissive: 0x059669,
-        emissiveIntensity: 0.35,
-        roughness: 0.3,
+        emissiveIntensity: 0.4,
+        roughness: 0.28,
       })
     );
     accent.position.set(px, C.NET_HEIGHT_POST - 0.18, 0);
     netAssembly.add(accent);
   }
 
-  // Subdivided Net Mesh with realistic catenary sag
+  // Higher-resolution subdivided Net Mesh for smooth damped sine wave ripples
   const netWidth = C.DOUBLES_WIDTH + 0.08;
   const netHeight = 0.76;
-  const segX = 28;
-  const segY = 6;
+  const segX = 40;
+  const segY = 10;
   const netGeo = new THREE.PlaneGeometry(netWidth, netHeight, segX, segY);
   const posAttr = netGeo.attributes.position;
   const netBasePositions = new Float32Array(posAttr.array.length);
@@ -494,12 +965,12 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
   const netTex = makeNetTexture(THREE);
   const netMat = new THREE.MeshStandardMaterial({
-    color: 0xf0f6fa,
+    color: 0xf2f8fc,
     map: netTex,
     transparent: true,
     opacity: 0.88,
-    roughness: 0.65,
-    metalness: 0.05,
+    roughness: 0.62,
+    metalness: 0.06,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
@@ -508,7 +979,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
   netMesh.renderOrder = 2;
   netAssembly.add(netMesh);
 
-  // Crisp White Top Tape (also subdivided so it ripples in sync with the net!)
+  // Crisp White Top Tape (subdivided identically to ripple in lockstep with net cord)
   const tapeHeight = 0.068;
   const tapeGeo = new THREE.PlaneGeometry(netWidth + 0.02, tapeHeight, segX, 1);
   const tapePos = tapeGeo.attributes.position;
@@ -529,15 +1000,15 @@ export function buildCourtScene(THREE = DefaultTHREE) {
   const tapeMat = new THREE.MeshStandardMaterial({
     color: 0xf8fafc,
     emissive: 0x3b4d63,
-    emissiveIntensity: 0.25,
-    roughness: 0.35,
+    emissiveIntensity: 0.28,
+    roughness: 0.34,
     side: THREE.DoubleSide,
   });
   const topTapeMesh = new THREE.Mesh(tapeGeo, tapeMat);
   topTapeMesh.castShadow = true;
   netAssembly.add(topTapeMesh);
 
-  // Subtle side white bindings
+  // Side white bindings
   const sideBindGeo = new THREE.BoxGeometry(0.032, netHeight + tapeHeight * 0.5, 0.012);
   for (const sign of [-1, 1]) {
     const bind = new THREE.Mesh(sideBindGeo, tapeMat);
@@ -549,29 +1020,41 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
   group.add(netAssembly);
 
-  // 6. Minimalist Championship Perimeter A-Boards (clean dark navy + thin luminous accent strip)
+  // 6. Championship Perimeter LED A-Boards
   const barrierGroup = new THREE.Group();
   barrierGroup.name = 'ArenaBarriers';
+  const bannerTex = makeBarrierBannerTexture(THREE);
   const boardBodyMat = new THREE.MeshStandardMaterial({
-    color: 0x162235,
-    roughness: 0.52,
-    metalness: 0.24,
+    color: 0x16243a,
+    roughness: 0.48,
+    metalness: 0.26,
   });
+  const boardFaceMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: bannerTex,
+    emissive: 0x0b2238,
+    emissiveIntensity: 0.42,
+    roughness: 0.38,
+    metalness: 0.12,
+  });
+  if (!bannerTex) {
+    boardFaceMat.color.setHex(0x16243a);
+  }
   const boardCapMat = new THREE.MeshStandardMaterial({
-    color: 0x253852,
-    roughness: 0.4,
-    metalness: 0.35,
+    color: 0x2a405e,
+    roughness: 0.36,
+    metalness: 0.42,
   });
   const accentStripMat = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
     emissive: 0x0ea5e9,
-    emissiveIntensity: 0.85,
+    emissiveIntensity: 0.9,
     roughness: 0.2,
   });
   const emeraldStripMat = new THREE.MeshStandardMaterial({
     color: 0x34d399,
     emissive: 0x10b981,
-    emissiveIntensity: 0.75,
+    emissiveIntensity: 0.8,
     roughness: 0.2,
   });
 
@@ -579,7 +1062,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     const b = new THREE.Group();
     const panel = new THREE.Mesh(
       new THREE.BoxGeometry(length, 0.72, 0.14),
-      boardBodyMat
+      [boardBodyMat, boardBodyMat, boardCapMat, boardBodyMat, boardFaceMat, boardFaceMat]
     );
     panel.position.y = 0.36;
     panel.castShadow = true;
@@ -587,18 +1070,18 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     b.add(panel);
 
     const topCap = new THREE.Mesh(
-      new THREE.BoxGeometry(length + 0.02, 0.05, 0.17),
+      new THREE.BoxGeometry(length + 0.04, 0.048, 0.18),
       boardCapMat
     );
     topCap.position.y = 0.73;
     b.add(topCap);
 
-    // Thin horizontal luminous trim line
+    // Crisp luminous top trim rail
     const strip = new THREE.Mesh(
-      new THREE.BoxGeometry(length - 0.16, 0.032, 0.155),
+      new THREE.BoxGeometry(length - 0.12, 0.028, 0.165),
       stripMat
     );
-    strip.position.y = 0.56;
+    strip.position.y = 0.68;
     b.add(strip);
 
     b.position.set(x, 0, z);
@@ -606,54 +1089,98 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     barrierGroup.add(b);
   };
 
-  // Far end barrier (clean horizontal framing behind opponent)
-  addBarrier(0, -9.8, 12.6, 0, accentStripMat);
-  // Side barriers left & right
-  addBarrier(-6.4, 0, 18.8, Math.PI / 2, emeraldStripMat);
-  addBarrier(6.4, 0, 18.8, Math.PI / 2, emeraldStripMat);
-  // Behind near camera subtle backstop (visible in reflections / wide shots)
-  addBarrier(0, 10.6, 12.6, 0, accentStripMat);
+  addBarrier(0, -9.6, 13.0, 0, accentStripMat);
+  addBarrier(-6.45, 0, 18.8, Math.PI / 2, emeraldStripMat);
+  addBarrier(6.45, 0, 18.8, Math.PI / 2, emeraldStripMat);
+  addBarrier(0, 10.6, 13.0, 0, accentStripMat);
 
   group.add(barrierGroup);
 
-  // 7. Minimalist Tiered Stadium Stands & Architectural Atmosphere
+  // 7. Multi-Tier 3D Stadium Stands & 200+ Instanced Dynamic Audience Silhouettes
   const standsGroup = new THREE.Group();
   standsGroup.name = 'StadiumStands';
 
   const tierMat = new THREE.MeshStandardMaterial({
-    color: 0x101928,
-    roughness: 0.85,
-    metalness: 0.12,
+    color: 0x111b2c,
+    roughness: 0.84,
+    metalness: 0.14,
   });
   const seatBankMat = new THREE.MeshStandardMaterial({
-    color: 0x1a2840,
-    roughness: 0.7,
-    metalness: 0.15,
+    color: 0x1b2d4a,
+    roughness: 0.66,
+    metalness: 0.16,
   });
   const seatHighlightMat = new THREE.MeshStandardMaterial({
-    color: 0x1e3a5f,
-    roughness: 0.6,
+    color: 0x203c66,
+    roughness: 0.58,
     metalness: 0.18,
+  });
+  const handrailMat = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    roughness: 0.3,
+    metalness: 0.78,
   });
   const aisleGlowMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.52,
   });
   const pillarMat = new THREE.MeshStandardMaterial({
-    color: 0x162133,
-    roughness: 0.62,
-    metalness: 0.35,
+    color: 0x18253a,
+    roughness: 0.58,
+    metalness: 0.4,
   });
 
-  // Far end tiered stands (keeps upper backdrop dark & clean for white shuttle contrast)
-  const farTiers = 6;
-  for (let t = 0; t < farTiers; t++) {
-    const tierH = 0.62;
-    const tierD = 1.25;
-    const y = (t + 0.5) * tierH + 0.45;
-    const z = -11.4 - t * tierD;
-    const width = 24 + t * 1.4;
+  // Collect audience spawn descriptors while building stands
+  const audienceData = [];
+  const crowdRand = createSeededRandom(2026);
+  const jerseyPalette = [
+    0x0ea5e9, // sky cyan
+    0xef4444, // crimson red
+    0xf59e0b, // amber gold
+    0x10b981, // emerald green
+    0x3b82f6, // royal blue
+    0xf1f5f9, // crisp white
+    0xf97316, // vibrant orange
+    0xec4899, // magenta pink
+    0x14b8a6, // teal
+    0x8b5cf6, // violet
+    0xfacc15, // bright yellow
+    0x38bdf8, // ice blue
+  ];
+  const skinPalette = [0xf1c7a4, 0xe0b08b, 0xc9936d, 0xf6d5b8, 0x9a6949];
+
+  const pushSpectator = (x, seatY, z, facingY) => {
+    const jitterX = (crowdRand() - 0.5) * 0.16;
+    const jitterZ = (crowdRand() - 0.5) * 0.1;
+    const sx = x + jitterX;
+    const sz = z + jitterZ;
+    // Sweeping wave delay around the stadium bowl
+    const angle = Math.atan2(sz + 2.0, sx); // -PI..PI
+    const waveNorm = (angle + Math.PI) / (Math.PI * 2); // 0..1
+    const rowDelay = Math.max(0, Math.min(0.14, (seatY - 0.6) * 0.035));
+    audienceData.push({
+      x: sx,
+      y: seatY,
+      z: sz,
+      facingY: facingY + (crowdRand() - 0.5) * 0.24,
+      scale: 0.88 + crowdRand() * 0.24,
+      jerseyColor: jerseyPalette[Math.floor(crowdRand() * jerseyPalette.length)],
+      skinColor: skinPalette[Math.floor(crowdRand() * skinPalette.length)],
+      phase: crowdRand() * Math.PI * 2,
+      bounceFreq: 2.2 + crowdRand() * 0.7,
+      waveDelay: (waveNorm * 0.36 + rowDelay) % 0.44,
+    });
+  };
+
+  // Far end lower bowl (4 crisp tiers framing behind far court & beneath LED scoreboard)
+  const farLowerTiers = 4;
+  for (let t = 0; t < farLowerTiers; t++) {
+    const tierH = 0.58;
+    const tierD = 1.18;
+    const y = (t + 0.5) * tierH + 0.42;
+    const z = -10.8 - t * tierD;
+    const width = 23 + t * 1.4;
 
     const riser = new THREE.Mesh(
       new THREE.BoxGeometry(width, tierH, tierD),
@@ -662,128 +1189,449 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     riser.position.set(0, y, z);
     standsGroup.add(riser);
 
-    // Subtle seat row blocks
+    const seatTopY = y + tierH * 0.5;
     const seats = new THREE.Mesh(
-      new THREE.BoxGeometry(width - 1.2, 0.24, 0.44),
+      new THREE.BoxGeometry(width - 1.2, 0.22, 0.46),
       t % 2 === 0 ? seatBankMat : seatHighlightMat
     );
-    seats.position.set(0, y + tierH * 0.5 + 0.12, z + 0.18);
+    seats.position.set(0, seatTopY + 0.11, z + 0.14);
     standsGroup.add(seats);
 
-    // Subtle illuminated stair aisle dashes
+    // Subtle aisle LED step lights
     for (const ax of [-4.6, 4.6]) {
       const stepGlow = new THREE.Mesh(
-        new THREE.BoxGeometry(0.45, 0.03, 0.06),
+        new THREE.BoxGeometry(0.46, 0.032, 0.07),
         aisleGlowMat
       );
-      stepGlow.position.set(ax, y + tierH * 0.5 + 0.02, z + tierD * 0.5 + 0.02);
+      stepGlow.position.set(ax, seatTopY + 0.02, z + tierD * 0.5 + 0.02);
       standsGroup.add(stepGlow);
+    }
+
+    // Populate far lower tiers with colorful athletic spectators
+    for (let sx = -10.2; sx <= 10.21; sx += 0.9) {
+      // Leave stair aisles clear
+      if (Math.abs(sx - -4.6) < 0.62 || Math.abs(sx - 4.6) < 0.62) continue;
+      // Keep media bay directly in front of the 3D LED scoreboard unobstructed on top lower tier
+      if (t === farLowerTiers - 1 && Math.abs(sx) < 3.65) continue;
+      if (crowdRand() < 0.1) continue; // natural sparse empty seats
+      pushSpectator(sx, seatTopY + 0.22, z + 0.12, 0);
     }
   }
 
-  // Far upper arena wall / dark matte backdrop panel
+  // Front metallic safety balustrade along far lower bowl
+  const farRail = new THREE.Mesh(
+    new THREE.BoxGeometry(22.4, 0.045, 0.045),
+    handrailMat
+  );
+  farRail.position.set(0, 1.04, -10.22);
+  standsGroup.add(farRail);
+
+  // Far upper deck (2 elevated tiers behind & flanking the 3D LED scoreboard)
+  for (let u = 0; u < 2; u++) {
+    const tierH = 0.64;
+    const tierD = 1.25;
+    const y = 3.05 + u * tierH;
+    const z = -16.15 - u * tierD;
+    const width = 30 + u * 1.6;
+
+    const riser = new THREE.Mesh(
+      new THREE.BoxGeometry(width, tierH, tierD),
+      tierMat
+    );
+    riser.position.set(0, y, z);
+    standsGroup.add(riser);
+
+    const seatTopY = y + tierH * 0.5;
+    const seats = new THREE.Mesh(
+      new THREE.BoxGeometry(width - 1.4, 0.22, 0.46),
+      u % 2 === 0 ? seatHighlightMat : seatBankMat
+    );
+    seats.position.set(0, seatTopY + 0.11, z + 0.14);
+    standsGroup.add(seats);
+
+    // Populate upper deck flanking the scoreboard (plus upper row)
+    for (let sx = -12.2; sx <= 12.21; sx += 0.98) {
+      if (u === 0 && Math.abs(sx) < 3.7) continue; // behind scoreboard housing
+      if (Math.abs(sx - -6.4) < 0.6 || Math.abs(sx - 6.4) < 0.6) continue;
+      if (crowdRand() < 0.15) continue;
+      pushSpectator(sx, seatTopY + 0.22, z + 0.12, 0);
+    }
+  }
+
+  // Far upper arena wall / dark matte architectural backdrop (preserves crisp white shuttle contrast)
   const backWall = new THREE.Mesh(
-    new THREE.PlaneGeometry(44, 18),
+    new THREE.PlaneGeometry(46, 18),
     new THREE.MeshStandardMaterial({
-      color: 0x0b1220,
+      color: 0x0a111f,
       roughness: 0.92,
-      metalness: 0.05,
+      metalness: 0.06,
     })
   );
   backWall.position.set(0, 9.0, -19.2);
   standsGroup.add(backWall);
 
-  // Subtle horizontal architectural LED ribbon on far upper fascia
+  // Architectural luminous LED ribbon fascia across far stadium wall
   const fasciaStrip = new THREE.Mesh(
-    new THREE.BoxGeometry(28, 0.08, 0.1),
+    new THREE.BoxGeometry(34, 0.085, 0.1),
     new THREE.MeshBasicMaterial({
-      color: 0x1e6091,
+      color: 0x2574a9,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.72,
     })
   );
-  fasciaStrip.position.set(0, 5.2, -18.8);
+  fasciaStrip.position.set(0, 4.95, -18.85);
   standsGroup.add(fasciaStrip);
 
-  // Left & Right side minimalist tiered stands
+  // Left & Right multi-tier side stands + spectators + balustrades + pillars
   const sideTiers = 4;
   for (const sideSign of [-1, 1]) {
     for (let t = 0; t < sideTiers; t++) {
-      const tierH = 0.62;
-      const tierW = 1.25;
-      const y = (t + 0.5) * tierH + 0.45;
-      const x = sideSign * (8.4 + t * tierW);
+      const tierH = 0.6;
+      const tierW = 1.24;
+      const y = (t + 0.5) * tierH + 0.44;
+      const x = sideSign * (8.3 + t * tierW);
+
       const riser = new THREE.Mesh(
-        new THREE.BoxGeometry(tierW, tierH, 24),
+        new THREE.BoxGeometry(tierW, tierH, 23.8),
         tierMat
       );
-      riser.position.set(x, y, -1.5);
+      riser.position.set(x, y, -1.2);
       standsGroup.add(riser);
 
+      const seatTopY = y + tierH * 0.5;
       const seats = new THREE.Mesh(
-        new THREE.BoxGeometry(0.42, 0.22, 22.8),
+        new THREE.BoxGeometry(0.44, 0.22, 22.6),
         t % 2 === 0 ? seatBankMat : seatHighlightMat
       );
-      seats.position.set(
-        x - sideSign * 0.16,
-        y + tierH * 0.5 + 0.11,
-        -1.5
-      );
+      seats.position.set(x - sideSign * 0.14, seatTopY + 0.11, -1.2);
       standsGroup.add(seats);
+
+      // Subtle stair aisle accents along side stands
+      for (const az of [-6.4, 2.8]) {
+        const sideGlow = new THREE.Mesh(
+          new THREE.BoxGeometry(0.07, 0.032, 0.48),
+          aisleGlowMat
+        );
+        sideGlow.position.set(x - sideSign * (tierW * 0.5 + 0.02), seatTopY + 0.02, az);
+        standsGroup.add(sideGlow);
+      }
+
+      // Populate side stands with colorful spectators facing inward toward court
+      const facing = sideSign < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+      for (let sz = -9.6; sz <= 7.8; sz += 1.02) {
+        if (Math.abs(sz - -6.4) < 0.6 || Math.abs(sz - 2.8) < 0.6) continue;
+        if (crowdRand() < 0.16) continue;
+        pushSpectator(x - sideSign * 0.14, seatTopY + 0.22, sz, facing);
+      }
     }
 
-    // Structural arena pillars along outer flanks
-    for (const pz of [-11, -3.5, 4, 11.5]) {
+    // Front side metallic balustrade rail
+    const sideRail = new THREE.Mesh(
+      new THREE.BoxGeometry(0.045, 0.045, 22.8),
+      handrailMat
+    );
+    sideRail.position.set(sideSign * 7.7, 1.06, -1.2);
+    standsGroup.add(sideRail);
+
+    // Structural stadium pillars along outer flanks
+    for (const pz of [-11.5, -4.0, 3.5, 11.0]) {
       const pillar = new THREE.Mesh(
-        new THREE.BoxGeometry(0.55, 13, 0.55),
+        new THREE.BoxGeometry(0.56, 13.5, 0.56),
         pillarMat
       );
-      pillar.position.set(sideSign * 13.8, 6.5, pz);
+      pillar.position.set(sideSign * 13.7, 6.75, pz);
       standsGroup.add(pillar);
     }
   }
 
+  // Build InstancedMesh crowd (4 lightweight draw calls for 200+ colorful animated spectators)
+  const audienceCount = audienceData.length;
+  const audienceGroup = new THREE.Group();
+  audienceGroup.name = 'StadiumAudience';
+
+  const torsoGeo = new THREE.CylinderGeometry(0.19, 0.15, 0.44, 7);
+  torsoGeo.scale(1.12, 1.0, 0.64);
+  const torsoMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.62,
+    metalness: 0.06,
+  });
+  const torsoInstanced = new THREE.InstancedMesh(torsoGeo, torsoMat, audienceCount);
+  torsoInstanced.frustumCulled = false;
+
+  const headGeo = new THREE.SphereGeometry(0.132, 8, 6);
+  const headMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.68,
+    metalness: 0.04,
+  });
+  const headInstanced = new THREE.InstancedMesh(headGeo, headMat, audienceCount);
+  headInstanced.frustumCulled = false;
+
+  // Arm geometry pivoted around the shoulder joint (origin at top of arm, extending down along -Y)
+  const armGeo = new THREE.CylinderGeometry(0.046, 0.038, 0.34, 6);
+  armGeo.translate(0, -0.15, 0);
+  const armMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.64,
+    metalness: 0.05,
+  });
+  const leftArmInstanced = new THREE.InstancedMesh(armGeo, armMat, audienceCount);
+  leftArmInstanced.frustumCulled = false;
+  const rightArmInstanced = new THREE.InstancedMesh(armGeo, armMat, audienceCount);
+  rightArmInstanced.frustumCulled = false;
+
+  const tmpColor = new THREE.Color();
+  for (let i = 0; i < audienceCount; i++) {
+    const sp = audienceData[i];
+    tmpColor.setHex(sp.jerseyColor);
+    torsoInstanced.setColorAt(i, tmpColor);
+    leftArmInstanced.setColorAt(i, tmpColor);
+    rightArmInstanced.setColorAt(i, tmpColor);
+
+    tmpColor.setHex(sp.skinColor);
+    headInstanced.setColorAt(i, tmpColor);
+  }
+  if (torsoInstanced.instanceColor) torsoInstanced.instanceColor.needsUpdate = true;
+  if (headInstanced.instanceColor) headInstanced.instanceColor.needsUpdate = true;
+  if (leftArmInstanced.instanceColor) leftArmInstanced.instanceColor.needsUpdate = true;
+  if (rightArmInstanced.instanceColor) rightArmInstanced.instanceColor.needsUpdate = true;
+
+  audienceGroup.add(torsoInstanced, headInstanced, leftArmInstanced, rightArmInstanced);
+  standsGroup.add(audienceGroup);
   group.add(standsGroup);
 
-  // 8. Overhead Stadium Lighting Trusses & Glowing LED Light Strips
+  // Reusable math objects for zero-allocation per-frame audience updates
+  const instPos = new THREE.Vector3();
+  const instQuat = new THREE.Quaternion();
+  const instScale = new THREE.Vector3();
+  const instEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const instMat = new THREE.Matrix4();
+
+  function updateAudienceMatrices(idleClock, cheerActive, cheerElapsed, cheerIntensity) {
+    const activeSpan = 1.38;
+    for (let i = 0; i < audienceCount; i++) {
+      const sp = audienceData[i];
+      const sc = sp.scale;
+
+      // Subtle living idle motion + energetic stadium wave jump when cheering
+      let jumpY = Math.sin(idleClock * 1.9 + sp.phase) * 0.014;
+      let swayZ = Math.sin(idleClock * 1.3 + sp.phase * 1.3) * 0.04;
+      let armLift = 0.08 + Math.sin(idleClock * 1.6 + sp.phase) * 0.04;
+      let armWave = 0;
+
+      if (cheerActive) {
+        const localT = cheerElapsed - sp.waveDelay;
+        if (localT > 0 && localT < activeSpan) {
+          const u = localT / activeSpan; // 0 -> 1
+          const env = Math.sin(u * Math.PI); // smooth rise & settle back to 0
+          const hop = Math.abs(Math.sin(u * Math.PI * sp.bounceFreq + sp.phase * 0.3));
+          jumpY += hop * 0.36 * cheerIntensity * env;
+          armLift = Math.min(2.75, 0.25 + (2.38 * env * Math.min(1.25, cheerIntensity)));
+          armWave = Math.sin(localT * 18 + sp.phase) * 0.24 * env;
+          swayZ = Math.sin(localT * 10 + sp.phase) * 0.1 * env;
+        }
+      }
+
+      const baseY = sp.y + jumpY;
+      const cosF = Math.cos(sp.facingY);
+      const sinF = Math.sin(sp.facingY);
+
+      // Torso
+      instPos.set(sp.x, baseY + 0.24 * sc, sp.z);
+      instEuler.set(0, sp.facingY, swayZ);
+      instQuat.setFromEuler(instEuler);
+      instScale.set(sc, sc, sc);
+      instMat.compose(instPos, instQuat, instScale);
+      torsoInstanced.setMatrixAt(i, instMat);
+
+      // Head
+      instPos.set(sp.x, baseY + 0.59 * sc, sp.z);
+      instEuler.set(0, sp.facingY, swayZ * 0.6);
+      instQuat.setFromEuler(instEuler);
+      instMat.compose(instPos, instQuat, instScale);
+      headInstanced.setMatrixAt(i, instMat);
+
+      // Left & right shoulder world offsets (local X = ±0.23 * sc rotated by facingY)
+      const shOffset = 0.23 * sc;
+      const shY = baseY + 0.41 * sc;
+
+      // Left arm (local -X -> world (-cosF, 0, sinF))
+      instPos.set(sp.x - cosF * shOffset, shY, sp.z + sinF * shOffset);
+      instEuler.set(-armLift * 0.18, sp.facingY, -(armLift + armWave));
+      instQuat.setFromEuler(instEuler);
+      instMat.compose(instPos, instQuat, instScale);
+      leftArmInstanced.setMatrixAt(i, instMat);
+
+      // Right arm (local +X -> world (cosF, 0, -sinF))
+      instPos.set(sp.x + cosF * shOffset, shY, sp.z - sinF * shOffset);
+      instEuler.set(-armLift * 0.18, sp.facingY, armLift - armWave);
+      instQuat.setFromEuler(instEuler);
+      instMat.compose(instPos, instQuat, instScale);
+      rightArmInstanced.setMatrixAt(i, instMat);
+    }
+
+    torsoInstanced.instanceMatrix.needsUpdate = true;
+    headInstanced.instanceMatrix.needsUpdate = true;
+    leftArmInstanced.instanceMatrix.needsUpdate = true;
+    rightArmInstanced.instanceMatrix.needsUpdate = true;
+  }
+
+  // Initial pose population
+  updateAudienceMatrices(0, false, 0, 0);
+
+  // 8. 3D LED Championship Scoreboard above Far Stands (CanvasTexture with dirty-check caching)
+  const scoreboardGroup = new THREE.Group();
+  scoreboardGroup.name = 'LEDScoreboard';
+
+  const sbWidth = 6.4;
+  const sbHeight = 1.42;
+  const sbCanvas = createProceduralCanvas(1024, 256);
+  const sbCtx = sbCanvas ? sbCanvas.getContext('2d') : null;
+  let sbTex = null;
+
+  let cachedNearScore = 0;
+  let cachedFarScore = 0;
+  let cachedRallyCount = 0;
+  let sbPulseTimer = 0;
+
+  if (sbCanvas && sbCtx) {
+    drawScoreboardCanvas(sbCtx, 1024, 256, 0, 0, 0);
+    sbTex = new THREE.CanvasTexture(sbCanvas);
+    sbTex.colorSpace = THREE.SRGBColorSpace;
+    sbTex.anisotropy = 4;
+  }
+
+  // Dark metallic jumbotron chassis & recessed screen frame
+  const sbHousingMat = new THREE.MeshStandardMaterial({
+    color: 0x0f1a2b,
+    roughness: 0.42,
+    metalness: 0.65,
+  });
+  const sbBezelAccentMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 0.85,
+    roughness: 0.2,
+  });
+
+  const sbChassis = new THREE.Mesh(
+    new THREE.BoxGeometry(sbWidth + 0.3, sbHeight + 0.24, 0.32),
+    sbHousingMat
+  );
+  scoreboardGroup.add(sbChassis);
+
+  // Top & bottom glowing neon trim bars on scoreboard chassis
+  const sbTopBar = new THREE.Mesh(
+    new THREE.BoxGeometry(sbWidth + 0.34, 0.055, 0.35),
+    sbBezelAccentMat
+  );
+  sbTopBar.position.y = (sbHeight + 0.24) * 0.5 + 0.01;
+  scoreboardGroup.add(sbTopBar);
+
+  const sbBotBar = new THREE.Mesh(
+    new THREE.BoxGeometry(sbWidth + 0.34, 0.055, 0.35),
+    sbBezelAccentMat
+  );
+  sbBotBar.position.y = -(sbHeight + 0.24) * 0.5 - 0.01;
+  scoreboardGroup.add(sbBotBar);
+
+  // Twin structural support pylons anchoring scoreboard into upper far stands
+  const pylonGeo = new THREE.BoxGeometry(0.24, 1.85, 0.24);
+  for (const px of [-2.15, 2.15]) {
+    const pylon = new THREE.Mesh(pylonGeo, sbHousingMat);
+    pylon.position.set(px, -sbHeight * 0.5 - 0.85, -0.08);
+    scoreboardGroup.add(pylon);
+  }
+
+  // Luminous front LED screen face
+  const sbScreenMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    map: sbTex,
+  });
+  if (!sbTex) {
+    sbScreenMat.color.setHex(0x0b182e);
+  }
+  const sbScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(sbWidth, sbHeight),
+    sbScreenMat
+  );
+  sbScreen.position.z = 0.168;
+  scoreboardGroup.add(sbScreen);
+
+  // Positioned cleanly above the far stands media bay, completely unobstructed by spectators or HUD
+  scoreboardGroup.position.set(0, 3.46, -14.88);
+  scoreboardGroup.rotation.x = 0.13;
+  group.add(scoreboardGroup);
+
+  function setScoreboard(nearScore = 0, farScore = 0, rallyCount = 0) {
+    const n = Math.max(0, Math.floor(Number(nearScore) || 0));
+    const f = Math.max(0, Math.floor(Number(farScore) || 0));
+    const r = Math.max(0, Math.floor(Number(rallyCount) || 0));
+
+    // Only redraw CanvasTexture when values actually change
+    if (n === cachedNearScore && f === cachedFarScore && r === cachedRallyCount) {
+      return;
+    }
+
+    const scoreChanged = n !== cachedNearScore || f !== cachedFarScore;
+    cachedNearScore = n;
+    cachedFarScore = f;
+    cachedRallyCount = r;
+
+    if (sbCtx && sbTex) {
+      drawScoreboardCanvas(sbCtx, 1024, 256, n, f, r);
+      sbTex.needsUpdate = true;
+    }
+    if (scoreChanged) {
+      sbPulseTimer = 0.65;
+    }
+  }
+
+  // 9. Overhead Stadium Lighting Trusses, Spotlights & Soft Volumetric Light Cones
   const lightsGroup = new THREE.Group();
   lightsGroup.name = 'OverheadLightStrips';
 
   const trussMat = new THREE.MeshStandardMaterial({
-    color: 0x1a2538,
-    roughness: 0.5,
-    metalness: 0.65,
+    color: 0x1a263a,
+    roughness: 0.46,
+    metalness: 0.72,
+  });
+  const fixtureHousingMat = new THREE.MeshStandardMaterial({
+    color: 0x121b29,
+    roughness: 0.4,
+    metalness: 0.75,
   });
   const ledStripMat = new THREE.MeshBasicMaterial({
-    color: 0xf0f9ff,
+    color: 0xf4fbff,
   });
   const ledGlowMat = new THREE.MeshBasicMaterial({
     color: 0x7dd3fc,
     transparent: true,
-    opacity: 0.32,
+    opacity: 0.34,
   });
 
-  const rigY = 10.2;
+  const rigY = 10.0;
   // Twin parallel light gantries flanking the court (authentic BWF anti-glare layout)
-  for (const gx of [-4.9, 4.9]) {
+  for (const gx of [-5.0, 5.0]) {
     const beam = new THREE.Mesh(
-      new THREE.BoxGeometry(0.32, 0.24, 20),
+      new THREE.BoxGeometry(0.32, 0.24, 21),
       trussMat
     );
-    beam.position.set(gx, rigY, -0.5);
+    beam.position.set(gx, rigY, -0.8);
     lightsGroup.add(beam);
 
     // Segmented luminous LED fixtures along the gantry
     for (const lz of [-7.2, -3.6, 0, 3.6, 7.2]) {
       const lamp = new THREE.Mesh(
-        new THREE.BoxGeometry(0.42, 0.08, 2.3),
+        new THREE.BoxGeometry(0.42, 0.08, 2.2),
         ledStripMat
       );
       lamp.position.set(gx, rigY - 0.14, lz);
       lightsGroup.add(lamp);
 
       const halo = new THREE.Mesh(
-        new THREE.BoxGeometry(0.75, 0.04, 2.55),
+        new THREE.BoxGeometry(0.76, 0.04, 2.48),
         ledGlowMat
       );
       halo.position.set(gx, rigY - 0.18, lz);
@@ -791,70 +1639,250 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     }
   }
 
-  // Cross-truss rafters connecting the twin gantries
-  for (const cz of [-8.5, -2.8, 2.8, 8.5]) {
+  // Cross-truss rafters connecting the twin gantries (including far stadium truss)
+  for (const cz of [-10.8, -6.2, -1.6, 3.0, 7.6]) {
     const crossBeam = new THREE.Mesh(
-      new THREE.BoxGeometry(11.4, 0.18, 0.2),
+      new THREE.BoxGeometry(12.2, 0.18, 0.22),
       trussMat
     );
     crossBeam.position.set(0, rigY + 0.18, cz);
     lightsGroup.add(crossBeam);
   }
 
+  // Soft Volumetric Spotlight Cones (ConeGeometry + additive gradient texture, low opacity)
+  const beamTex = makeVolumetricBeamTexture(THREE);
+  const volumetricBeams = [];
+  const lampBodyGeo = new THREE.CylinderGeometry(0.18, 0.26, 0.34, 12);
+  const lampLensGeo = new THREE.CircleGeometry(0.23, 12);
+
+  const addVolumetricSpotlight = (
+    originX,
+    originY,
+    originZ,
+    targetX,
+    targetY,
+    targetZ,
+    coneRadius,
+    coneLength,
+    baseOpacity,
+    tintHex,
+    phaseOffset
+  ) => {
+    const pod = new THREE.Group();
+    pod.position.set(originX, originY, originZ);
+
+    // Orient pod's -Y axis toward target
+    const dir = new THREE.Vector3(
+      targetX - originX,
+      targetY - originY,
+      targetZ - originZ
+    ).normalize();
+    const downAxis = new THREE.Vector3(0, -1, 0);
+    pod.quaternion.setFromUnitVectors(downAxis, dir);
+
+    // Spotlight metallic housing + luminous lens
+    const housing = new THREE.Mesh(lampBodyGeo, fixtureHousingMat);
+    housing.position.y = -0.14;
+    pod.add(housing);
+
+    const lens = new THREE.Mesh(lampLensGeo, ledStripMat);
+    lens.rotation.x = Math.PI / 2;
+    lens.position.y = -0.315;
+    pod.add(lens);
+
+    // Soft additive volumetric cone (open-ended so there's no harsh bottom disc)
+    const coneGeo = new THREE.ConeGeometry(coneRadius, coneLength, 22, 1, true);
+    // Cone apex starts at y = +coneLength/2; translate so apex starts just at lens
+    coneGeo.translate(0, -coneLength * 0.5 - 0.15, 0);
+
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: tintHex,
+      map: beamTex,
+      transparent: true,
+      opacity: baseOpacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const cone = new THREE.Mesh(coneGeo, coneMat);
+    cone.renderOrder = 1;
+    pod.add(cone);
+
+    lightsGroup.add(pod);
+    volumetricBeams.push({ mat: coneMat, baseOpacity, phase: phaseOffset });
+  };
+
+  // Flanking stadium spotlights casting gentle diagonal light shafts across the arena flanks
+  const sideBeamSpots = [
+    [-5.2, 9.7, -6.8, -3.1, 0.8, -5.6, 2.35, 9.4, 0.082, 0xd8f0ff, 0.0],
+    [5.2, 9.7, -6.8, 3.1, 0.8, -5.6, 2.35, 9.4, 0.082, 0xd8f0ff, 1.1],
+    [-5.2, 9.7, -1.2, -3.3, 0.8, -0.8, 2.45, 9.5, 0.076, 0xe0f2fe, 2.2],
+    [5.2, 9.7, -1.2, 3.3, 0.8, -0.8, 2.45, 9.5, 0.076, 0xe0f2fe, 3.3],
+    [-5.2, 9.7, 4.4, -3.4, 0.8, 3.8, 2.35, 9.4, 0.068, 0xd8f0ff, 4.4],
+    [5.2, 9.7, 4.4, 3.4, 0.8, 3.8, 2.35, 9.4, 0.068, 0xd8f0ff, 5.5],
+  ];
+  for (const cfg of sideBeamSpots) {
+    addVolumetricSpotlight(...cfg);
+  }
+
+  // Upper far-bowl accent spotlights illuminating the far stands & framing the scoreboard
+  addVolumetricSpotlight(-6.8, 8.8, -10.8, -5.6, 1.5, -13.2, 2.4, 8.5, 0.088, 0xbae6fd, 0.7);
+  addVolumetricSpotlight(6.8, 8.8, -10.8, 5.6, 1.5, -13.2, 2.4, 8.5, 0.088, 0xbae6fd, 2.5);
+
   group.add(lightsGroup);
 
-  // Net shake animation state
+  // --- Animation States ---
+  // 1) Physical wave-ripple net vibration state
   let netShakeAmp = 0;
-  let netShakePhase = 0;
+  let netShakeTime = 0;
+  let netImpactX = 0;
 
-  function triggerNetShake(intensity = 0.6) {
-    const clamped = Math.max(0.15, Math.min(2.0, Number(intensity) || 0.6));
-    netShakeAmp = Math.max(netShakeAmp, clamped * 0.12);
-    netShakePhase = 0;
+  function triggerNetShake(intensity = 0.6, impactX = 0) {
+    const clamped = Math.max(0.15, Math.min(2.2, Number(intensity) || 0.6));
+    netShakeAmp = Math.min(0.28, Math.max(netShakeAmp * 0.75, clamped * 0.145));
+    netShakeTime = 0;
+    const halfW = netWidth * 0.5;
+    netImpactX = Math.max(-halfW * 0.85, Math.min(halfW * 0.85, Number(impactX) || 0));
   }
+
+  // 2) Audience cheer wave state (~1.8s smooth wave & return to rest)
+  const CHEER_DURATION = 1.82;
+  let cheerActive = false;
+  let cheerElapsed = 0;
+  let cheerIntensity = 1.0;
+
+  function triggerAudienceCheer(intensity = 1) {
+    const clamped = Math.max(0.25, Math.min(2.2, Number(intensity) || 1));
+    cheerActive = true;
+    cheerElapsed = 0;
+    cheerIntensity = clamped;
+  }
+
+  let sceneClock = 0;
+  let idleCrowdAccum = 0;
 
   function update(dt = 0) {
     const safeDt = Math.min(0.05, Math.max(0, dt || 0));
-    if (netShakeAmp > 0.0006) {
-      netShakePhase += safeDt * 34;
-      netShakeAmp *= Math.exp(-safeDt * 4.8);
+    sceneClock += safeDt;
+
+    // A. Physical damped sine-wave ripple net vibration
+    if (netShakeAmp > 0.0005) {
+      netShakeTime += safeDt;
+      netShakeAmp *= Math.exp(-safeDt * 3.85);
 
       const halfW = netWidth * 0.5;
+      const travelPhase = netShakeTime * 36;
+      const standPhase1 = netShakeTime * 27;
+      const standPhase2 = netShakeTime * 47;
+
       for (let i = 0; i < posAttr.count; i++) {
         const bx = netBasePositions[i * 3];
         const by = netBasePositions[i * 3 + 1];
-        const edgeFade = Math.cos((bx / halfW) * (Math.PI * 0.5));
-        const heightFactor = Math.max(0, Math.min(1, (by - 0.72) / netHeight));
-        const wave =
-          Math.sin(netShakePhase - Math.abs(bx) * 2.4) *
+        const xNorm = bx / halfW;
+        const edgeFade = Math.cos(xNorm * (Math.PI * 0.5));
+        const heightNorm = Math.max(0, Math.min(1, (by - 0.72) / netHeight));
+        const distFromHit = Math.abs(bx - netImpactX);
+
+        // Outward-traveling damped wave from impact point + fundamental & 2nd-harmonic modes
+        const phaseLag = (1 - heightNorm) * 0.95;
+        const travelingWave =
+          Math.sin(travelPhase - distFromHit * 3.2 - phaseLag) *
+          Math.exp(-distFromHit * 0.34);
+        const standingWave =
+          Math.sin(standPhase1 - phaseLag * 0.6) * 0.62 +
+          Math.sin(standPhase2) * Math.sin(xNorm * Math.PI) * 0.24;
+
+        const zDisp =
+          (travelingWave * 0.68 + standingWave * 0.42) *
           netShakeAmp *
           edgeFade *
-          (0.35 + 0.65 * heightFactor);
-        posAttr.setZ(i, wave);
+          (0.32 + 0.68 * heightNorm);
+
+        // Subtle vertical tension sag ripple
+        const yDisp =
+          Math.sin(standPhase1 * 1.15 - distFromHit * 2.2) *
+          netShakeAmp *
+          0.14 *
+          edgeFade *
+          heightNorm;
+
+        posAttr.setXYZ(i, bx, by + yDisp, zDisp);
       }
       posAttr.needsUpdate = true;
 
       for (let i = 0; i < tapePos.count; i++) {
         const bx = tapeBasePositions[i * 3];
-        const edgeFade = Math.cos((bx / halfW) * (Math.PI * 0.5));
-        const wave =
-          Math.sin(netShakePhase - Math.abs(bx) * 2.4) *
-          netShakeAmp *
-          edgeFade;
-        tapePos.setZ(i, wave);
+        const by = tapeBasePositions[i * 3 + 1];
+        const xNorm = bx / halfW;
+        const edgeFade = Math.cos(xNorm * (Math.PI * 0.5));
+        const distFromHit = Math.abs(bx - netImpactX);
+
+        const travelingWave =
+          Math.sin(travelPhase - distFromHit * 3.2) * Math.exp(-distFromHit * 0.34);
+        const standingWave =
+          Math.sin(standPhase1) * 0.62 +
+          Math.sin(standPhase2) * Math.sin(xNorm * Math.PI) * 0.24;
+
+        const zDisp = (travelingWave * 0.68 + standingWave * 0.42) * netShakeAmp * edgeFade;
+        const yDisp = Math.sin(standPhase1 * 1.15 - distFromHit * 2.2) * netShakeAmp * 0.14 * edgeFade;
+        tapePos.setXYZ(i, bx, by + yDisp, zDisp);
       }
       tapePos.needsUpdate = true;
     } else if (netShakeAmp > 0) {
-      // Snap cleanly back to rest
+      // Snap cleanly back to exact resting catenary positions
       netShakeAmp = 0;
       for (let i = 0; i < posAttr.count; i++) {
-        posAttr.setZ(i, 0);
+        posAttr.setXYZ(
+          i,
+          netBasePositions[i * 3],
+          netBasePositions[i * 3 + 1],
+          0
+        );
       }
       posAttr.needsUpdate = true;
       for (let i = 0; i < tapePos.count; i++) {
-        tapePos.setZ(i, 0);
+        tapePos.setXYZ(
+          i,
+          tapeBasePositions[i * 3],
+          tapeBasePositions[i * 3 + 1],
+          0
+        );
       }
       tapePos.needsUpdate = true;
+    }
+
+    // B. Dynamic audience cheer wave & subtle idle life
+    if (cheerActive) {
+      cheerElapsed += safeDt;
+      if (cheerElapsed >= CHEER_DURATION) {
+        cheerActive = false;
+        cheerElapsed = 0;
+        updateAudienceMatrices(sceneClock, false, 0, 0);
+      } else {
+        updateAudienceMatrices(sceneClock, true, cheerElapsed, cheerIntensity);
+      }
+    } else {
+      // Lightweight ~20Hz gentle idle breathing update when not cheering
+      idleCrowdAccum += safeDt;
+      if (idleCrowdAccum >= 0.05) {
+        idleCrowdAccum = 0;
+        updateAudienceMatrices(sceneClock, false, 0, 0);
+      }
+    }
+
+    // C. Soft breathing shimmer on volumetric spotlight cones
+    for (let i = 0; i < volumetricBeams.length; i++) {
+      const b = volumetricBeams[i];
+      b.mat.opacity = b.baseOpacity * (0.93 + Math.sin(sceneClock * 1.15 + b.phase) * 0.07);
+    }
+
+    // D. Brief LED scoreboard bezel highlight pulse when score changes
+    if (sbPulseTimer > 0) {
+      sbPulseTimer = Math.max(0, sbPulseTimer - safeDt);
+      const glowBoost = Math.sin((sbPulseTimer / 0.65) * Math.PI);
+      sbBezelAccentMat.emissiveIntensity = 0.85 + glowBoost * 1.1;
+    } else {
+      sbBezelAccentMat.emissiveIntensity = 0.85;
     }
   }
 
@@ -862,6 +1890,8 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     group,
     netMesh,
     triggerNetShake,
+    triggerAudienceCheer,
+    setScoreboard,
     update,
   };
 }
@@ -1554,7 +2584,7 @@ export function buildPlayerMesh(THREE = DefaultTHREE, options = {}) {
 }
 
 /**
- * Build a detailed 3D shuttlecock (white cork nose + conical feather skirt).
+ * Build a tournament-grade 3D shuttlecock (PU leather cork nose + gold/crimson collar + sculpted dual-layer feather skirt).
  * Local +Z points along cork nose (direction of flight); feathers trail along -Z.
  */
 export function buildShuttleMesh(THREE = DefaultTHREE) {
@@ -1562,75 +2592,119 @@ export function buildShuttleMesh(THREE = DefaultTHREE) {
   group.name = 'Shuttlecock';
 
   const body = new THREE.Group();
-  // Scaled ~2.4x real physical size so it reads razor-sharp on mobile 390x844 & desktop
+  // Scaled ~2.45x real physical size so it reads razor-sharp on mobile 390x844 & desktop
   body.scale.setScalar(2.45);
   group.add(body);
 
-  // Rounded white leather cork tip (facing +Z)
+  // Rounded white PU-leather cork dome (facing +Z)
   const corkMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     emissive: 0x3b4859,
-    emissiveIntensity: 0.35,
-    roughness: 0.35,
-    metalness: 0.05,
+    emissiveIntensity: 0.36,
+    roughness: 0.3,
+    metalness: 0.06,
   });
   const corkHemisphere = new THREE.Mesh(
-    new THREE.SphereGeometry(0.0155, 14, 10),
+    new THREE.SphereGeometry(0.0156, 16, 12),
     corkMat
   );
   corkHemisphere.position.z = 0.022;
-  corkHemisphere.scale.set(1, 1, 1.08);
+  corkHemisphere.scale.set(1, 1, 1.1);
   body.add(corkHemisphere);
 
-  // Crisp crimson-red championship cork band
+  // Crisp crimson-red championship cork band + subtle gold tournament foil ring
   const bandMat = new THREE.MeshStandardMaterial({
     color: 0xe11d48,
     emissive: 0x881337,
-    emissiveIntensity: 0.25,
-    roughness: 0.4,
+    emissiveIntensity: 0.28,
+    roughness: 0.36,
   });
   const band = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.0148, 0.0152, 0.009, 14),
+    new THREE.CylinderGeometry(0.0148, 0.0153, 0.0085, 16),
     bandMat
   );
   band.rotation.x = Math.PI / 2;
   band.position.z = 0.012;
   body.add(band);
 
-  // Conical feather skirt (open-ended cylinder wider at -Z tail, narrow at +Z cork)
+  const goldTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0x92400e,
+    emissiveIntensity: 0.32,
+    roughness: 0.24,
+    metalness: 0.72,
+  });
+  const goldTrim = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0144, 0.0147, 0.0028, 16),
+    goldTrimMat
+  );
+  goldTrim.rotation.x = Math.PI / 2;
+  goldTrim.position.z = 0.0068;
+  body.add(goldTrim);
+
+  // Outer sculpted conical goose-feather skirt (open-ended cylinder wider at -Z tail, narrow at +Z cork)
   const skirtTex = makeFeatherSkirtTexture(THREE);
   const skirtMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: skirtTex,
-    emissive: 0x475569,
-    emissiveIntensity: 0.4,
-    roughness: 0.45,
+    emissive: 0x4b5c73,
+    emissiveIntensity: 0.42,
+    roughness: 0.42,
     transparent: true,
-    opacity: 0.94,
+    opacity: 0.96,
     side: THREE.DoubleSide,
   });
   // CylinderGeometry: radiusTop (+Y), radiusBottom (-Y). Rotate -PI/2 around X so +Y -> -Z (wide tail) and -Y -> +Z (narrow cork)
   const skirt = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.036, 0.0135, 0.068, 16, 1, true),
+    new THREE.CylinderGeometry(0.0365, 0.0136, 0.07, 16, 1, true),
     skirtMat
   );
   skirt.rotation.x = -Math.PI / 2;
-  skirt.position.z = -0.026;
+  skirt.position.z = -0.027;
   body.add(skirt);
 
-  // Subtle rim ring at open end of feathers for silhouette polish
+  // Subtle inner feather depth cone so the shuttle has crisp 3D volume from rear & overhead angles
+  const innerSkirtMat = new THREE.MeshStandardMaterial({
+    color: 0xe6f0fa,
+    emissive: 0x334155,
+    emissiveIntensity: 0.25,
+    roughness: 0.55,
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+  });
+  const innerSkirt = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0315, 0.0115, 0.056, 12, 1, true),
+    innerSkirtMat
+  );
+  innerSkirt.rotation.x = -Math.PI / 2;
+  innerSkirt.position.z = -0.022;
+  body.add(innerSkirt);
+
+  // Crisp binding cord torus ring around feather stem base
+  const cordRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.0182, 0.0011, 6, 16),
+    new THREE.MeshStandardMaterial({
+      color: 0xf1f5f9,
+      roughness: 0.5,
+    })
+  );
+  cordRing.position.z = -0.004;
+  body.add(cordRing);
+
+  // Subtle rim ring at open end of feathers for clean silhouette readability
   const rimRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.0355, 0.0014, 6, 16),
+    new THREE.TorusGeometry(0.036, 0.0013, 6, 16),
     new THREE.MeshBasicMaterial({
       color: 0xf8fafc,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.74,
     })
   );
-  rimRing.position.z = -0.059;
+  rimRing.position.z = -0.061;
   body.add(rimRing);
 
-  // Subtle soft visibility halo around shuttlecock (changes tint on perfect/parry)
+  // Subtle soft visibility halo around shuttlecock (changes tint on smash / perfect / parry)
   const glowMat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
     transparent: true,
@@ -1638,8 +2712,8 @@ export function buildShuttleMesh(THREE = DefaultTHREE) {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const glowCore = new THREE.Mesh(new THREE.SphereGeometry(0.042, 12, 10), glowMat);
-  glowCore.position.z = 0.005;
+  const glowCore = new THREE.Mesh(new THREE.SphereGeometry(0.043, 12, 10), glowMat);
+  glowCore.position.z = 0.004;
   body.add(glowCore);
 
   // Reusable math helpers (zero per-frame allocations)
@@ -1671,21 +2745,22 @@ export function buildShuttleMesh(THREE = DefaultTHREE) {
         targetQuat.setFromUnitVectors(forwardAxis, velDir);
         group.quaternion.slerp(targetQuat, 0.42);
       }
-      spinAngle += 0.24;
+      const speedFactor = Math.min(2.2, 0.8 + Math.sqrt(speedSq) * 0.06);
+      spinAngle += 0.22 * speedFactor;
       body.rotation.z = spinAngle;
     } else {
       group.quaternion.slerp(restQuat, 0.25);
     }
 
-    // Subtle visual charge glow for high-power / parry shots
+    // Dynamic charge aura for smash / perfect / parry shots
     if (inFlight && quality === 'parry') {
       glowMat.color.setHex(0x67e8f9);
-      glowMat.opacity = 0.48;
-      glowCore.scale.setScalar(1.38);
+      glowMat.opacity = 0.5;
+      glowCore.scale.setScalar(1.42);
     } else if (inFlight && (quality === 'perfect' || shotType === 'smash')) {
       glowMat.color.setHex(quality === 'perfect' ? 0xfde047 : 0xfdba74);
-      glowMat.opacity = quality === 'perfect' ? 0.5 : 0.34;
-      glowCore.scale.setScalar(quality === 'perfect' ? 1.42 : 1.18);
+      glowMat.opacity = quality === 'perfect' ? 0.52 : 0.36;
+      glowCore.scale.setScalar(quality === 'perfect' ? 1.44 : 1.2);
     } else {
       glowMat.color.setHex(0xf0f9ff);
       glowMat.opacity = 0.2;

@@ -57,7 +57,8 @@ let aiController = null;
 let landing = null;
 let hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
 
-let hitstopUntil = 0;
+let slowMoStart = -Infinity;
+let singleTimeMs = 0;
 let lastHitstopMs = 0;
 let serveTimer = null;
 let lastNetSound = 0;
@@ -181,7 +182,40 @@ function withNet(action, waitingInfo) {
   action();
 }
 
+// 物理和旧版联机包使用数值质量，渲染层使用特效标签。
+function effectQuality(shotType, quality) {
+  if (quality >= 1.15) return 'parry';
+  if (shotType === 'smash' && quality >= 0.98) return 'perfect';
+  return quality;
+}
+
+function showHit(player, shotType, quality, pos) {
+  const q = effectQuality(shotType, quality);
+  const stretched = Math.hypot(pos.x - player.x, pos.z - player.z) > 1.05;
+  const poseHint = q === 'parry' || stretched ? 'dive_save'
+    : shotType === 'smash' || q === 'perfect' ? 'jump_smash' : undefined;
+  if (mode === 'single' && (q === 'perfect' || q === 'parry')) {
+    slowMoStart = performance.now();
+  }
+  renderer.triggerPlayerSwing?.(player.side, shotType, q, poseHint);
+  renderer.triggerHitEffect(pos, shotType, q);
+}
+
+function isMatchPoint() {
+  const { score: { near, far }, winScore, maxScore } = matchState;
+  const lead = Math.max(near, far);
+  return lead >= maxScore - 1 || (lead >= winScore - 1 && near !== far);
+}
+
+function cheerPoint(wasMatchPoint) {
+  const big = shuttle.shotType === 'smash' || shuttle.quality === 'perfect' ||
+    wasMatchPoint || isMatchPoint() || matchState.phase === 'match_over';
+  renderer.triggerAudienceCheer?.(big ? 1.2 : 0.7);
+}
+
 function applyAuthoritativeScore(data) {
+  const previousTotal = matchState.score.near + matchState.score.far;
+  const wasMatchPoint = isMatchPoint();
   if (data.score) {
     if (typeof data.score.near === 'number') matchState.score.near = data.score.near;
     if (typeof data.score.far === 'number') matchState.score.far = data.score.far;
@@ -190,6 +224,11 @@ function applyAuthoritativeScore(data) {
   if (data.winner !== undefined) matchState.winner = data.winner;
   if (data.phase) matchState.phase = data.phase;
   if (data.rallyCount !== undefined) matchState.rallyCount = data.rallyCount;
+  // 本地已判分时，服务端确认同一分不再欢呼。
+  if (matchState.score.near + matchState.score.far > previousTotal) {
+    cheerPoint(wasMatchPoint);
+    if (matchState.phase === 'point_over') scheduleNextServe();
+  }
   if (matchState.phase === 'match_over') {
     controls.setVisible(false);
     audio.playWhistle();
@@ -204,7 +243,8 @@ function applyAuthoritativeScore(data) {
 function applyRemoteHit(hit) {
   if (!hit || matchState.phase === 'match_over') return;
   const shotType = hit.shotType || 'drive';
-  const quality = typeof hit.quality === 'number' ? hit.quality : 0.6;
+  const quality = hit.quality ?? (hit.isParry ? 1.2 : hit.isPerfect ? 1 : 0.6);
+  const q = hit.isParry ? 'parry' : hit.isPerfect ? 'perfect' : effectQuality(shotType, quality);
   const pos = hit.pos || null;
   const vel = hit.vel || null;
   if (vel && typeof vel.vx === 'number' && typeof vel.vy === 'number' && typeof vel.vz === 'number') {
@@ -226,14 +266,12 @@ function applyRemoteHit(hit) {
   stats.longestRally = Math.max(stats.longestRally, matchState.rallyCount);
   matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
 
-  const isParry = !!hit.isParry;
-  const isPerfect = !!hit.isPerfect;
-  renderer.triggerPlayerSwing('far', shotType, quality);
-  renderer.triggerHitEffect(shuttle.pos, shotType, quality);
+  const isParry = q === 'parry';
+  const isPerfect = q === 'perfect';
+  showHit(farPlayer, shotType, q, pos || shuttle.pos);
   if (isParry) renderer.triggerShake(0.7, 0.25);
   else if (isPerfect) renderer.triggerShake(0.85, 0.3);
   lastHitstopMs = isParry ? 90 : isPerfect ? 75 : 0;
-  if (lastHitstopMs > 0) hitstopUntil = performance.now() + lastHitstopMs;
   audio.playHit(shotType, isParry ? { parry: true, value: 1.2 } : isPerfect ? { perfect: true, value: quality } : quality);
   if (isParry) ui.announce('极限弹反!', 'parry');
   else if (isPerfect) ui.announce('完美重杀!', 'perfect');
@@ -254,7 +292,8 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
   stats = freshStats();
   accumulator = 0;
-  hitstopUntil = 0;
+  slowMoStart = -Infinity;
+  singleTimeMs = performance.now();
   lastHitstopMs = 0;
   aiController = mode === 'single' ? createAIController(difficulty) : null;
 
@@ -332,8 +371,7 @@ function doServe() {
   if (!res || res.ok === false) return res || null;
   matchState.phase = 'rally';
   if (matchState.rallyCount === beforeRally) matchState.rallyCount = 1;
-  renderer.triggerPlayerSwing('near', 'serve', res.quality || 0.6);
-  renderer.triggerHitEffect(res.pos || shuttle.pos, 'serve', res.quality || 0.6);
+  showHit(nearPlayer, 'serve', res.quality ?? 0.6, res.pos || shuttle.pos);
   audio.playHit('serve', res.quality);
   ui.announce('发球', 'serve', 780);
   if (mode === 'online' && netClient) safeCall(() => netClient.sendHit({ ...res, isServe: true }));
@@ -358,12 +396,10 @@ function attemptPlayerShot(shotType, aimX, force = false) {
   const res = executeHit(shuttle, nearPlayer, effectiveShot, aimX, performance.now(), matchState);
   if (!res || res.ok === false) return res || null;
 
-  const isParry = !!hw.isParryWindow;
-  const isPerfect = !isParry && !!hw.isPerfectWindow && effectiveShot === 'smash';
-  const q = Math.max(res.quality || 0.5, isParry ? 1.18 : isPerfect ? 0.98 : 0);
-  res.quality = q;
-  shuttle.quality = q;
-  if (isParry) shuttle.shotType = 'drive';
+  const q = res.quality ?? 0.5;
+  const effect = effectQuality(res.shotType || effectiveShot, q);
+  const isParry = effect === 'parry';
+  const isPerfect = effect === 'perfect';
 
   if (matchState.rallyCount === beforeRally) matchState.rallyCount += 1;
   stats.longestRally = Math.max(stats.longestRally, matchState.rallyCount);
@@ -383,10 +419,7 @@ function attemptPlayerShot(shotType, aimX, force = false) {
   matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
 
   lastHitstopMs = isParry ? 90 : isPerfect ? 75 : 0;
-  if (lastHitstopMs > 0) hitstopUntil = performance.now() + lastHitstopMs;
-
-  renderer.triggerPlayerSwing('near', effectiveShot, q);
-  renderer.triggerHitEffect(res.pos || shuttle.pos, effectiveShot, q);
+  showHit(nearPlayer, res.shotType || effectiveShot, effect, res.pos || shuttle.pos);
   if (isParry) renderer.triggerShake(0.72, 0.24);
   else if (isPerfect) renderer.triggerShake(0.95, 0.3);
   else if (effectiveShot === 'smash') renderer.triggerShake(0.35, 0.15);
@@ -416,18 +449,22 @@ function scheduleNextServe() {
     matchState.phase = 'serve';
     landing = null;
     audio.playWhistle();
-    const nearMatchPoint = (matchState.score.near >= matchState.winScore - 1) ||
-      (matchState.score.far >= matchState.winScore - 1);
-    if (nearMatchPoint) ui.announce('赛点', 'warn', 1000);
+    if (isMatchPoint()) ui.announce('赛点', 'warn', 1000);
     else if (matchState.server === 'near') ui.announce('我方发球', 'serve', 900);
     else ui.announce('对手准备发球', 'serve', 900);
   }, 1250);
 }
 
 function handleLanded(result) {
+  const q = effectQuality(shuttle.shotType, shuttle.quality);
+  if (result.landed && (shuttle.shotType === 'smash' || q === 'perfect' || q === 'parry')) {
+    renderer.triggerSmashImpact?.(result.landPos, shuttle.quality);
+  }
   if (matchState.phase === 'point_over' || matchState.phase === 'match_over') return;
+  const wasMatchPoint = isMatchPoint();
   const point = resolvePoint(matchState, result, shuttle);
   if (!point) return;
+  cheerPoint(wasMatchPoint);
   matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
   stats.longestRally = Math.max(stats.longestRally, matchState.rallyCount);
   matchState.phase = point.matchOver ? 'match_over' : 'point_over';
@@ -476,8 +513,7 @@ function stepSimulation(dt, now) {
             stats.longestRally = Math.max(stats.longestRally, matchState.rallyCount);
             matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
             const q = res.quality || 0.6;
-            renderer.triggerPlayerSwing('far', res.shotType || cmd.shotType, q);
-            renderer.triggerHitEffect(res.pos || shuttle.pos, res.shotType || cmd.shotType, q);
+            showHit(farPlayer, res.shotType || cmd.shotType, q, res.pos || shuttle.pos);
             audio.playHit(res.shotType || cmd.shotType, q);
             if (aiServing) ui.announce('对手发球', 'serve', 800);
           }
@@ -523,8 +559,14 @@ function frame(now) {
   lastFrameTime = now;
   const dt = clamp(rawDt || 0, 0, 0.05);
 
-  if (mode !== 'idle' && now >= hitstopUntil) {
-    stepSimulation(dt, now);
+  // 真实时间保持 240ms，再用 120ms 平滑恢复；联机始终走原时钟。
+  const recovery = clamp((now - slowMoStart - 240) / 120, 0, 1);
+  const timeScale = mode === 'single' ? 0.35 + 0.65 * recovery * recovery * (3 - 2 * recovery) : 1;
+  const simDt = dt * timeScale;
+  renderer.setSlowMoFactor?.(timeScale);
+  if (mode === 'single') singleTimeMs += simDt * 1000;
+  if (mode !== 'idle') {
+    stepSimulation(simDt, mode === 'single' ? singleTimeMs : now);
   }
 
   if (mode !== 'idle') {
@@ -542,14 +584,15 @@ function frame(now) {
     }
   }
 
+  const quality = effectQuality(shuttle.shotType, shuttle.quality);
   renderer.render({
     nearPlayer,
     farPlayer,
-    shuttle,
+    shuttle: quality === shuttle.quality ? shuttle : { ...shuttle, quality },
     landing,
     hitWindow,
     matchState,
-    dt: now >= hitstopUntil ? dt : 0
+    dt
   });
 }
 

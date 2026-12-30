@@ -102,11 +102,13 @@ async function rally(page, boxes) {
 
   // 仅从 getState 读取落点和击球窗口，走位和击球全部通过浏览器输入。
   for (let count = 2; count <= 8; count += 2) {
-    await page.waitForFunction(n => {
+    // 使用命中等待条件的同一帧快照，避免跨帧读取错过回球起点。
+    const reply = await page.waitForFunction(n => {
       const s = window.__game.getState();
-      return s.phase !== 'rally' || (s.rallyCount === n && s.landing?.side === 'near');
-    }, count);
-    const { phase, shuttle, nearPlayer, landing } = await state(page);
+      if (s.phase !== 'rally' || (s.rallyCount === n && s.landing?.side === 'near')) return s;
+    }, count, { timeout: 60000 });
+    const { phase, shuttle, nearPlayer, landing } = await reply.jsonValue();
+    await reply.dispose();
     assert.equal(phase, 'rally', '未等到 AI 回球');
     assert.equal(shuttle.lastHitter, 'far');
     assert(shuttle.inFlight && shuttle.vel.z > 0);
