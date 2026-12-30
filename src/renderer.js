@@ -1,16 +1,27 @@
 import * as THREE from '../vendor/three.module.js';
-import { buildCourtScene, buildShuttleMesh } from './court_mesh.js';
+import { buildCourtScene, buildShuttleMesh, COURT_DIMENSIONS } from './court_mesh.js';
 import { buildPlayerMesh } from './player_mesh.js';
 import { createVfxSystem } from './vfx.js';
+
+// Approximate 5600 K after broadcast white balance. The reflection capture and
+// the live spots share the same four banks on the two sideline gantries.
+const MATCH_WHITE = 0xfff7ed;
+const LIGHT_BANKS = [
+  [-5, 9.85, -4.65], [5, 9.85, -4.65],
+  [-5, 9.85, 4.65], [5, 9.85, 4.65],
+];
 
 // Bake only the light boxes, so animated court elements never enter the reflection map.
 function createArenaEnvironment(renderer) {
   const arena = new THREE.Scene();
-  arena.background = new THREE.Color(0x34435a);
+  arena.background = new THREE.Color(0x101929);
   const box = new THREE.BoxGeometry();
-  const overhead = new THREE.MeshBasicMaterial({ color: new THREE.Color(5.2, 5.6, 6) });
-  const sideline = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 0.94, 1.35) });
-  const floor = new THREE.MeshBasicMaterial({ color: 0x143c34 });
+  const overhead = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(MATCH_WHITE).multiplyScalar(9),
+    toneMapped: false,
+  });
+  const sideline = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.32, 0.46, 0.64) });
+  const floor = new THREE.MeshBasicMaterial({ color: 0x164835 });
 
   function addBox(material, x, y, z, width, height, depth) {
     const panel = new THREE.Mesh(box, material);
@@ -27,13 +38,15 @@ function createArenaEnvironment(renderer) {
       return null;
     }
 
-    for (const side of [-1, 1]) {
-      for (const z of [-7.2, -3.6, 0, 3.6, 7.2]) {
-        addBox(overhead, side * 4.9, 9, z, 1.1, 0.12, 2.6);
-      }
-      addBox(sideline, side * 10, 1.5, 0, 0.1, 1.2, 19);
+    // Split strips resolve on glossy racket frames and blend on rough PVC.
+    for (const [x, y, z] of LIGHT_BANKS) {
+      addBox(overhead, x - 0.32, y, z, 0.48, 0.1, 4.4);
+      addBox(overhead, x + 0.32, y, z, 0.48, 0.1, 4.4);
     }
-    addBox(floor, 0, -2, 0, 18, 0.1, 24);
+    for (const side of [-1, 1]) {
+      addBox(sideline, side * 6.45, 0.65, 0, 0.1, 0.48, 18.8);
+    }
+    addBox(floor, 0, -1.5, 0, 8.56, 0.1, 16.46);
     generator = new THREE.PMREMGenerator(renderer);
     return generator.fromScene(arena);
   } catch (error) {
@@ -101,74 +114,72 @@ export function createRenderer(canvas) {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // Since r186 the soft disk filter is part of PCFShadowMap (vendored r188).
+  renderer.shadowMap.type = Number(THREE.REVISION) >= 186
+    ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
-  // Scene & Atmospheric Fog
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0b1320);
-  scene.fog = new THREE.FogExp2(0x0b1320, 0.0135);
+  scene.background = new THREE.Color();
+  scene.fog = new THREE.FogExp2();
 
   const pmremTarget = createArenaEnvironment(renderer);
   scene.environment = pmremTarget?.texture ?? null;
-  scene.environmentIntensity = 0.55;
-  renderer.toneMappingExposure = pmremTarget ? 1.04 : 1.12;
 
   // Camera
   const camera = new THREE.PerspectiveCamera(51, 390 / 844, 0.1, 120);
   scene.userData.camera = camera; // Orient VFX ribbons and flashes in both camera profiles.
 
-  // Lighting: bright, clear, stadium-grade lighting with soft ground shadows
-  const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x163d2d, 0.85);
+  const hemiLight = new THREE.HemisphereLight();
   hemiLight.position.set(0, 14, 0);
-  scene.add(hemiLight);
-
-  const mainLight = new THREE.DirectionalLight(0xfffaf2, 1.48);
-  mainLight.position.set(5.5, 16.5, 7.5);
+  // One shadow pass for the entire rig. Keeping -Z up in light space aligns
+  // the long axis of the map with the sidelines, even with an angled key.
+  const mainLight = new THREE.DirectionalLight();
   mainLight.castShadow = true;
-  mainLight.shadow.mapSize.width = 1024;
-  mainLight.shadow.mapSize.height = 1024;
-  mainLight.shadow.camera.near = 2;
-  mainLight.shadow.camera.far = 36;
-  mainLight.shadow.camera.left = -7.5;
-  mainLight.shadow.camera.right = 7.5;
-  mainLight.shadow.camera.top = 10.5;
-  mainLight.shadow.camera.bottom = -10.5;
-  mainLight.shadow.bias = -0.0006;
-  scene.add(mainLight);
+  const shadow = mainLight.shadow;
+  shadow.mapSize.set(2048, 2048);
+  shadow.camera.up.set(0, 0, -1);
+  Object.assign(shadow.camera, { left: -6, right: 6, bottom: -9, top: 9, near: 5, far: 28 });
+  shadow.camera.updateProjectionMatrix();
+  shadow.bias = -0.00012;
+  shadow.normalBias = 0.006;
+  shadow.radius = 2.2;
+  scene.add(hemiLight, mainLight);
 
-  const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.52);
-  rimLight.position.set(-7.5, 10.5, -10.5);
-  scene.add(rimLight);
+  const matchLights = new THREE.Group();
+  for (const [x, y, z] of LIGHT_BANKS) {
+    // Overlap the feathered edges at the net and taper off before the stands.
+    const spot = new THREE.SpotLight(MATCH_WHITE, 150, 19, 0.59, 0.54, 2);
+    spot.position.set(x, y, z);
+    spot.target.position.set(Math.sign(x) * 1.25, 0, Math.sign(z) * 4.1);
+    matchLights.add(spot, spot.target);
+  }
+  scene.add(matchLights);
 
-  // Subtle court center fill for emerald clarity
-  const courtFill = new THREE.PointLight(0xe6f7ff, 18, 24, 1.6);
+  const rimLight = new THREE.DirectionalLight();
+  const courtFill = new THREE.PointLight(0xffffff, 1, 24, 1.6);
   courtFill.position.set(0, 8.8, 0);
-  scene.add(courtFill);
+  scene.add(rimLight, courtFill);
 
   // 1. Court, Net & Arena
   const courtScene = buildCourtScene(THREE);
   scene.add(courtScene.group);
+  const audience = courtScene.group.getObjectByName('StadiumAudience');
 
   // Theme lighting presets synchronized with courtScene.setTheme(themeId)
   const THEME_LIGHTING = {
     open: {
-      background: 0x0b1320,
-      fogColor: 0x0b1320,
-      fogDensity: 0.0135,
-      hemiSky: 0xe0f2fe,
-      hemiGround: 0x163d2d,
-      hemiIntensity: 0.85,
-      mainColor: 0xfffaf2,
-      mainIntensity: 1.48,
-      mainPos: [5.5, 16.5, 7.5],
-      rimColor: 0x7dd3fc,
-      rimIntensity: 0.52,
-      rimPos: [-7.5, 10.5, -10.5],
-      fillColor: 0xe6f7ff,
-      fillIntensity: 18,
-      envIntensity: 0.55,
-      exposurePmrem: 1.04,
-      exposureDirect: 1.12,
+      background: 0x050914,
+      fogColor: 0x070d18,
+      fogDensity: 0.016,
+      hemiSky: 0xdceaff,
+      hemiGround: 0x425850,
+      hemiIntensity: 0.36,
+      mainColor: MATCH_WHITE,
+      mainIntensity: 1.6,
+      mainPos: [4, 12, 6.5],
+      envIntensity: 0.42,
+      exposurePmrem: 1.1,
+      exposureDirect: 1.15,
     },
     neon: {
       background: 0x050714,
@@ -233,14 +244,24 @@ export function createRenderer(canvas) {
 
     mainLight.color.setHex(preset.mainColor);
     mainLight.intensity = preset.mainIntensity;
-    mainLight.position.set(preset.mainPos[0], preset.mainPos[1], preset.mainPos[2]);
+    mainLight.position.fromArray(preset.mainPos);
 
-    rimLight.color.setHex(preset.rimColor);
-    rimLight.intensity = preset.rimIntensity;
-    rimLight.position.set(preset.rimPos[0], preset.rimPos[1], preset.rimPos[2]);
+    const isOpen = activeTheme === 'open';
+    matchLights.visible = isOpen;
+    rimLight.visible = courtFill.visible = !isOpen;
+    if (!isOpen) {
+      rimLight.color.setHex(preset.rimColor);
+      rimLight.intensity = preset.rimIntensity;
+      rimLight.position.fromArray(preset.rimPos);
+      courtFill.color.setHex(preset.fillColor);
+      courtFill.intensity = preset.fillIntensity;
+    }
 
-    courtFill.color.setHex(preset.fillColor);
-    courtFill.intensity = preset.fillIntensity;
+    // The directional key also reaches the stands. Attenuate the white base
+    // of the instanced crowd, preserving individual jersey and skin colors.
+    audience?.traverse((obj) => {
+      if (obj.isInstancedMesh) obj.material.color.setScalar(isOpen ? 0.16 : 1);
+    });
 
     scene.environmentIntensity = preset.envIntensity;
     renderer.toneMappingExposure = pmremTarget ? preset.exposurePmrem : preset.exposureDirect;
@@ -251,6 +272,8 @@ export function createRenderer(canvas) {
   function getTheme() {
     return courtScene.getTheme?.() || 'open';
   }
+
+  setTheme('open');
 
   // 2. Players
   const playerColors = {
@@ -474,6 +497,29 @@ export function createRenderer(canvas) {
 
   let elapsedTime = 0;
 
+  // Slow motion and an impact pulse can overlap. Fit the painted corners in
+  // camera space after tracking and roll, leaving a small margin for the lines.
+  const corner = new THREE.Vector3();
+  function updateLens() {
+    let fov = camState.fov - camState.zoomDegrees - camState.pulseZoom;
+    if (fov < camState.fov || shakeState.intensity > 0.002) {
+      camera.updateMatrixWorld();
+      const { HALF_DOUBLES_WIDTH: x, HALF_LENGTH: z } = COURT_DIMENSIONS;
+      let minTan = 0;
+      for (let i = 0; i < 4; i++) {
+        corner.set(i & 1 ? x : -x, 0, i & 2 ? z : -z).applyMatrix4(camera.matrixWorldInverse);
+        const extent = Math.max(Math.abs(corner.x) / camState.aspect, Math.abs(corner.y));
+        minTan = Math.max(minTan, extent / -corner.z);
+      }
+      fov = Math.max(fov, THREE.MathUtils.radToDeg(2 * Math.atan(minTan / 0.985)));
+    }
+    if (camera.fov !== fov || camera.aspect !== camState.aspect) {
+      camera.fov = fov;
+      camera.aspect = camState.aspect;
+      camera.updateProjectionMatrix();
+    }
+  }
+
   function applyCameraProfile(width, height) {
     const w = Math.max(1, Math.round(width || 390));
     const h = Math.max(1, Math.round(height || 844));
@@ -488,6 +534,7 @@ export function createRenderer(canvas) {
       // 390x844 (aspect=0.462) keeps entire doubles court + sidelines uncropped,
       // frames both players in the upper-center, and leaves ~24-27% clean bottom touch zone.
       camState.mode = 'portrait';
+      camState.trackX = 0;
 
       if (aspect < 0.47) {
         const narrowExtra = Math.min(8, (0.47 - aspect) * 44);
@@ -510,14 +557,11 @@ export function createRenderer(canvas) {
       camState.baseLookAt.set(0, 0.65, 0.1);
     }
 
-    camera.fov = camState.fov - camState.zoomDegrees - camState.pulseZoom;
-    camera.aspect = aspect;
-    camera.updateProjectionMatrix();
-
     camState.currentPos.copy(camState.basePos);
     camState.currentLookAt.copy(camState.baseLookAt);
     camera.position.copy(camState.currentPos);
     camera.lookAt(camState.currentLookAt);
+    updateLens();
   }
 
   function resize(width, height) {
@@ -676,13 +720,11 @@ export function createRenderer(canvas) {
 
   function updateCamera(frameState, dt) {
     // Ease the lens offset and burst impact pulse separately so resizing preserves zoom.
-    let fovDirty = false;
     const delta = camState.targetZoomDegrees - camState.zoomDegrees;
     if (delta !== 0) {
       const response = delta > 0 ? 16 : 10;
       const alpha = Math.abs(delta) < 0.001 ? 1 : 1 - Math.exp(-dt * response);
       camState.zoomDegrees += delta * alpha;
-      fovDirty = true;
     }
     if (camState.pulsePeak > 0.001) {
       camState.pulseElapsed += dt;
@@ -698,11 +740,6 @@ export function createRenderer(canvas) {
         const modeScale = camState.mode === 'portrait' ? 0.62 : 1;
         camState.pulseZoom = camState.pulsePeak * env * modeScale;
       }
-      fovDirty = true;
-    }
-    if (fovDirty) {
-      camera.fov = camState.fov - camState.zoomDegrees - camState.pulseZoom;
-      camera.updateProjectionMatrix();
     }
 
     // Landscape mode: smooth subtle lateral tracking of shuttle & near player
@@ -764,6 +801,7 @@ export function createRenderer(canvas) {
     if (rollJitter !== 0) {
       camera.rotation.z += rollJitter;
     }
+    updateLens();
   }
 
   function render(frameState = {}) {

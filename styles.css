@@ -64,51 +64,54 @@ button { cursor: pointer; }
   gap: 3px 5px;
   min-height: 40px;
   padding: 5px 8px 4px;
-  border-radius: 12px;
-  background: linear-gradient(180deg, rgba(7, 27, 46, 0.92), rgba(7, 27, 46, 0.78));
-  border: 1px solid var(--glass-border);
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(10px);
+  border-radius: 5px;
+  background: rgba(10, 16, 24, 0.78);
+  border: 1px solid rgba(206, 216, 226, 0.26);
+  border-top-color: rgba(235, 241, 248, 0.42);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+  -webkit-backdrop-filter: blur(12px) saturate(75%);
+  backdrop-filter: blur(12px) saturate(75%);
 }
 
 .hud-score { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1 1 0; overflow: hidden; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.hud-side { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; color: var(--text-dim); }
-.hud-side strong { font-size: 19px; line-height: 1; color: var(--text-main); font-weight: 800; flex: none; }
-.hud-side-near strong { color: var(--emerald-400); }
-.hud-side-far strong { color: var(--amber-400); }
-.hud-vs { color: #5c7b96; font-size: 13px; font-weight: 700; flex: none; }
+.hud-side { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; font-weight: 600; color: #eef2f6; }
+.hud-side strong { min-width: 2.25ch; text-align: center; font-size: 20px; line-height: 1.15; font-weight: 800; flex: none; }
+.hud-side-near strong { color: #9de3cf; }
+.hud-side-far strong { color: #ffda91; }
+.hud-vs { color: #b2bdc7; font-size: 13px; font-weight: 700; flex: none; }
 .hud-name { max-width: 68px; overflow: hidden; text-overflow: ellipsis; }
 .serve-dot {
   display: inline-block;
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #35536c;
+  background: rgba(220, 230, 240, 0.2);
   flex: none;
 }
-.serve-dot.is-server { background: var(--amber-400); box-shadow: 0 0 8px var(--amber-500); }
+.serve-dot.is-server { background: #ffcc63; }
 
 .hud-meta { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .hud-chip {
   padding: 2px 6px;
-  border-radius: 999px;
-  font-size: 10.5px;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1.2;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: var(--amber-400);
-  background: rgba(255, 184, 48, 0.12);
-  border: 1px solid rgba(255, 184, 48, 0.24);
+  color: #f5f7fa;
+  background: rgba(232, 239, 246, 0.09);
+  border: 1px solid rgba(218, 228, 238, 0.16);
   white-space: nowrap;
 }
-.hud-ping { color: var(--cyan-400); background: rgba(75, 232, 255, 0.1); border-color: rgba(75, 232, 255, 0.24); }
+.hud-ping { color: #d5dfe8; }
 .hud-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .hud-icon-btn {
   width: 28px;
   height: 28px;
   flex: none;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 190, 216, 0.24);
-  background: rgba(18, 55, 85, 0.72);
+  border-radius: 4px;
+  border: 1px solid rgba(212, 222, 232, 0.21);
+  background: rgba(225, 234, 242, 0.08);
   color: var(--text-main);
   font-size: 13px;
   display: inline-flex;
@@ -130,7 +133,7 @@ button { cursor: pointer; }
   align-items: center;
   gap: 8px;
   padding-top: 3px;
-  border-top: 1px solid rgba(94, 201, 224, 0.14);
+  border-top: 1px solid rgba(210, 220, 232, 0.18);
   pointer-events: none;
 }
 .hud-bar {
@@ -143,55 +146,48 @@ button { cursor: pointer; }
 .hud-bar-tag,
 .hud-bar-label {
   flex: 0 0 auto;
-  font-size: 9.5px;
-  font-weight: 800;
+  font-size: 10px;
+  font-weight: 600;
   line-height: 1;
   letter-spacing: 0.03em;
-  color: var(--text-dim);
+  color: #d7dfe7;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .hud-bar-energy .hud-bar-tag,
 #hud-energy-label {
-  color: var(--amber-400);
+  color: #f1ca85;
 }
 #hud-energy-label.is-full,
 #hud-energy-label.is-ready {
-  color: #fff6c2;
-  text-shadow: 0 0 8px rgba(255, 184, 48, 0.92);
+  color: #fff1bd;
+  font-weight: 800;
 }
 .hud-bar-track {
   position: relative;
   flex: 1 1 0;
   height: 5px;
   min-width: 34px;
-  border-radius: 999px;
+  border-radius: 1px;
   overflow: hidden;
-  background: rgba(3, 15, 28, 0.8);
-  border: 1px solid rgba(120, 178, 210, 0.18);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.52);
+  background: rgba(218, 228, 238, 0.2);
 }
 .hud-bar-fill {
   height: 100%;
-  border-radius: 999px;
-  transition: width 0.12s linear, box-shadow 0.18s ease, background 0.18s ease;
+  transition: width 0.12s linear, background-color 0.18s ease;
 }
 #hud-stamina-fill {
-  background: linear-gradient(90deg, #0a9f63 0%, #12d98a 58%, #5cf7bc 100%);
-  box-shadow: 0 0 7px rgba(18, 217, 138, 0.65);
+  background: #70c7b0;
 }
 #hud-stamina-fill.is-low {
-  background: linear-gradient(90deg, #dc2626 0%, #f97316 58%, #fbbf24 100%);
-  box-shadow: 0 0 8px rgba(249, 115, 22, 0.72);
+  background: #ff826b;
 }
 #hud-energy-fill {
-  background: linear-gradient(90deg, #f59e0b 0%, #ffb830 58%, #ffe58f 100%);
-  box-shadow: 0 0 8px rgba(255, 184, 48, 0.72);
+  background: #e4b464;
 }
 #hud-energy-fill.is-full,
 #hud-energy-fill.is-ready {
-  background: linear-gradient(90deg, #ff6b00 0%, #ffd166 55%, #fff8d1 100%);
-  box-shadow: 0 0 12px rgba(255, 210, 96, 0.96), 0 0 18px rgba(255, 92, 36, 0.68);
+  background: #ffe6a2;
 }
 .hud-mode-badge,
 #hud-mode-badge {
@@ -199,23 +195,33 @@ button { cursor: pointer; }
   padding: 1px 6px;
   font-size: 9.5px;
   line-height: 1.25;
-  color: var(--cyan-400);
-  background: rgba(75, 232, 255, 0.12);
-  border-color: rgba(75, 232, 255, 0.28);
+  color: #dce5ee;
   max-width: 128px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* 窄屏把动态状态移至第二行，避免延迟和观战人数挤掉比分。 */
+@media (max-width: 540px) {
+  .hud { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
+  .hud-score { grid-area: 1 / 1 / 2 / 3; }
+  .hud-actions { grid-area: 1 / 3; }
+  .hud-meta { grid-area: 2 / 1; gap: 2px; }
+  .hud-bars, #hud-bars { grid-area: 2 / 2 / 3 / 4; min-width: 0; padding-top: 0; border-top: 0; }
+  .hud-bar { flex: 1 0 auto; gap: 3px; }
+  .hud-bar-track { min-width: 14px; }
+  .hud-mode-badge, #hud-mode-badge { flex-shrink: 1; min-width: 0; }
+}
+
 @media (max-width: 420px) {
-  .hud { padding: 4px 6px 4px; gap: 3px 4px; }
+  .hud { padding: 4px 6px; gap: 3px 4px; }
   .hud-side { gap: 3px; }
   .hud-name { max-width: 56px; font-size: 11px; }
   .hud-side strong { font-size: 17.5px; }
-  .hud-chip { padding: 2px 5px; font-size: 10px; }
+  .hud-chip { padding: 2px 3px; font-size: 10px; }
   .hud-actions { gap: 3px; }
   .hud-icon-btn { width: 26px; height: 26px; font-size: 12px; }
-  .hud-bars, #hud-bars { gap: 6px; padding-top: 2px; }
+  .hud-bars, #hud-bars { gap: 5px; }
   .hud-bar-track { height: 4px; }
   .hud-mode-badge, #hud-mode-badge { max-width: 102px; font-size: 9px; padding: 1px 5px; }
 }
@@ -1534,10 +1540,9 @@ button { cursor: pointer; }
 #hud-bgm-btn { font-size: 14px; font-weight: 900; }
 #hud-emote-btn { font-size: 12.5px; }
 .hud-icon-btn.is-active {
-  color: #a9ffd6;
-  border-color: rgba(61, 240, 166, 0.62);
-  background: rgba(10, 61, 44, 0.85);
-  box-shadow: 0 0 12px rgba(18, 217, 138, 0.38);
+  color: #c2efdf;
+  border-color: rgba(157, 227, 207, 0.5);
+  background: rgba(112, 199, 176, 0.2);
 }
 
 /* -------- 快捷表情弹窗条（默认 hidden，锚定 HUD 操作栏右下方） -------- */
@@ -1904,8 +1909,7 @@ button { cursor: pointer; }
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--violet-400);
-  box-shadow: 0 0 8px rgba(179, 136, 255, 0.85);
+  background: #cebcf0;
   animation: spectator-dot-pulse 1.5s ease-in-out infinite alternate;
 }
 @keyframes spectator-dot-pulse {
