@@ -1,8 +1,15 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
-const VERSION = '3.0';
+const VERSION = '3.1';
 const RUNTIME = 'cloudflare-workers';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const PBKDF2_ITERATIONS = 50000;
+const SALT_BYTES = 16;
+const PLAYER_NAME_MAX = 16;
+const PASSWORD_MIN = 4;
+const PASSWORD_MAX = 128;
+const LEADERBOARD_LIMIT = 20;
 const MAX_PAYLOAD_BYTES = 16 * 1024;
 const MAX_SPECTATORS = 20;
 const DEFAULT_MATCH_AI_TIMEOUT_MS = 8000;
@@ -56,6 +63,89 @@ function generateToken(byteLength = 16) {
     out += bytes[i].toString(16).padStart(2, '0');
   }
   return out;
+}
+
+function bytesToHex(bytes) {
+  let out = '';
+  for (const byte of bytes) out += byte.toString(16).padStart(2, '0');
+  return out;
+}
+
+function hexToBytes(hex) {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+async function hashPassword(password, saltHex) {
+  const key = await crypto.subtle.importKey(
+    'raw', TEXT_ENCODER.encode(password), 'PBKDF2', false, ['deriveBits'],
+  );
+  const derived = await crypto.subtle.deriveBits({
+    name: 'PBKDF2',
+    salt: hexToBytes(saltHex),
+    iterations: PBKDF2_ITERATIONS,
+    hash: 'SHA-256',
+  }, key, 256);
+  return bytesToHex(new Uint8Array(derived));
+}
+
+async function createPasswordHash(password) {
+  const salt = new Uint8Array(SALT_BYTES);
+  crypto.getRandomValues(salt);
+  const saltHex = bytesToHex(salt);
+  return { salt: saltHex, hash: await hashPassword(password, saltHex) };
+}
+
+function constantTimeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function apiJson(payload, status = 200, headers = {}) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      ...headers,
+    },
+  });
+}
+
+function publicPlayer(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    matches: row.matches,
+    wins: row.wins,
+    losses: row.losses,
+    doubles_wins: row.doubles_wins,
+    max_smash_kmh: row.max_smash_kmh,
+    created_at: row.created_at,
+    last_seen: row.last_seen,
+  };
+}
+
+function bearerToken(request) {
+  const match = /^Bearer\s+(\S+)$/i.exec((request.headers.get('Authorization') || '').trim());
+  return match ? match[1] : null;
+}
+
+async function readJsonBody(request) {
+  try {
+    const text = await request.text();
+    if (text.length > MAX_PAYLOAD_BYTES) return null;
+    const body = JSON.parse(text);
+    return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeNickname(name) {
@@ -1133,7 +1223,176 @@ class BadmintonHubBase extends DurableObject {
 
 export class BadmintonRoom extends BadmintonHubBase {}
 
-export class Matchmaker extends BadmintonHubBase {}
+export class Matchmaker extends BadmintonHubBase {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.initSql();
+  }
+
+  initSql() {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS players (
+      id TEXT PRIMARY KEY,
+      name TEXT UNIQUE NOT NULL,
+      name_lower TEXT UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      salt TEXT NOT NULL,
+      matches INTEGER NOT NULL DEFAULT 0,
+      wins INTEGER NOT NULL DEFAULT 0,
+      losses INTEGER NOT NULL DEFAULT 0,
+      doubles_wins INTEGER NOT NULL DEFAULT 0,
+      max_smash_kmh REAL NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      last_seen INTEGER NOT NULL
+    )`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      player_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    )`);
+  }
+
+  sqlAll(query, ...args) {
+    return this.ctx.storage.sql.exec(query, ...args).toArray();
+  }
+
+  sqlOne(query, ...args) {
+    return this.sqlAll(query, ...args)[0] ?? null;
+  }
+
+  issueSession(playerId, now) {
+    const token = generateToken(32);
+    this.ctx.storage.sql.exec(
+      'INSERT INTO sessions (token, player_id, created_at, expires_at) VALUES (?, ?, ?, ?)',
+      token, playerId, now, now + SESSION_TTL_MS,
+    );
+    return token;
+  }
+
+  sessionPlayer(token) {
+    if (!token) return null;
+    const now = Date.now();
+    const session = this.sqlOne('SELECT * FROM sessions WHERE token = ?', token);
+    if (!session) return null;
+    if (session.expires_at <= now) {
+      this.ctx.storage.sql.exec('DELETE FROM sessions WHERE token = ?', token);
+      return null;
+    }
+    return this.sqlOne('SELECT * FROM players WHERE id = ?', session.player_id);
+  }
+
+  async fetch(request) {
+    if (new URL(request.url).pathname.startsWith('/api/')) {
+      return this.handleApi(request);
+    }
+    return super.fetch(request);
+  }
+
+  async handleApi(request) {
+    const path = new URL(request.url).pathname;
+    const method = request.method;
+
+    try {
+      if (path === '/api/auth/register') {
+        if (method !== 'POST') return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
+        const body = await readJsonBody(request);
+        if (!body) return apiJson({ ok: false, error: '无效 JSON' }, 400);
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        if (!name || name.length > PLAYER_NAME_MAX) {
+          return apiJson({ ok: false, error: '姓名需为 1-16 个字符' }, 400);
+        }
+        if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
+          return apiJson({ ok: false, error: '密码至少 4 位' }, 400);
+        }
+        const nameLower = name.toLowerCase();
+        if (this.sqlOne('SELECT id FROM players WHERE name_lower = ?', nameLower)) {
+          return apiJson({ ok: false, error: '该姓名已被注册' }, 409);
+        }
+        const { salt, hash } = await createPasswordHash(password);
+        const now = Date.now();
+        const id = generateToken(16);
+        try {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO players (id, name, name_lower, password_hash, salt, created_at, last_seen)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            id, name, nameLower, hash, salt, now, now,
+          );
+        } catch (error) {
+          if (String(error?.message ?? error).includes('UNIQUE')) {
+            return apiJson({ ok: false, error: '该姓名已被注册' }, 409);
+          }
+          throw error;
+        }
+        const token = this.issueSession(id, now);
+        return apiJson({ ok: true, token, player: publicPlayer(this.sqlOne('SELECT * FROM players WHERE id = ?', id)) });
+      }
+
+      if (path === '/api/auth/login') {
+        if (method !== 'POST') return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
+        const body = await readJsonBody(request);
+        if (!body) return apiJson({ ok: false, error: '无效 JSON' }, 400);
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        const row = name ? this.sqlOne('SELECT * FROM players WHERE name_lower = ?', name.toLowerCase()) : null;
+        const hash = row ? await hashPassword(password, row.salt) : null;
+        if (!row || !constantTimeEqual(hash, row.password_hash)) {
+          return apiJson({ ok: false, error: '姓名或密码错误' }, 401);
+        }
+        const now = Date.now();
+        this.ctx.storage.sql.exec('UPDATE players SET last_seen = ? WHERE id = ?', now, row.id);
+        const token = this.issueSession(row.id, now);
+        return apiJson({ ok: true, token, player: publicPlayer(this.sqlOne('SELECT * FROM players WHERE id = ?', row.id)) });
+      }
+
+      if (path === '/api/auth/me') {
+        if (method !== 'GET') return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'GET' });
+        const player = this.sessionPlayer(bearerToken(request));
+        if (!player) return apiJson({ ok: false, error: '未登录或登录已过期' }, 401);
+        return apiJson({ ok: true, player: publicPlayer(player) });
+      }
+
+      if (path === '/api/stats/report') {
+        if (method !== 'POST') return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
+        const player = this.sessionPlayer(bearerToken(request));
+        if (!player) return apiJson({ ok: false, error: '未登录或登录已过期' }, 401);
+        const body = await readJsonBody(request);
+        if (!body) return apiJson({ ok: false, error: '无效 JSON' }, 400);
+        const won = body.won === true;
+        const isDoubles = body.isDoubles === true;
+        const smash = Number.isFinite(body.maxSmashKmh) && body.maxSmashKmh > 0 ? body.maxSmashKmh : 0;
+        const now = Date.now();
+        this.ctx.storage.sql.exec(
+          `UPDATE players SET
+             matches = matches + 1,
+             wins = wins + ?,
+             losses = losses + ?,
+             doubles_wins = doubles_wins + ?,
+             max_smash_kmh = MAX(max_smash_kmh, ?),
+             last_seen = ?
+           WHERE id = ?`,
+          won ? 1 : 0, won ? 0 : 1, won && isDoubles ? 1 : 0, smash, now, player.id,
+        );
+        return apiJson({ ok: true, player: publicPlayer(this.sqlOne('SELECT * FROM players WHERE id = ?', player.id)) });
+      }
+
+      if (path === '/api/leaderboard') {
+        if (method !== 'GET') return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'GET' });
+        const players = this.sqlAll(
+          `SELECT id, name, matches, wins, losses, doubles_wins, max_smash_kmh, created_at, last_seen
+           FROM players ORDER BY wins DESC, max_smash_kmh DESC LIMIT ?`,
+          LEADERBOARD_LIMIT,
+        ).map(publicPlayer);
+        return apiJson({ ok: true, players });
+      }
+
+      return apiJson({ ok: false, error: '接口不存在' }, 404);
+    } catch {
+      return apiJson({ ok: false, error: 'Internal server error' }, 500);
+    }
+  }
+}
 
 export default {
   async fetch(request, env) {
@@ -1177,6 +1436,14 @@ export default {
 
         if (!env?.MATCHMAKER) {
           return new Response('Matchmaker binding unavailable', { status: 503 });
+        }
+        const hub = env.MATCHMAKER.get(env.MATCHMAKER.idFromName('global-hub'));
+        return hub.fetch(request);
+      }
+
+      if (url.pathname.startsWith('/api/')) {
+        if (!env?.MATCHMAKER) {
+          return apiJson({ ok: false, error: 'Matchmaker binding unavailable' }, 503);
         }
         const hub = env.MATCHMAKER.get(env.MATCHMAKER.idFromName('global-hub'));
         return hub.fetch(request);

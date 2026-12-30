@@ -6,6 +6,7 @@ node_modules/
 .DS_Store
 dist-cf/
 .wrangler/
+server/players_db.json
 .prompts/*.log
 .prompts/*.rc
 .prompts/*.out

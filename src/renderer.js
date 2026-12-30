@@ -490,6 +490,40 @@ export function createRenderer(canvas) {
 
   // 3. Shuttlecock + Ground Shadow
   const shuttleMesh = buildShuttleMesh(THREE);
+  const body = shuttleMesh.group.getObjectByName('SpinningBody');
+  const vanes = body.getObjectByName('Feathers');
+  const shafts = body.getObjectByName('Quills');
+  const tilt = new THREE.Matrix4();
+  const vaneMatrix = new THREE.Matrix4();
+  let wasFrayed = false;
+
+  function updateFeathers(shuttle) {
+    // 与物理层的 0–100 耐久度和呲毛阈值一致。
+    const d = shuttle.durability;
+    const remaining = Number.isFinite(d) ? d / 100 : 1;
+    const frayed = shuttle.frayed ?? remaining <= 0.35;
+    if (!frayed && !wasFrayed) return;
+    wasFrayed = frayed;
+    const wear = frayed ? 0.65 + 0.35 * THREE.MathUtils.clamp(1 - remaining, 0, 1) : 0;
+    const flutter = shuttle.inFlight ? wear : 0;
+    body.rotation.x = flutter * 0.063 * Math.sin(elapsedTime * 23);
+    body.rotation.y = flutter * 0.048 * Math.cos(elapsedTime * 17);
+    for (let i = 0; i < vanes.count; i++) {
+      const angle = -wear * (0.16 + 0.075 * Math.sin(i * 8.3))
+        + flutter * 0.035 * Math.sin(elapsedTime * 111 + i * 2.4);
+      // 绕末道绑线旋转，羽片和羽轴共用同一变换。
+      tilt.makeRotationY(angle);
+      const x = 0.0105 + 0.019 * 0.34;
+      const z = -0.011;
+      const sin = Math.sin(angle), delta = 1 - Math.cos(angle);
+      tilt.setPosition(x * delta - z * sin, 0, z * delta + x * sin);
+      vaneMatrix.makeRotationZ(i * 2 * Math.PI / vanes.count).multiply(tilt);
+      vanes.setMatrixAt(i, vaneMatrix);
+      shafts.setMatrixAt(i, vaneMatrix);
+    }
+    vanes.instanceMatrix.needsUpdate = shafts.instanceMatrix.needsUpdate = true;
+  }
+
   shuttleMesh.group.position.set(0, 1.2, 4.5);
   scene.add(shuttleMesh.group);
 
@@ -568,6 +602,7 @@ export function createRenderer(canvas) {
   landingOuterRing.rotation.x = -Math.PI / 2;
   landingGroup.add(landingOuterRing);
 
+  const sweetGold = new THREE.Color(0xffda48);
   const landingInnerMat = new THREE.MeshBasicMaterial({
     color: 0x67e8f9,
     transparent: true,
@@ -1159,9 +1194,15 @@ export function createRenderer(canvas) {
     landingOuterRing.scale.setScalar(outerScale);
     landingBackdropRing.scale.setScalar(outerScale);
 
-    // Inner converging timing ring shrinks smoothly as landing time approaches 0
-    const converge = Math.max(0.28, Math.min(1.55, 0.28 + timeLeft * 1.05));
+    const height = Math.max(0, Number(shuttle.pos?.y) || 0);
+    const converge = 0.32 + 1.06 * height / (height + 2) + 0.16 * Math.min(1, timeLeft);
     landingInnerRing.scale.setScalar(converge);
+    if (isPerfect || isParry || hitWindow?.timingGrade === 'sweetspot') {
+      const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * 32);
+      landingInnerMat.color.setHex(0x39ffeb).lerp(sweetGold, pulse);
+      landingInnerMat.opacity = 0.84 + pulse * 0.16;
+      landingFillMat.opacity = 0.46 + pulse * 0.22;
+    }
   }
 
   function updateReplayCamera(frameState, dt) {
@@ -1406,6 +1447,7 @@ export function createRenderer(canvas) {
     if (shuttle && shuttle.pos) {
       shuttleMesh.group.visible = true;
       shuttleMesh.update(shuttle);
+      updateFeathers(shuttle);
 
       const sy = Math.max(0, Number(shuttle.pos.y) || 0);
       shuttleShadow.visible = true;
@@ -1558,6 +1600,12 @@ export function createRenderer(canvas) {
     triggerAudienceCheer,
     setSlowMoFactor,
     triggerNetShake,
+    showOutMarker: vfx.showOutMarker,
+    spawnNetCordVFX(pos) {
+      if (!pos) return;
+      courtScene.triggerNetShake(0.32, pos.x);
+      vfx.spawnNetCordVFX(pos);
+    },
     triggerShake,
     setCameraMode,
     getCameraMode,

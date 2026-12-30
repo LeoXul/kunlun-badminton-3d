@@ -1,4 +1,5 @@
-// 纯 Web Audio API 合成音效，无外部音频资源
+const SAMPLES = ['smash_heavy', 'hit_clear', 'hit_drive', 'hit_net', 'hit_frame',
+  'shoe_squeak', 'net_cord', 'out_call', 'shuttle_change'];
 const MUTE_KEY = 'shuttle-blade-muted';
 const BGM_KEY = 'shuttle-blade-bgm-enabled';
 const BGM_GAIN = 0.12;
@@ -17,7 +18,7 @@ function level(value, max = 1, fallback = 1) {
 
 function parseQuality(raw) {
   const numeric = typeof raw === 'number' ? raw : raw?.value;
-  const value = level(numeric, 1.3, raw === 'parry' ? 1.2 : raw === 'perfect' ? 1 : 0.5);
+  const value = level(numeric, 1.3, raw === 'parry' ? 1.2 : (raw === 'perfect' || raw === 'sweetspot') ? 1 : 0.5);
   const parry = raw === 'parry' || !!raw?.parry || value >= 1.15;
   const perfect = parry || raw === 'perfect' || !!raw?.perfect || value >= 0.88;
   return { value, perfect, parry };
@@ -59,7 +60,7 @@ export function createAudio() {
 
   // 旧接口可在手势解锁的同一帧排入哨声、击球等，保留原有行为。
   function ready() {
-    const c = muted ? null : ensureContext();
+    const c = unlocked && !muted ? ctx : null;
     if (!c || c.state === 'closed') return null;
     if (c.state === 'suspended') c.resume().catch(() => {});
     return c;
@@ -71,6 +72,7 @@ export function createAudio() {
   }
 
   function unlock() {
+    if (!ctx && typeof navigator !== 'undefined' && navigator.userActivation?.hasBeenActive === false) return;
     const c = ensureContext();
     if (!c || c.state === 'closed') return;
     if (c.state === 'suspended' || c.state === 'interrupted') {
@@ -78,6 +80,7 @@ export function createAudio() {
     }
     if (!unlocked) {
       unlocked = true;
+      initSamples(c);
       // 移动端首次手势需启动一个音源。
       const pulse = c.createOscillator();
       const silent = c.createGain();
@@ -146,7 +149,101 @@ export function createAudio() {
     if (c && power) whoosh(c, c.currentTime, power);
   }
 
-  function playHit(shotType, quality) {
+  const samples = new Map();
+  let hall = null;
+
+  async function loadSample(c, name) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch('./assets/sfx/' + name + '.mp3', { signal: controller.signal });
+      if (!response.ok) return null;
+      return await c.decodeAudioData(await response.arrayBuffer());
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  function initSamples(c) {
+    for (const name of SAMPLES) samples.set(name, loadSample(c, name));
+    // 共用短立体声反射，留出直达声的起音。
+    if (!c.createConvolver) return;
+    const ir = c.createBuffer(2, Math.floor(c.sampleRate * 0.32), c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = ir.getChannelData(ch);
+      for (let i = Math.floor(c.sampleRate * (0.014 + ch * 0.005)); i < data.length; i++) {
+        data[i] = (Math.random() * 2 - 1) * (1 - i / data.length) ** 4;
+      }
+    }
+    hall = c.createConvolver();
+    hall.buffer = ir;
+    const wet = c.createGain();
+    wet.gain.value = 0.14;
+    hall.connect(wet).connect(master);
+  }
+
+  async function sample(name, volume, highlight, fallback) {
+    if (!unlocked || muted || !volume) return;
+    const buffer = await samples.get(name);
+    if (muted || ctx.state === 'closed') return;
+    if (!buffer) return fallback();
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = 0.96 + Math.random() * 0.09;
+    const gain = ctx.createGain();
+    gain.gain.value = volume;
+    if (highlight) {
+      const shelf = ctx.createBiquadFilter();
+      shelf.type = 'highshelf';
+      shelf.frequency.value = 3800;
+      shelf.gain.value = 1.8;
+      src.connect(shelf).connect(gain);
+    } else src.connect(gain);
+    gain.connect(master);
+    if (hall) gain.connect(hall);
+    src.start();
+  }
+
+  function playHit(shotType, quality, opts = {}) {
+    const { value, perfect } = parseQuality(quality);
+    const heavy = shotType === 'smash' || shotType === 'burst';
+    const name = opts.isFrameShot ? 'hit_frame' : heavy ? 'smash_heavy'
+      : shotType === 'net' || shotType === 'drop' ? 'hit_net'
+      : shotType === 'drive' ? 'hit_drive' : 'hit_clear';
+    const highlight = !opts.isFrameShot && (perfect || heavy || opts.timingGrade === 'sweetspot');
+    const power = level(opts.power ?? opts.intensity, 1.5);
+    const volume = (0.46 + value * 0.29) * power * (highlight ? 1.16 : 1);
+    sample(name, Math.min(1, volume), highlight, () => {
+      if (opts.isFrameShot) return playNet();
+      synthHit(shotType === 'net' ? 'drop' : shotType, quality);
+    });
+  }
+
+  function playShoeSqueak(intensity = 0.8) {
+    const power = level(intensity, 1, 0.8);
+    sample('shoe_squeak', 0.46 * power, false, () => synthSqueak(power));
+  }
+
+  function playNetCord() { sample('net_cord', 0.65, false, playNet); }
+  function playOutCall() { sample('out_call', 0.78, false, playWhistle); }
+
+  function playBounce() {
+    const c = ready();
+    if (c) tone(c, { start: c.currentTime, freq: 420, endFreq: 130, duration: 0.09, gain: 0.13 });
+  }
+
+  function playShuttleChange() {
+    sample('shuttle_change', 0.55, false, () => {
+      const c = ready();
+      if (!c) return;
+      noise(c, { start: c.currentTime, freq: 3400, endFreq: 900, duration: 0.24, gain: 0.15 });
+      playBounce();
+    });
+  }
+
+  function synthHit(shotType, quality) {
     const c = ready();
     if (!c) return;
     const t = c.currentTime;
@@ -302,7 +399,7 @@ export function createAudio() {
     });
   }
 
-  function playShoeSqueak(intensity = 0.6) {
+  function synthSqueak(intensity) {
     const c = active();
     const power = level(intensity, 1, 0.6);
     if (!c || !power) return;
@@ -441,6 +538,10 @@ export function createAudio() {
     unlock,
     playHit,
     playNet,
+    playNetCord,
+    playOutCall,
+    playShuttleChange,
+    playBounce,
     playWhistle,
     playScore,
     playCheer() { playCrowdCheer(); },

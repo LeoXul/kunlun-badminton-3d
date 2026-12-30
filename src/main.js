@@ -2,7 +2,7 @@ import {
   COURT,
   PHYSICS,
   SHOT_TYPES,
-  createShuttleState,
+  createShuttleState, replaceShuttle,
   createPlayerState,
   createMatchState,
   resetForServe, resetForServeDoubles, detectStrokeHand, triggerSplitStep,
@@ -22,6 +22,7 @@ import { createRenderer } from './renderer.js';
 import { createControls } from './controls.js';
 import { createAudio } from './audio.js';
 import { createNetClient, getRoomFromUrl, buildRoomInviteUrl, getSpectateFromUrl, buildSpectateUrl } from './net.js';
+import { createAuthClient } from './auth.js';
 import { createUI } from './ui.js';
 import { CAMERA_MODES, COURT_THEMES, loadSettings, saveSettings } from './settings.js';
 import { createReplayBuffer, createReplayController, shouldTriggerHighlight, speedMpsToKmh } from './replay.js';
@@ -66,8 +67,31 @@ function onSelectCharacter(charId) {
 const canvas = document.getElementById('game-canvas');
 const renderer = createRenderer(canvas);
 const audio = createAudio();
+const auth = createAuthClient();
+let serveType = 'short';
+let doublesTactic = 'auto';
+const realism = { enableRealism: true, enableOutRisk: true };
+window.addEventListener('click', audio.unlock, { once: true, capture: true });
 const ui = createUI({
   onSettingsChange: updateSettings,
+  async onAuthSubmit({ mode, name, password }) {
+    const result = await (mode === 'register' ? auth.register(name, password) : auth.login(name, password));
+    if (result.ok) syncAccount();
+    return result;
+  },
+  onAuthLogout() {
+    auth.logout();
+    syncAccount();
+  },
+  onToggleServeTactic(next = serveType === 'short' ? 'flick' : 'short') {
+    serveType = next === 'deep' || next === 'flick' ? 'flick' : 'short';
+    matchState.serveType = serveType;
+    syncServeTactic();
+  },
+  onToggleDoublesTactic(next) {
+    doublesTactic = next ?? { auto: 'attack', attack: 'defend', defend: 'auto' }[doublesTactic];
+    syncTactics();
+  },
   onCycleCamera: cycleCameraMode,
   onCameraModeChange: setCameraMode,
   onToggleFullscreen: () => toggleGameFullscreen(),
@@ -295,6 +319,7 @@ let emoteReplyTimer = null;
 let tutorial = null;
 let lastSqueakMs = -Infinity;
 let lastFastMove = null;
+let previousFootwork = null;
 
 const REPLAY_FPS = 60;
 const REPLAY_HISTORY_SEC = 3;
@@ -404,8 +429,24 @@ function applyLoadout() {
 }
 
 function feintDeceived(player) {
+  if (player.side === 'far') matchStats.feints++;
   ui.showHitFeedback?.('假动作晃骗!', 'perfect');
   renderer.spawnFeintVFX?.({ x: player.x, y: 1.3, z: player.z }, shuttle.strokeHand);
+}
+
+function syncTactics() {
+  matchState.serveType = serveType;
+  for (const { player, controller } of bots) {
+    if (player === nearPartner) controller.setTacticMode?.(doublesTactic);
+  }
+  syncServeTactic();
+  ui.setDoublesTactic?.(doublesTactic, !!nearPartner && canPlay());
+}
+
+function syncServeTactic() {
+  const serving = canPlay() && matchState.phase === 'serve' && matchState.server === 'near';
+  // UI 将偷后场标为 deep，物理层使用 flick。
+  ui.setServeTactic?.(serveType === 'flick' ? 'deep' : 'short', serving && nearPlayer.role !== 'back');
 }
 
 function setupControllers() {
@@ -442,6 +483,14 @@ function selectLoadout(characterId, racketId, teammateId = profile.teammateId) {
 }
 
 function resetRally() {
+  const changed = shuttle.needsChange;
+  if (changed) {
+    replaceShuttle(shuttle, matchState);
+    matchStats.shuttleChanges = matchState.shuttleChanges;
+    audio.playShuttleChange?.();
+    ui.updateShuttleDurability?.(shuttle.durability, shuttle.frayed);
+    ui.announce?.('羽毛球打坏，换新球!', 'serve', 1100);
+  }
   resetReplayHistory();
   // 物理层换发保留装备和能量；特训无局间休息，体力也连续计算。
   const nearStamina = nearPlayer.stamina;
@@ -449,6 +498,7 @@ function resetRally() {
   prepareServeState();
   resetInterpolation();
   lastFastMove = null;
+  previousFootwork = null;
   if (tutorial?.step === 1) {
     tutorial.x = nearPlayer.x;
     tutorial.z = nearPlayer.z;
@@ -460,10 +510,16 @@ function resetRally() {
   bufferedShot = null;
   landing = null;
   syncBroadcastHud();
+  syncServeTactic();
+  return changed;
 }
 
 function freshStats() {
-  return { smashes: 0, perfects: 0, parries: 0, longestRally: 0, rallyHistory: [], speedSamples: [] };
+  return {
+    forehandPoints: 0, backhandPoints: 0, forehands: 0, backhands: 0, netShots: 0, feints: 0, sweetspots: 0,
+    maxSpeedKmh: 0, frameHits: 0, shuttleChanges: 0, outs: 0, partnerPoints: 0, partnerSmashes: 0,
+    smashes: 0, perfects: 0, parries: 0, longestRally: 0, rallyHistory: [], speedSamples: []
+  };
 }
 
 function clamp(v, lo, hi) {
@@ -701,6 +757,7 @@ function ensureNet() {
       roster = info.players;
       applyLoadout();
       setupControllers();
+      syncTactics();
     },
     onPeerPos: receivePosition,
     onPeerHit: (data) => {
@@ -727,7 +784,31 @@ function ensureNet() {
   return netClient;
 }
 
-function withNet(action, waitingInfo) {
+function syncAccount() {
+  const state = auth.getState();
+  ui.updateAuthState?.(state);
+  if (state.loggedIn && state.player?.name) {
+    nickname = state.player.name;
+    ui.setNickname(nickname);
+  }
+}
+
+async function withNet(action, waitingInfo) {
+  // 只让使用缓存凭据的联机请求等待校验，单机启动不受网络延迟影响。
+  if (sessionReady && auth.getState().loggedIn) {
+    await sessionReady;
+    if (mode !== 'idle') return;
+  }
+  const { loggedIn, player } = auth.getState();
+  if (!loggedIn || !player?.name) {
+    ui.openAuthModal?.({
+      hint: '登录或注册后继续联机，单机模式可直接游玩。',
+      onSuccess: () => withNet(action, waitingInfo)
+    });
+    return;
+  }
+  nickname = player.name;
+  ui.setNickname(nickname);
   if (!netClient) ensureNet();
   if (waitingInfo) ui.showWaiting(waitingInfo);
   action();
@@ -876,12 +957,23 @@ function showHit(player, shotType, quality, pos, actionType = hitAction(player, 
   const { x, y, z } = shuttle.releaseVelocity ?? shuttle.vel;
   const speed = Math.hypot(x, y, z);
   lastStriker = player;
+  if (shotType === 'serve' && player === nearPlayer) syncServeTactic();
   const slot = player === nearPartner ? 'nearPartner' : player === farPartner ? 'farPartner' : player.side;
   const hand = shuttle.strokeHand ?? detectStrokeHand(player, pos);
   player.strokeHand = hand;
+  ui.updateShuttleDurability?.(shuttle.durability, shuttle.frayed);
+  if (player === nearPlayer) {
+    if (hand === 'backhand') matchStats.backhands++;
+    else matchStats.forehands++;
+    if (shotType === 'net') matchStats.netShots++;
+    if (shuttle.timingGrade === 'sweetspot' && !shuttle.isFrameShot) matchStats.sweetspots++;
+  }
+  if (player === nearPartner && shotType === 'smash') matchStats.partnerSmashes++;
+  if (shuttle.isFrameShot) matchStats.frameHits++;
   recordReplayHit(player, slot, shotType, q, actionType, pos, speed);
   if (Number.isFinite(speed)) {
     matchStats.speedSamples.push(speed * 3.6);
+    matchStats.maxSpeedKmh = Math.max(matchStats.maxSpeedKmh, speed * 3.6);
     const radarShot = (q === 'burst' || shotType === 'burst' || actionType === 'burst')
       ? 'blade_burst'
       : q === 'parry'
@@ -904,8 +996,10 @@ function showHit(player, shotType, quality, pos, actionType = hitAction(player, 
   }
   if (player === nearPlayer && tutorial) updateTutorial(true);
   const poseHint = actionType === 'burst' ? 'jump_smash' : actionType === 'normal' ? undefined : actionType;
-  const sound = actionType === 'jump_smash' ? 'smash' : actionType === 'normal' ? shotType : actionType;
-  audio.playHit?.(sound, quality);
+  audio.playHit(shotType, quality, {
+    isFrameShot: shuttle.isFrameShot, timingGrade: shuttle.timingGrade,
+    power: 0.72 + 0.4 * clamp(speed / 55, 0, 1)
+  });
   if (q === 'burst' || (aiController && (q === 'perfect' || q === 'parry'))) {
     slowMoStart = performance.now();
   }
@@ -932,6 +1026,7 @@ function showHit(player, shotType, quality, pos, actionType = hitAction(player, 
     ui.showHitFeedback?.('羽刃必杀!', 'burst');
     controls.triggerHaptic?.('perfect');
   }
+  if (shuttle.isFrameShot) ui.showHitFeedback?.('打框!', 'late');
   return actionType;
 }
 
@@ -971,6 +1066,12 @@ function syncBroadcastHud() {
 }
 
 function recordPoint(scorer, wasMatchPoint) {
+  if (scorer === 'near' && lastStriker === nearPlayer) {
+    if (shuttle.strokeHand === 'backhand') matchStats.backhandPoints++;
+    else matchStats.forehandPoints++;
+  } else if (scorer === 'near' && nearPartner && lastStriker === nearPartner) {
+    matchStats.partnerPoints++;
+  }
   matchStats.rallyHistory.push(matchState.rallyCount);
   const perfectWinner = scorer === shuttle.lastHitter && shuttle.shotType === 'smash'
     && effectQuality(shuttle.shotType, shuttle.quality) === 'perfect';
@@ -1022,6 +1123,7 @@ function applyAuthoritativeScore(data, initial = false) {
   // 本地已判分时，服务端确认同一分不再欢呼。
   const newPoint = matchState.score.near + matchState.score.far > previousTotal;
   if (!initial && newPoint) {
+    if (data.reason === 'out') showOut(data.landingResult?.landPos ?? landing ?? shuttle.pos);
     recordPoint(data.scorer || matchState.server, wasMatchPoint);
   }
   if ((initial || newPoint) && matchState.phase === 'point_over') scheduleNextServe();
@@ -1056,6 +1158,13 @@ function applyRemoteHit(hit, player) {
   if ([vel.x, vel.y, vel.z].every(Number.isFinite)) {
     if (pos) shuttle.pos = { ...pos };
     shuttle.vel = vel;
+    shuttle.isFrameShot = hit.isFrameShot === true;
+    shuttle.timingGrade = hit.timingGrade ?? null;
+    if (Number.isFinite(hit.durability)) {
+      shuttle.durability = clamp(hit.durability, 0, 100);
+      shuttle.frayed = shuttle.durability <= 35;
+      shuttle.needsChange = shuttle.durability === 0;
+    }
     shuttle.strokeHand = hit.strokeHand ?? detectStrokeHand(player, shuttle.pos);
     shuttle.isFeint = shotType === 'feint';
     shuttle.feintSteps = shuttle.isFeint && hit.delayedRelease ? 10 : 0;
@@ -1081,7 +1190,7 @@ function applyRemoteHit(hit, player) {
     shuttle.speed = Math.hypot(vel.x, vel.y, vel.z);
     shuttle.touchedNet = false;
   } else {
-    const res = safeCall(() => executeHit(shuttle, player, shotType, hit.aimX, performance.now(), matchState));
+    const res = safeCall(() => executeHit(shuttle, player, shotType, hit.aimX, performance.now(), matchState, realism));
     if (!res || res.ok === false) return;
     actionType ??= res.actionType;
   }
@@ -1117,6 +1226,7 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   clearTimeout(emoteReplyTimer);
   cancelTutorial();
   lastFastMove = null;
+  previousFootwork = null;
   lastSqueakMs = -Infinity;
   bufferedShot = null;
   mode = newMode;
@@ -1170,6 +1280,8 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   setupControllers();
 
   ui.showMatch({ nearName: mode === 'spectator' ? spectatorNearName : nickname, farName, isOnline: isNetworkMatch() });
+  syncTactics();
+  ui.updateShuttleDurability?.(shuttle.durability, shuttle.frayed);
   if (isNetworkMatch()) updatePing(netClient.getPingMs?.());
   if (mode === 'spectator') ui.updateBars?.(nearPlayer.stamina, nearPlayer.energy, '', farPlayer.stamina);
   ui.updateHUD({ score: matchState.score, server: matchState.server, rallyCount: 0 });
@@ -1243,6 +1355,11 @@ function finishMatch() {
   const tournamentWon = won && tournamentRound?.index === TOURNAMENT_ROUNDS.length - 1;
   const showNextRound = mode === 'tournament' && won && !tournamentWon;
   const summary = getMatchStats();
+  if (auth.getState().loggedIn) {
+    void auth.reportMatchStats({
+      won, isDoubles: matchState.matchFormat === 'doubles', maxSmashKmh: matchStats.maxSpeedKmh
+    }).then(() => ui.updateAuthState?.(auth.getState()));
+  }
   profile = recordMatchResult({
     mode, won, perfects: summary.nearPerfects, parries: summary.nearParries,
     longestRally: summary.longestRally, tournamentWon,
@@ -1256,8 +1373,8 @@ function finishMatch() {
   else if (mode === 'daily') extraText = `${modeBadge()} ${won ? '已通关' : '未通关'} · ${extraText}`;
   else if (mode === 'training') extraText = `接杀特训 · 最高连击 ${bestTrainingStreak} · 生涯最佳 ${profile.bestTrainingStreak}`;
   const { avgSpeedKmh, maxSpeedKmh, rallyHistory } = summary;
-  const showResult = () => ui.showResult({
-    won, score: matchState.score, stats: summary, extraText, showNextRound,
+  const showResult = () => (ui.showMatchOver ?? ui.showResult)({
+    won, score: matchState.score, isDoubles: summary.isDoubles, stats: summary, extraText, showNextRound,
     avgSpeedKmh, maxSpeedKmh, rallyHistory
   });
   if (replayCtrl.isActive()) afterReplay = showResult;
@@ -1281,7 +1398,6 @@ function joinOnlineRoom(code) {
 function spectateRoom(code) {
   const clean = ui.normalizeRoom(code);
   if (!clean) return ui.announce?.('请输入房间号', 'warn');
-  nickname = ui.getNickname();
   withNet(() => netClient.spectateRoom(clean, nickname),
     { mode: 'room', status: `正在进入房间 ${clean} 观战…` });
 }
@@ -1353,7 +1469,13 @@ function rematch() {
 function playerHitFeedback(hit) {
   const label = { net: '搓网', feint: '假动作', clear: '高远', drive: '平抽', drop: '劈吊', smash: '重杀' }[hit.shotType];
   const hand = hit.strokeHand === 'backhand' ? '反手' : '正手';
-  ui.showHitFeedback?.(label ? `${hand}${label}! · ${hit.timingLabel}` : hit.timingLabel, hit.quality);
+  if (!hit.isFrameShot) {
+    if (hit.timingGrade === 'sweetspot') ui.showHitFeedback?.('完美甜区!', 'perfect');
+    else {
+      const timing = { early: '偏早', late: '偏晚' }[hit.timingGrade] ?? hit.timingLabel;
+      ui.showHitFeedback?.(label ? `${hand}${label}! · ${timing}` : timing, hit.quality);
+    }
+  }
   const quality = effectQuality(hit.shotType, hit.quality);
   controls.triggerHaptic?.(quality === 'perfect' ? 'perfect'
     : quality === 'parry' ? 'parry' : hit.shotType === 'smash' ? 'smash' : 'light');
@@ -1373,14 +1495,14 @@ function doServe() {
   }
   clearServeTimer();
   const beforeRally = matchState.rallyCount;
-  const res = executeHit(shuttle, nearPlayer, 'serve', nearPartner ? -Math.sign(nearPlayer.x) * 0.43 : 0, performance.now(), matchState);
+  const res = executeHit(shuttle, nearPlayer, 'serve', nearPartner ? -Math.sign(nearPlayer.x) * 0.43 : 0, performance.now(), matchState, { ...realism, serveType });
   if (!res || res.ok === false) return res || null;
   matchState.phase = 'rally';
   if (matchState.rallyCount === beforeRally) matchState.rallyCount = 1;
   showHit(nearPlayer, 'serve', res.quality ?? 0.6, res.pos || shuttle.pos, res.actionType);
   playerHitFeedback(res);
   ui.announce('发球', 'serve', 780);
-  if (mode === 'online' && netClient) safeCall(() => netClient.sendHit({ ...res, shotType: 'serve', isServe: true }));
+  if (mode === 'online' && netClient) safeCall(() => netClient.sendHit({ ...res, durability: shuttle.durability, shotType: 'serve', isServe: true }));
   return res;
 }
 
@@ -1407,7 +1529,7 @@ function attemptPlayerShot(shotType, aimX, force = false) {
     const axis = controls.getMoveVector().x;
     aimX = Math.abs(axis) > 0.15 ? axis : effectiveShot === 'feint' ? -Math.sign(shuttle.pos.x || 1) * 0.8 : 0;
   }
-  const res = executeHit(shuttle, nearPlayer, effectiveShot, aimX, performance.now(), matchState);
+  const res = executeHit(shuttle, nearPlayer, effectiveShot, aimX, performance.now(), matchState, realism);
   if (!res || res.ok === false) return res || null;
 
   shuttleCorrection = null;
@@ -1441,7 +1563,7 @@ function attemptPlayerShot(shotType, aimX, force = false) {
   lastHitstopMs = isParry ? 90 : isPerfect ? 75 : 0;
   const actualShot = res.shotType || effectiveShot;
   const actionType = showHit(nearPlayer, actualShot, q, res.pos || shuttle.pos, res.actionType);
-  if (actionType === 'normal' || actionType === 'jump_smash') playerHitFeedback(res);
+  if (actionType === 'normal' || actionType === 'jump_smash' || res.timingGrade === 'sweetspot') playerHitFeedback(res);
   if (isParry) renderer.triggerShake(0.72, 0.24);
   else if (isPerfect) renderer.triggerShake(0.95, 0.3);
   else if (effectiveShot === 'smash') renderer.triggerShake(0.35, 0.15);
@@ -1462,7 +1584,7 @@ function sendShot(player, res, actionType, isPerfect, isParry) {
     : ['burst', 'net_kill', 'jump_smash'].includes(kind) ? 'smash'
     : SHOT_TYPES.includes(actualShot) ? actualShot : 'drive';
   const release = shuttle.releaseVelocity;
-  netClient.sendHit({ ...res, actionType, shotType: wireShot, isPerfect, isParry,
+  netClient.sendHit({ ...res, durability: shuttle.durability, actionType, shotType: wireShot, isPerfect, isParry,
     aiPartner: player === nearPartner, footworkState: player.footworkState,
     jumpHeightScale: player.jumpHeightScale, netSpin: shuttle.netSpin, feintDeception: shuttle.feintDeception,
     delayedRelease: !!release, vel: release ? { vx: release.x, vy: release.y, vz: release.z } : res.vel });
@@ -1558,7 +1680,11 @@ function scheduleNextServe() {
   const prepareServe = () => {
     serveTimer = null;
     if (mode === 'idle' || matchState.phase === 'match_over') return;
-    resetRally();
+    const changed = resetRally();
+    if (changed) {
+      if (isMatchPoint()) audio.playMatchPointHeartbeat?.();
+      return;
+    }
     audio.playWhistle();
     if (isMatchPoint()) {
       audio.playMatchPointHeartbeat?.();
@@ -1571,6 +1697,13 @@ function scheduleNextServe() {
   // 单机用回放替代局间等待。联机照常换发，即使对手已提前跳过。
   if (!isNetworkMatch() && replayCtrl.isActive()) afterReplay = prepareServe;
   else serveTimer = setTimeout(prepareServe, 1250);
+}
+
+function showOut(pos) {
+  matchStats.outs++;
+  renderer.showOutMarker?.(pos);
+  audio.playOutCall?.();
+  ui.announce('OUT!', 'warn', 950);
 }
 
 function handleLanded(result) {
@@ -1596,9 +1729,13 @@ function handleLanded(result) {
   syncBroadcastHud();
 
   const mine = point.scorer === 'near';
-  audio.playWhistle();
+  if (point.reason === 'out') {
+    showOut(result.landPos ?? shuttle.pos);
+  } else {
+    audio.playWhistle();
+  }
   audio.playScore(mine);
-  ui.announce(mine ? '得分!' : '失分', mine ? 'point' : 'warn', 950);
+  if (point.reason !== 'out') ui.announce(mine ? '得分!' : '失分', mine ? 'point' : 'warn', 950);
 
   if (mode === 'online' && netClient) {
     safeCall(() => netClient.sendPointClaim({
@@ -1618,12 +1755,15 @@ function handleLanded(result) {
 }
 
 function checkDirectionChange(now) {
-  const { vx, vz } = nearPlayer;
+  const { vx, vz, footworkState } = nearPlayer;
+  const started = previousFootwork !== footworkState && (footworkState === 'lunge' || footworkState === 'split');
+  previousFootwork = footworkState;
   const speed = Math.hypot(vx, vz);
   // 允许摇杆短暂经过中心，只在速度方向反转超过 120° 时触发。
-  if (lastFastMove && now - lastFastMove.time <= 150 && now - lastSqueakMs >= 450
-      && speed > 1 && vx * lastFastMove.vx + vz * lastFastMove.vz < -0.5 * speed * lastFastMove.speed) {
-    audio.playShoeSqueak?.(0.65);
+  const reversed = lastFastMove && now - lastFastMove.time <= 150 && speed > 1
+    && vx * lastFastMove.vx + vz * lastFastMove.vz < -0.5 * speed * lastFastMove.speed;
+  if (now - lastSqueakMs >= 280 && (started || reversed)) {
+    audio.playShoeSqueak?.(0.75);
     lastSqueakMs = now;
   }
   if (speed >= 3) lastFastMove = { vx, vz, speed, time: now };
@@ -1655,9 +1795,7 @@ function stepSimulation(dt, now) {
   }
   updatePlayerStamina(nearPlayer, moveX, moveZ, dt);
   updatePlayerMovement(nearPlayer, moveX, moveZ, dt);
-  if (moveX !== 0 || moveZ !== 0) {
-    checkDirectionChange(performance.now());
-  }
+  checkDirectionChange(performance.now());
   if (tutorial) updateTutorial();
 
   for (const { player, teammate, controller } of bots) {
@@ -1670,12 +1808,13 @@ function stepSimulation(dt, now) {
     if (!cmd?.wantHit) continue;
     const hw = evaluateHitWindow(player, shuttle, matchState);
     if (!hw.canHit) continue;
-    const res = executeHit(shuttle, player, cmd.shotType || hw.recommendedShot || 'drive', cmd.aimX, now, matchState);
+    const res = executeHit(shuttle, player, cmd.shotType || hw.recommendedShot || 'drive', cmd.aimX, now, matchState,
+      { ...realism, serveType: player.side === 'near' ? serveType : 'short' });
     if (!res?.ok) continue;
     matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);
     matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
     showHit(player, res.shotType, res.quality, res.pos, res.actionType);
-    if (res.isServe) ui.announce('对手发球', 'serve', 800);
+    if (res.isServe) ui.announce(player === nearPartner ? '队友发球' : '对手发球', 'serve', 800);
     if (mode === 'online') sendShot(player, res, res.actionType);
   }
 
@@ -1709,8 +1848,13 @@ function advanceShuttle(dt, now) {
       if ((step.hitNet || step.netClip) && now - lastNetSound > 180) {
         lastNetSound = now;
         netVib = 0.7;
-        renderer.triggerNetShake(0.7);
-        audio.playNet();
+        if (step.netClip) {
+          renderer.spawnNetCordVFX?.(shuttle.pos);
+          audio.playNetCord?.();
+        } else {
+          renderer.triggerNetShake(0.7);
+          audio.playNet();
+        }
       }
       if (step.landed) {
         pushReplayFrame();
@@ -1870,7 +2014,9 @@ function getState() {
     maxScore: matchState.maxScore,
     score: { near: matchState.score.near, far: matchState.score.far },
     rallyCount: matchState.rallyCount,
+    serveType, doublesTactic,
     matchStats: {
+      ...matchStats,
       ...matchState.stats,
       rallyHistory: [...matchStats.rallyHistory],
       speedSamples: [...matchStats.speedSamples]
@@ -1892,6 +2038,8 @@ function getState() {
       shotType: shuttle.shotType,
       quality: shuttle.quality,
       speed: shuttle.speed,
+      durability: shuttle.durability, frayed: shuttle.frayed, needsChange: shuttle.needsChange,
+      isFrameShot: shuttle.isFrameShot, timingGrade: shuttle.timingGrade,
       touchedNet: shuttle.touchedNet
     },
     landing: landing ? { ...landing } : null,
@@ -1903,8 +2051,10 @@ function getMatchStats() {
   const { speedSamples, rallyHistory } = matchStats;
   const totalSpeed = speedSamples.reduce((sum, speed) => sum + speed, 0);
   return {
+    isDoubles: matchState.matchFormat === 'doubles',
+    partnerName: nearPartner ? occupied(nearPartner)?.name || getCharacterById(nearPartner.characterId).name : '',
     avgSpeedKmh: speedSamples.length ? totalSpeed / speedSamples.length : 0,
-    maxSpeedKmh: Math.max(0, ...speedSamples),
+    ...matchStats,
     rallyHistory: [...rallyHistory],
     speedSamples: [...speedSamples],
     nearSmashes: matchState.stats.nearSmashes || 0,
@@ -1959,6 +2109,10 @@ window.__game = {
 };
 
 ui.showHome();
+let sessionReady = auth.restoreSession().then(() => {
+  sessionReady = null;
+  syncAccount();
+});
 const urlRoom = getRoomFromUrl();
 if (urlRoom && getSpectateFromUrl()) spectateRoom(urlRoom);
 else if (urlRoom) ui.setRoomFromUrl(urlRoom);

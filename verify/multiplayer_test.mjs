@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { once, on } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Duplex, Transform } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
@@ -10,6 +12,8 @@ import { buildRoomInviteUrl, createNetClient, getRoomFromUrl } from '../src/net.
 
 const timeout = 600;
 const reconnectGraceMs = 300;
+const testDbDir = await mkdtemp(join(tmpdir(), 'shuttle-blade-test-'));
+process.env.PLAYERS_DB_PATH = join(testDbDir, 'players_db.json');
 const game = createGameServer({ matchAiTimeoutMs: timeout, reconnectGraceMs });
 const sockets = new Set();
 let origin, endpoint, createConnection;
@@ -43,18 +47,32 @@ class TestSocket extends WebSocket {
   }
 }
 
-function http(path, method = 'GET') {
+function http(path, method = 'GET', { headers = {}, body } = {}) {
   return within(new Promise((resolve, reject) => {
-    const req = request(origin, { path, method, createConnection }, res => {
+    const req = request(origin, { path, method, headers, createConnection }, res => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', chunk => { body += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode, mime: res.headers['content-type'], body }));
+      res.on('end', () => resolve({
+        status: res.statusCode, mime: res.headers['content-type'],
+        cacheControl: res.headers['cache-control'], body,
+      }));
       res.on('error', reject);
     });
     req.on('error', reject);
+    if (body !== undefined) req.write(typeof body === 'string' ? body : JSON.stringify(body));
     req.end();
   }), method + ' ' + path);
+}
+
+function api(path, method, body, token) {
+  return http(path, method, {
+    headers: {
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+    },
+    body,
+  });
 }
 
 async function within(promise, description) {
@@ -108,13 +126,16 @@ async function checkHttp() {
   const health = await http('/health');
   assert.equal(health.status, 200);
   assert.deepEqual(JSON.parse(health.body), {
-    ok: true, runtime: 'node', version: '2.1', connections: 0, rooms: 0, waiting: 0,
+    ok: true, runtime: 'node', version: '3.1', connections: 0, rooms: 0, waiting: 0,
   });
   for (const path of ['/src/net.js', '/shared/physics.js', '/vendor/three.module.js', '/styles.css']) {
     const res = await http(path, 'HEAD');
     assert.equal(res.status, 200);
     assert.match(res.mime, /javascript|css/);
   }
+  const sfx = await http('/assets/sfx/smash_heavy.mp3');
+  assert.equal(sfx.status, 200);
+  assert.equal(sfx.mime, 'audio/mpeg');
   for (const path of ['/package.json', '/src/../server/index.js', '/server/index.js', '/src/..%2fserver%2findex.js', '/src/%2e%2e%5cpackage.json']) {
     assert.equal((await http(path)).status, 404, path);
   }
@@ -587,9 +608,100 @@ async function checkNet(a) {
   }
 }
 
+async function checkAuthAndStats() {
+  const name = '杀球Smasher';
+  const password = 'secret1234';
+
+  assert.equal((await api('/api/auth/register', 'POST', { name: '', password })).status, 400);
+  assert.equal((await api('/api/auth/register', 'POST', { name, password: '123' })).status, 400);
+
+  const register = await api('/api/auth/register', 'POST', { name: '  ' + name + '  ', password });
+  assert.equal(register.status, 200);
+  assert.equal(register.cacheControl, 'no-store');
+  const created = JSON.parse(register.body);
+  assert.equal(created.ok, true);
+  assert.ok(typeof created.token === 'string' && created.token.length >= 32);
+  assert.equal(created.player.name, name);
+  assert.equal(created.player.matches, 0);
+  assert.equal(created.player.wins, 0);
+  assert.equal(created.player.losses, 0);
+  assert.equal(created.player.doubles_wins, 0);
+  assert.equal(created.player.max_smash_kmh, 0);
+  assert.equal(created.player.password_hash, undefined);
+  assert.equal(created.player.salt, undefined);
+
+  const dup = await api('/api/auth/register', 'POST', { name: name.toUpperCase(), password });
+  assert.equal(dup.status, 409);
+  assert.deepEqual(JSON.parse(dup.body), { ok: false, error: '该姓名已被注册' });
+
+  const wrong = await api('/api/auth/login', 'POST', { name, password: 'wrong-password' });
+  assert.equal(wrong.status, 401);
+  assert.deepEqual(JSON.parse(wrong.body), { ok: false, error: '姓名或密码错误' });
+
+  const login = await api('/api/auth/login', 'POST', { name: name.toLowerCase(), password });
+  assert.equal(login.status, 200);
+  const logged = JSON.parse(login.body);
+  assert.equal(logged.ok, true);
+  assert.ok(typeof logged.token === 'string' && logged.token);
+  assert.equal(logged.player.id, created.player.id);
+  const token = logged.token;
+
+  assert.equal((await api('/api/auth/me', 'GET')).status, 401);
+  assert.equal((await api('/api/auth/me', 'GET', undefined, 'invalid-token')).status, 401);
+  const me = await api('/api/auth/me', 'GET', undefined, token);
+  assert.equal(me.status, 200);
+  const meBody = JSON.parse(me.body);
+  assert.equal(meBody.ok, true);
+  assert.equal(meBody.player.id, created.player.id);
+  assert.equal(meBody.player.password_hash, undefined);
+  assert.equal(meBody.player.salt, undefined);
+
+  assert.equal((await api('/api/stats/report', 'POST', { won: true })).status, 401);
+  const first = JSON.parse((await api('/api/stats/report', 'POST',
+    { won: true, isDoubles: true, maxSmashKmh: 326.5 }, token)).body);
+  assert.equal(first.ok, true);
+  assert.equal(first.player.matches, 1);
+  assert.equal(first.player.wins, 1);
+  assert.equal(first.player.losses, 0);
+  assert.equal(first.player.doubles_wins, 1);
+  assert.equal(first.player.max_smash_kmh, 326.5);
+
+  const second = JSON.parse((await api('/api/stats/report', 'POST',
+    { won: false, isDoubles: true, maxSmashKmh: 200 }, token)).body);
+  assert.equal(second.player.matches, 2);
+  assert.equal(second.player.wins, 1);
+  assert.equal(second.player.losses, 1);
+  assert.equal(second.player.doubles_wins, 1);
+  assert.equal(second.player.max_smash_kmh, 326.5);
+
+  const third = JSON.parse((await api('/api/stats/report', 'POST',
+    { won: true, isDoubles: false, maxSmashKmh: 350 }, token)).body);
+  assert.equal(third.player.matches, 3);
+  assert.equal(third.player.wins, 2);
+  assert.equal(third.player.losses, 1);
+  assert.equal(third.player.doubles_wins, 1);
+  assert.equal(third.player.max_smash_kmh, 350);
+
+  const board = await api('/api/leaderboard', 'GET');
+  assert.equal(board.status, 200);
+  assert.equal(board.cacheControl, 'no-store');
+  const boardBody = JSON.parse(board.body);
+  assert.equal(boardBody.ok, true);
+  assert.ok(Array.isArray(boardBody.players) && boardBody.players.length >= 1);
+  assert.deepEqual(boardBody.players.find(player => player.id === created.player.id), third.player);
+  for (const player of boardBody.players) {
+    assert.equal(player.password_hash, undefined);
+    assert.equal(player.salt, undefined);
+  }
+  const rawDb = await readFile(process.env.PLAYERS_DB_PATH, 'utf8');
+  assert.ok(!rawDb.includes(password), '不得持久化明文密码');
+  console.log('✓ 注册、登录、会话校验、战绩累计与公开榜单');
+}
+
 try {
   await startServer();
   await checkHttp();
+  await checkAuthAndStats();
   const [a, b, c] = await Promise.all(['A', 'B', 'C'].map(client));
   await checkRoom(a, b, c);
   await checkSpectators(a, b, c);
@@ -602,6 +714,7 @@ try {
 } finally {
   for (const ws of sockets) ws.terminate();
   await within(game.close(), '关闭服务');
+  await rm(testDbDir, { recursive: true, force: true });
 }
 assert.deepEqual(game.getStats(), { connections: 0, rooms: 0, waiting: 0 });
 assert.equal(game.server.listening, false);

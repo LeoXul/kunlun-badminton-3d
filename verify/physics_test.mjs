@@ -5,7 +5,7 @@ import {
   createMatchState, resetForServe, isInBounds, stepShuttle, predictLandingPoint,
   computeShotVelocity, evaluateHitWindow, executeHit, resolvePoint, applySoftMoveAssist, updatePlayerMovement,
   detectStrokeHand, getStaminaSpeedFactor, resetForServeDoubles, triggerSplitStep,
-  applyLoadoutToPlayer, updatePlayerStamina, canTriggerBurst, addBladeEnergy,
+  applyLoadoutToPlayer, updatePlayerStamina, canTriggerBurst, addBladeEnergy, replaceShuttle,
 } from '../shared/physics.js';
 import { CHARACTERS, getCombinedLoadoutStats, loadProfile, setLoadout } from '../src/profile.js';
 import { AI_PRESETS, createAIController } from '../src/ai.js';
@@ -845,4 +845,90 @@ test('双打发球站位、垫步、长短线和回合边线判分', () => {
   assert.equal(resolvePoint(m, result, s).reason, 'out');
   s.shotType = 'clear';
   assert.equal(resolvePoint(createMatchState({ matchFormat: 'doubles' }), result, s).reason, 'in');
+});
+
+test('打框降低初速、抬高仰角并偏转，疲惫时低质量击球可随机打框', () => {
+  function play(y, stamina, options) {
+    const p = createPlayerState('near');
+    p.stamina = stamina;
+    const s = incomingAt(p, y);
+    const hit = executeHit(s, p, 'drive', 0, 0, null, { rng: () => 0, ...options });
+    assert.equal(hit.isFrameShot, s.isFrameShot);
+    return { ...hit, durability: s.durability };
+  }
+  const clean = play(2.5, 1), frame = play(2.5, 1, { forceFrameShot: true });
+  assert.ok(!clean.isFrameShot && frame.isFrameShot);
+  assert.ok(frame.speed / clean.speed >= 0.57999 && frame.speed / clean.speed <= 0.74);
+  assert.ok(frame.vel.vy / frame.speed > clean.vel.vy / clean.speed && frame.vel.vx !== 0);
+  assert.equal(frame.durability, 86);
+  assert.ok(play(0.8, 0.1).isFrameShot);
+  assert.ok(!play(0.8, 0.1, { enableRealism: false }).isFrameShot);
+});
+
+test('连续重杀磨损、呲毛减速、换发保留磨损，换球恢复耐久', () => {
+  const { near, far, match, shuttle } = setup();
+  for (let i = 1; i <= 8; i++) {
+    const { pos, vel } = incomingAt(near, 2.5);
+    Object.assign(shuttle, { pos, vel, lastHitter: 'far', inFlight: true });
+    executeHit(shuttle, near, 'smash');
+    assert.equal(shuttle.durability, Math.max(0, 100 - 13 * i));
+    assert.equal(shuttle.frayed, i >= 5);
+  }
+  const fresh = createShuttleState({ ...shuttle, durability: 100, frayed: false });
+  const prediction = predictLandingPoint(shuttle);
+  stepShuttle(fresh, 0.15);
+  stepShuttle(shuttle, 0.15);
+  assert.ok(shuttle.speed < fresh.speed && shuttle.vel.x !== fresh.vel.x);
+  stepShuttle(shuttle, 8);
+  close(shuttle.pos.x, prediction.x);
+  resetForServe(match, near, far, shuttle);
+  assert.ok(shuttle.needsChange);
+  replaceShuttle(shuttle, match);
+  assert.equal(shuttle.durability, 100);
+  assert.ok(!shuttle.frayed && !shuttle.needsChange);
+  assert.equal(match.shuttleChanges, 1);
+});
+
+test('疲惫反手压线出现真实出界，按实飞落点判对方得分', () => {
+  const p = createPlayerState('near'), s = incomingAt(p, 1.4);
+  p.stamina = 0.1;
+  s.pos.x -= 1.3;
+  const hit = executeHit(s, p, 'clear', -1, 0, null,
+    { enableOutRisk: true, forceFrameShot: false, rng: () => 0 });
+  assert.ok(hit.outError && hit.strokeHand === 'backhand');
+  const landing = stepShuttle(s, 8);
+  assert.ok(landing.landed && landing.crossedNet && Math.abs(s.pos.x) > COURT.HALF_SINGLES_WIDTH);
+  const point = resolvePoint(createMatchState(), landing, s);
+  assert.equal(point.reason, 'out');
+  assert.equal(point.scorer, 'far');
+});
+
+test('单双打两侧短发与偷后场均落入对应发球区', () => {
+  for (const side of ['near', 'far']) for (const doubles of [false, true]) {
+    for (const flick of [false, true]) {
+      const { near, far, match, shuttle } = setup(side);
+      if (doubles) resetForServeDoubles(match, [near, createPlayerState('near'), far, createPlayerState('far')], shuttle);
+      match.serveType = 'flick';
+      const p = side === 'near' ? near : far;
+      executeHit(shuttle, p, 'serve', 0, 0, match, flick ? {} : { serveType: 'short' });
+      const landing = predictLandingPoint(shuttle);
+      const [min, max] = !flick ? [2.15, 2.65] : doubles ? [5.35, 5.8] : [5.85, 6.35];
+      assert.ok(landing.inBounds && landing.crossesNet && Math.abs(landing.z) >= min && Math.abs(landing.z) <= max);
+    }
+  }
+});
+
+test('甜区、良好、晚点与早点击球评级，甜区提升初速', () => {
+  const p = createPlayerState('near');
+  for (const [y, grade] of [[2.5, 'sweetspot'], [1.8, 'good'], [0.8, 'late'], [2.5, 'early']]) {
+    const s = incomingAt(p, y);
+    if (grade === 'early') s.vel.y = 3;
+    const hit = evaluateHitWindow(p, s);
+    assert.equal(hit.timingGrade, grade);
+    assert.ok(hit.sweetspotScore >= 0 && hit.sweetspotScore <= 1);
+    const base = computeShotVelocity('near', s.pos, 'drive', 0, 0.85, p);
+    const result = executeHit(s, p, 'drive');
+    assert.equal(s.timingGrade, grade);
+    if (grade === 'sweetspot') assert.ok(result.speed > Math.hypot(base.vx, base.vy, base.vz));
+  }
 });

@@ -22,6 +22,9 @@ const CAMERA_MODE_LABELS = Object.freeze({
   behind: '背视', broadcast: '转播', low: '贴地', sideline: '侧视'
 });
 const CAMERA_MODE_ORDER = ['behind', 'broadcast', 'low', 'sideline'];
+const SERVE_TACTIC_LABELS = Object.freeze({ short: '发网前短球', deep: '偷后场平高' });
+const DOUBLES_TACTIC_ORDER = ['auto', 'attack', 'defend'];
+const DOUBLES_TACTIC_LABELS = Object.freeze({ auto: '自动轮转', attack: '强攻封网', defend: '左右稳守' });
 const SHUTTLE_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.7c-1.15 0-2-.62-2.1-1.45L4.1 4.2l2.3 1.05L8 2.1l1.6 3.15L11.9 4.2l-1.8 8.05c-.1.83-.95 1.45-2.1 1.45Z" fill="currentColor"/><path d="M5.9 12.2h4.2l-.7 1.9H6.6l-.7-1.9Z" fill="currentColor"/><path d="M8 4.3v7.5M5.2 5.1 8 11.4M10.8 5.1 8 11.4" stroke="#0b1e2c" stroke-width=".65" stroke-linecap="round" opacity=".6"/></svg>';
 const HOT_SPEED_TAGS = new Set(['SMASH', 'NET KILL', 'BLADE', 'PARRY']);
 
@@ -220,6 +223,68 @@ function ensureMatchUI() {
       </div>
       <div id="teammate-grid" class="teammate-grid" role="radiogroup" aria-label="选择双打搭档"></div>
     </div>`);
+
+  // v3.1 轻量联机账号条 / 账号弹窗 / 局内战术条 / 赛后技战术面板兜底（旧缓存页补齐缺失控件）
+  if (!$('home-auth-bar')) $('match-format-switch')?.insertAdjacentHTML?.('beforebegin', `
+    <div id="home-auth-bar" class="home-auth-bar">
+      <span id="home-auth-info" class="home-auth-info">联机账号：未登录（单机免登录）</span>
+      <span id="home-auth-actions" class="home-auth-actions">
+        <button id="btn-auth-open" class="auth-bar-btn" type="button">登录 / 注册</button>
+        <button id="btn-auth-logout" class="auth-bar-btn auth-bar-btn-logout" type="button" hidden>退出</button>
+      </span>
+    </div>`);
+  if (!$('auth-modal')) $('settings-modal')?.insertAdjacentHTML?.('beforebegin', `
+    <div id="auth-modal" class="modal auth-modal" hidden role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+      <div class="modal-card auth-card">
+        <div class="auth-head">
+          <div class="auth-heading"><div class="modal-kicker">KUNLUN ACCOUNT</div><h2 id="auth-modal-title">联机账号</h2></div>
+          <button id="auth-close-btn" class="auth-close-btn" type="button" aria-label="关闭">✕</button>
+        </div>
+        <p id="auth-hint" class="auth-hint" hidden></p>
+        <div class="auth-tabs" role="tablist" aria-label="账号操作">
+          <button id="auth-tab-login" class="auth-tab is-active" type="button" role="tab" aria-selected="true">登录</button>
+          <button id="auth-tab-register" class="auth-tab" type="button" role="tab" aria-selected="false">注册</button>
+        </div>
+        <form id="auth-form" class="auth-form" novalidate>
+          <label class="field-label" for="auth-name-input">姓名 / 昵称</label>
+          <input id="auth-name-input" class="text-input" type="text" maxlength="16" placeholder="输入联机昵称" autocomplete="username">
+          <label class="field-label" for="auth-password-input">简单密码</label>
+          <input id="auth-password-input" class="text-input" type="password" minlength="4" placeholder="至少 4 位密码" autocomplete="current-password">
+          <div id="auth-error-msg" class="auth-error-msg" role="alert" hidden></div>
+          <button id="auth-submit-btn" class="btn btn-primary btn-block" type="submit">登录</button>
+        </form>
+      </div>
+    </div>`);
+  if (!$('hud-tactic-strip')) $('hud-speed-radar')?.insertAdjacentHTML?.('afterend', `
+    <div id="hud-tactic-strip" class="hud-tactic-strip" hidden>
+      <span id="hud-shuttle-durability" class="hud-shuttle-durability" title="羽毛球耐久度" role="status" aria-live="polite">
+        <span class="shuttle-icon" aria-hidden="true">🪶</span>
+        <strong id="hud-shuttle-durability-val">100%</strong>
+        <em id="hud-shuttle-frayed-tag" class="hud-frayed-tag">呲毛</em>
+      </span>
+      <button id="btn-serve-tactic" class="tactic-btn" type="button" hidden title="切换发球战术">
+        <span id="btn-serve-tactic-label" class="tactic-btn-label">发网前短球</span>
+      </button>
+      <button id="btn-doubles-tactic" class="tactic-btn tactic-btn-doubles" type="button" hidden title="切换双打战术">
+        <span id="btn-doubles-tactic-label" class="tactic-btn-label">自动轮转</span>
+      </button>
+    </div>`);
+  if (!$('result-tactics-panel')) $('result-extra')?.insertAdjacentHTML?.('beforebegin', `
+    <div id="result-tactics-panel" class="result-tactics-panel" hidden>
+      <div class="tactics-head"><span class="tactics-title">技战术统计</span><span id="tactics-mode-tag" class="tactics-mode-tag">单打</span></div>
+      <div class="tactics-grid">
+        <div class="tactic-item"><strong id="tactic-forehand">0</strong><span>正手得分</span></div>
+        <div class="tactic-item"><strong id="tactic-backhand">0</strong><span>反手得分</span></div>
+        <div class="tactic-item"><strong id="tactic-net">0</strong><span>网前小球</span></div>
+        <div class="tactic-item"><strong id="tactic-feint">0</strong><span>假动作晃骗</span></div>
+        <div class="tactic-item"><strong id="tactic-max-speed">0</strong><span>最高球速 km/h</span></div>
+        <div class="tactic-item"><strong id="tactic-faults">0 / 0 / 0</strong><span>打框 / 换球 / 出界</span></div>
+      </div>
+      <div id="tactics-partner-row" class="tactics-partner-row" hidden>
+        <span class="tactics-partner-label">搭档贡献</span>
+        <strong id="tactics-partner-value">搭档 · 0分</strong>
+      </div>
+    </div>`);
 }
 
 export function createUI(handlers = {}) {
@@ -262,6 +327,27 @@ export function createUI(handlers = {}) {
   const roomUrlText = $('room-url-text');
   const quickJoinBtn = $('quick-join-btn');
   const spectateRoomBtn = $('spectate-room-btn');
+  const homeAuthBar = $('home-auth-bar');
+  const homeAuthInfo = $('home-auth-info');
+  const btnAuthOpen = $('btn-auth-open');
+  const btnAuthLogout = $('btn-auth-logout');
+  const authModal = $('auth-modal');
+  const authTabLogin = $('auth-tab-login');
+  const authTabRegister = $('auth-tab-register');
+  const authNameInput = $('auth-name-input');
+  const authPasswordInput = $('auth-password-input');
+  const authErrorMsg = $('auth-error-msg');
+  const authSubmitBtn = $('auth-submit-btn');
+  const authCloseBtn = $('auth-close-btn');
+  const authHint = $('auth-hint');
+  const authForm = $('auth-form');
+  const hudTacticStrip = $('hud-tactic-strip');
+  const hudShuttleDurability = $('hud-shuttle-durability');
+  const hudShuttleDurabilityVal = $('hud-shuttle-durability-val');
+  const btnServeTactic = $('btn-serve-tactic');
+  const btnServeTacticLabel = $('btn-serve-tactic-label');
+  const btnDoublesTactic = $('btn-doubles-tactic');
+  const btnDoublesTacticLabel = $('btn-doubles-tactic-label');
 
   const waitingKicker = $('waiting-kicker');
   const waitingTitle = $('waiting-title');
@@ -334,6 +420,16 @@ export function createUI(handlers = {}) {
   const statLongest = $('stat-longest');
   const statAvgSpeed = $('stat-avg-speed');
   const statMaxSpeed = $('stat-max-speed');
+  const tacticsPanel = $('result-tactics-panel');
+  const tacticsModeTag = $('tactics-mode-tag');
+  const tacticForehand = $('tactic-forehand');
+  const tacticBackhand = $('tactic-backhand');
+  const tacticNet = $('tactic-net');
+  const tacticFeint = $('tactic-feint');
+  const tacticMaxSpeed = $('tactic-max-speed');
+  const tacticFaults = $('tactic-faults');
+  const tacticsPartnerRow = $('tactics-partner-row');
+  const tacticsPartnerValue = $('tactics-partner-value');
   const rallyChart = $('result-rally-chart');
   const copyReportBtn = $('copy-report-btn');
   const copyReportLabel = copyReportBtn?.textContent || '复制战绩';
@@ -360,6 +456,14 @@ export function createUI(handlers = {}) {
   let hitFeedbackTimer = null;
   let cameraMode = 'behind';
   let cameraToastTimer = null;
+  let authMode = 'login';
+  let authPendingSuccess = null;
+  let authSubmitting = false;
+  let durabilityVisible = false;
+  let serveTacticVisible = false;
+  let doublesTacticVisible = false;
+  let serveTacticType = 'short';
+  let doublesTacticMode = 'auto';
 
   function normalizeRoom(raw) {
     return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
@@ -900,7 +1004,185 @@ export function createUI(handlers = {}) {
     radar.style.transition = 'opacity .24s ease, transform .24s ease';
   }
 
+  // v3.1 轻量联机账号：首页账号条与登录 / 注册弹窗
+  function setAuthError(text) {
+    if (!authErrorMsg) return;
+    const msg = String(text ?? '').trim();
+    authErrorMsg.textContent = msg;
+    authErrorMsg.hidden = !msg;
+  }
+
+  function setAuthMode(mode) {
+    authMode = mode === 'register' ? 'register' : 'login';
+    const isRegister = authMode === 'register';
+    for (const [btn, active] of [[authTabLogin, !isRegister], [authTabRegister, isRegister]]) {
+      if (!btn) continue;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    if (authSubmitBtn) {
+      authSubmitBtn.textContent = isRegister ? '注册并登录' : '登录';
+      authSubmitBtn.disabled = false;
+    }
+    if (authPasswordInput) authPasswordInput.autocomplete = isRegister ? 'new-password' : 'current-password';
+    setAuthError('');
+  }
+
+  function updateAuthState(authState = {}) {
+    const s = authState && typeof authState === 'object' ? authState : {};
+    const player = s.player && typeof s.player === 'object' ? s.player : s;
+    const loggedIn = Boolean(s.loggedIn ?? s.isLoggedIn ?? (s.token && player?.name));
+    const name = String(player.name || player.nickname || s.name || '').trim();
+    if (loggedIn && name) {
+      const wins = Number(player.wins ?? s.wins ?? 0) || 0;
+      const losses = Number(player.losses ?? s.losses ?? 0) || 0;
+      const maxSpeed = Number(player.max_smash_kmh ?? player.maxSmashKmh ?? player.bestSpeedKmh ?? s.maxSmashKmh ?? 0) || 0;
+      const parts = [name, `${wins}胜${losses}负`];
+      if (maxSpeed > 0) parts.push(`极速 ${Math.round(maxSpeed)}km/h`);
+      if (homeAuthInfo) homeAuthInfo.textContent = parts.join(' · ');
+      homeAuthBar?.classList.add('is-logged-in');
+      if (btnAuthOpen) btnAuthOpen.hidden = true;
+      if (btnAuthLogout) btnAuthLogout.hidden = false;
+    } else {
+      if (homeAuthInfo) homeAuthInfo.textContent = '联机账号：未登录（单机免登录）';
+      homeAuthBar?.classList.remove('is-logged-in');
+      if (btnAuthOpen) btnAuthOpen.hidden = false;
+      if (btnAuthLogout) btnAuthLogout.hidden = true;
+    }
+  }
+
+  function openAuthModal({ onSuccess, hint, mode } = {}) {
+    authPendingSuccess = typeof onSuccess === 'function' ? onSuccess : null;
+    if (authHint) {
+      const label = String(hint ?? '').trim();
+      authHint.textContent = label;
+      authHint.hidden = !label;
+    }
+    setAuthMode(mode || 'login');
+    if (authModal) authModal.hidden = false;
+  }
+
+  function closeAuthModal() {
+    authPendingSuccess = null;
+    authSubmitting = false;
+    if (authModal) authModal.hidden = true;
+    setAuthError('');
+    if (authPasswordInput) authPasswordInput.value = '';
+  }
+
+  async function submitAuth(e) {
+    e?.preventDefault?.();
+    if (authSubmitting) return;
+    const name = String(authNameInput?.value || '').trim();
+    const password = String(authPasswordInput?.value || '');
+    if (!name) return setAuthError('请输入姓名或昵称');
+    if (name.length > 16) return setAuthError('昵称最多 16 个字符');
+    if (password.length < 4) return setAuthError('密码至少 4 位');
+    if (typeof handlers.onAuthSubmit !== 'function') {
+      return setAuthError('暂不支持账号登录，请稍后重试');
+    }
+    setAuthError('');
+    authSubmitting = true;
+    if (authSubmitBtn) {
+      authSubmitBtn.disabled = true;
+      authSubmitBtn.textContent = '提交中…';
+    }
+    let result;
+    try {
+      result = await handlers.onAuthSubmit({ mode: authMode, name, password });
+    } catch (err) {
+      result = { ok: false, error: err?.message || '请求失败，请稍后重试' };
+    }
+    authSubmitting = false;
+    const failed = result === false
+      || typeof result === 'string'
+      || (result && typeof result === 'object' && result.ok === false);
+    if (failed) {
+      if (authSubmitBtn) {
+        authSubmitBtn.disabled = false;
+        authSubmitBtn.textContent = authMode === 'register' ? '注册并登录' : '登录';
+      }
+      const message = typeof result === 'string'
+        ? result
+        : (result?.error || result?.message || '登录失败，请检查昵称与密码');
+      return setAuthError(message);
+    }
+    const onSuccess = authPendingSuccess;
+    closeAuthModal();
+    onSuccess?.();
+  }
+
+  // v3.1 局内轻量控件：羽毛球耐久度 / 发球战术 / 双打战术
+  function syncTacticStrip() {
+    const active = durabilityVisible || serveTacticVisible || doublesTacticVisible;
+    if (hudTacticStrip) hudTacticStrip.hidden = !(active && hud && !hud.hidden);
+  }
+
+  function updateShuttleDurability(durability, frayed) {
+    const raw = Number(durability);
+    if (!Number.isFinite(raw)) return;
+    const pct = Math.max(0, Math.min(100, raw > 0 && raw < 1 ? raw * 100 : raw));
+    const rounded = Math.round(pct);
+    const isFrayed = pct <= 35 || Boolean(frayed);
+    if (hudShuttleDurabilityVal) hudShuttleDurabilityVal.textContent = `${rounded}%`;
+    hudShuttleDurability?.classList.toggle('is-frayed', isFrayed);
+    if (hudShuttleDurability) {
+      hudShuttleDurability.setAttribute('aria-label', isFrayed
+        ? `羽毛球耐久 ${rounded}%，呲毛` : `羽毛球耐久 ${rounded}%`);
+    }
+    durabilityVisible = true;
+    syncTacticStrip();
+  }
+
+  function resolveServeTactic(type) {
+    const key = String(type ?? '').trim().toLowerCase();
+    if (key === 'deep' || key === 'back' || key === 'clear' || key === 'lift' || key === 'rear') return 'deep';
+    return 'short';
+  }
+
+  function setServeTactic(type, visible) {
+    if (type !== undefined && type !== null) serveTacticType = resolveServeTactic(type);
+    if (visible !== undefined) serveTacticVisible = !!visible;
+    if (btnServeTactic) {
+      btnServeTactic.hidden = !serveTacticVisible;
+      btnServeTactic.dataset.tactic = serveTacticType;
+      btnServeTactic.classList.toggle('is-alt', serveTacticType === 'deep');
+      const label = SERVE_TACTIC_LABELS[serveTacticType];
+      if (btnServeTacticLabel) btnServeTacticLabel.textContent = label;
+      btnServeTactic.title = `发球战术：${label}（点击切换）`;
+      btnServeTactic.setAttribute('aria-label', btnServeTactic.title);
+    }
+    syncTacticStrip();
+  }
+
+  function resolveDoublesTactic(mode) {
+    const key = String(mode ?? '').trim().toLowerCase();
+    if (key === 'attack' || key === 'smash' || key === 'press' || key === 'net') return 'attack';
+    if (key === 'defend' || key === 'stable' || key === 'guard' || key === 'balanced') return 'defend';
+    return 'auto';
+  }
+
+  function setDoublesTactic(mode, visible) {
+    if (mode !== undefined && mode !== null) doublesTacticMode = resolveDoublesTactic(mode);
+    if (visible !== undefined) doublesTacticVisible = !!visible;
+    if (btnDoublesTactic) {
+      btnDoublesTactic.hidden = !doublesTacticVisible;
+      btnDoublesTactic.dataset.mode = doublesTacticMode;
+      const label = DOUBLES_TACTIC_LABELS[doublesTacticMode];
+      if (btnDoublesTacticLabel) btnDoublesTacticLabel.textContent = label;
+      btnDoublesTactic.title = `双打战术：${label}（点击切换）`;
+      btnDoublesTactic.setAttribute('aria-label', btnDoublesTactic.title);
+    }
+    syncTacticStrip();
+  }
+
   function clearMatchOverlays() {
+    durabilityVisible = false;
+    serveTacticVisible = false;
+    doublesTacticVisible = false;
+    if (btnServeTactic) btnServeTactic.hidden = true;
+    if (btnDoublesTactic) btnDoublesTactic.hidden = true;
+    syncTacticStrip();
     hideCameraToast();
     hideEmotePicker();
     hideBubble('near');
@@ -912,6 +1194,7 @@ export function createUI(handlers = {}) {
 
   function showHome() {
     clearMatchOverlays();
+    closeAuthModal();
     if (waitingModal) waitingModal.hidden = true;
     if (settingsModal) settingsModal.hidden = true;
     if (resultScreen) resultScreen.hidden = true;
@@ -922,6 +1205,9 @@ export function createUI(handlers = {}) {
 
   function showMatch({ nearName, farName, isOnline = false, modeLabel } = {}) {
     clearMatchOverlays();
+    closeAuthModal();
+    durabilityVisible = true;
+    syncTacticStrip();
     if (homeScreen) homeScreen.hidden = true;
     if (resultScreen) resultScreen.hidden = true;
     if (waitingModal) waitingModal.hidden = true;
@@ -935,6 +1221,7 @@ export function createUI(handlers = {}) {
   }
 
   function showWaiting({ roomId = '', inviteUrl = '', mode = 'room', status = '' } = {}) {
+    closeAuthModal();
     if (resultScreen) resultScreen.hidden = true;
     if (homeScreen) homeScreen.hidden = true;
     if (waitingModal) waitingModal.hidden = false;
@@ -1109,6 +1396,50 @@ export function createUI(handlers = {}) {
     copyTimer = setTimeout(() => { copyReportBtn.textContent = copyReportLabel; }, 1800);
   }
 
+  // v3.1 赛后专业技战术统计：正反手得分 / 网前小球 / 假动作晃骗 / 最高球速 / 打框换球出界 / 搭档贡献
+  function numOrZero(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  }
+
+  function renderTacticsPanel(stats = {}, maxSpeedKmh = 0, context = {}) {
+    if (!tacticsPanel) return;
+    const s = stats && typeof stats === 'object' ? stats : {};
+    const forehand = numOrZero(s.forehandPoints ?? s.nearForehandPoints ?? s.forehand ?? s.nearForehand);
+    const backhand = numOrZero(s.backhandPoints ?? s.nearBackhandPoints ?? s.backhand ?? s.nearBackhand);
+    const net = numOrZero(s.netShots ?? s.nearNetShots ?? s.net ?? s.netDrops);
+    const feint = numOrZero(s.feints ?? s.nearFeints ?? s.feint ?? s.feintWins);
+    const frame = numOrZero(s.frameHits ?? s.frames ?? s.frame);
+    const shuttleChange = numOrZero(s.shuttleChanges ?? s.shuttleChange ?? s.changedShuttles);
+    const out = numOrZero(s.outs ?? s.outBalls ?? s.out);
+    const maxSpeed = Math.max(numOrZero(maxSpeedKmh), numOrZero(s.maxSpeedKmh));
+    if (tacticForehand) tacticForehand.textContent = String(forehand);
+    if (tacticBackhand) tacticBackhand.textContent = String(backhand);
+    if (tacticNet) tacticNet.textContent = String(net);
+    if (tacticFeint) tacticFeint.textContent = String(feint);
+    if (tacticMaxSpeed) tacticMaxSpeed.textContent = `${maxSpeed}`;
+    if (tacticFaults) tacticFaults.textContent = `${frame} / ${shuttleChange} / ${out}`;
+    const doubles = Boolean(context.isDoubles || s.isDoubles || s.matchFormat === 'doubles'
+      || /双打|2v2|搭档/.test(`${context.extraText || ''} ${context.extraHtml || ''}`));
+    if (tacticsModeTag) tacticsModeTag.textContent = doubles ? '双打 2v2' : '单打 1v1';
+    if (tacticsPartnerRow) {
+      tacticsPartnerRow.hidden = !doubles;
+      if (doubles && tacticsPartnerValue) {
+        const partner = s.partner && typeof s.partner === 'object' ? s.partner : {};
+        const partnerName = String(typeof s.partner === 'string' ? s.partner
+          : (s.partnerName || partner.name || s.teammateName || '搭档')).trim() || '搭档';
+        const points = numOrZero(partner.points ?? s.partnerPoints ?? s.partnerContribution ?? s.teammatePoints);
+        const smashes = numOrZero(partner.smashes ?? s.partnerSmashes);
+        tacticsPartnerValue.textContent = [
+          partnerName,
+          `${points}分`,
+          smashes > 0 ? `${smashes}杀` : ''
+        ].filter(Boolean).join(' · ');
+      }
+    }
+    tacticsPanel.hidden = false;
+  }
+
   function showResult({
     won = true,
     score = { near: 0, far: 0 },
@@ -1119,9 +1450,11 @@ export function createUI(handlers = {}) {
     extraHtml = '',
     extraText = '',
     showNextRound = false,
-    nextRoundLabel = ''
+    nextRoundLabel = '',
+    isDoubles = false
   } = {}) {
     clearMatchOverlays();
+    closeAuthModal();
     resetCopyFeedback();
     setRematchHint('');
     if (waitingModal) waitingModal.hidden = true;
@@ -1147,6 +1480,11 @@ export function createUI(handlers = {}) {
     if (statLongest) statLongest.textContent = String(longest);
     if (statAvgSpeed) statAvgSpeed.textContent = `${Math.round(avgSpeedKmh)} km/h`;
     if (statMaxSpeed) statMaxSpeed.textContent = maxSpeed;
+    renderTacticsPanel(stats, maxSpeedKmh, {
+      isDoubles,
+      extraHtml,
+      extraText
+    });
     renderRallyChart(rallyHistory);
     shareText = [
       `🏸《昆仑羽刃》｜${won ? '拿下胜利！' : '惜败，再战！'}`,
@@ -1250,6 +1588,9 @@ export function createUI(handlers = {}) {
     });
   }
   setDifficulty('club');
+  updateAuthState({ loggedIn: false });
+  setServeTactic('short', false);
+  setDoublesTactic('auto', false);
   updateCameraMode('behind');
   setLoadoutUI(selectedCharacter, selectedRacket, selectedTeammate);
   setMatchFormat('singles', { silent: true });
@@ -1344,6 +1685,31 @@ export function createUI(handlers = {}) {
     else if (typeof handlers.onBackHome === 'function') handlers.onBackHome();
   });
 
+  // v3.1 联机账号弹窗与局内战术控件事件绑定
+  btnAuthOpen?.addEventListener('click', () => openAuthModal());
+  btnAuthLogout?.addEventListener('click', () => {
+    if (typeof handlers.onAuthLogout === 'function') handlers.onAuthLogout();
+    else updateAuthState({ loggedIn: false });
+  });
+  authTabLogin?.addEventListener('click', () => setAuthMode('login'));
+  authTabRegister?.addEventListener('click', () => setAuthMode('register'));
+  authCloseBtn?.addEventListener('click', closeAuthModal);
+  authForm?.addEventListener('submit', submitAuth);
+  authModal?.addEventListener('click', (e) => {
+    if (e.target === authModal) closeAuthModal();
+  });
+  btnServeTactic?.addEventListener('click', () => {
+    const next = serveTacticType === 'short' ? 'deep' : 'short';
+    setServeTactic(next);
+    handlers.onToggleServeTactic?.(next);
+  });
+  btnDoublesTactic?.addEventListener('click', () => {
+    const idx = DOUBLES_TACTIC_ORDER.indexOf(doublesTacticMode);
+    const next = DOUBLES_TACTIC_ORDER[(idx + 1) % DOUBLES_TACTIC_ORDER.length];
+    setDoublesTactic(next);
+    handlers.onToggleDoublesTactic?.(next);
+  });
+
   // 设置弹窗与操控配置事件绑定
   if (hudSettingsBtn) hudSettingsBtn.addEventListener('click', openSettings);
   if (homeSettingsBtn) homeSettingsBtn.addEventListener('click', openSettings);
@@ -1357,6 +1723,9 @@ export function createUI(handlers = {}) {
     if (e.key === 'Escape') hideEmotePicker();
     if (e.key === 'Escape' && settingsModal && !settingsModal.hidden) {
       closeSettings();
+    }
+    if (e.key === 'Escape' && authModal && !authModal.hidden) {
+      closeAuthModal();
     }
   });
 
@@ -1474,6 +1843,12 @@ export function createUI(handlers = {}) {
     setRoomFromUrl,
     getRoomInput: () => normalizeRoom(roomInput && roomInput.value),
     getUrlRoom: () => urlRoom,
-    normalizeRoom
+    normalizeRoom,
+    updateAuthState,
+    openAuthModal,
+    closeAuthModal,
+    updateShuttleDurability,
+    setServeTactic,
+    setDoublesTactic
   };
 }

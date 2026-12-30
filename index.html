@@ -73,6 +73,21 @@
       <span id="hud-speed-tag" class="hud-speed-tag">CLEAR</span>
     </div>
 
+    <!-- v3.1 局内轻量战术条：羽毛球耐久 / 发球战术 / 双打战术（贴 HUD 左下安全区，默认 hidden） -->
+    <div id="hud-tactic-strip" class="hud-tactic-strip" hidden>
+      <span id="hud-shuttle-durability" class="hud-shuttle-durability" title="羽毛球耐久度" role="status" aria-live="polite">
+        <span class="shuttle-icon" aria-hidden="true">🪶</span>
+        <strong id="hud-shuttle-durability-val">100%</strong>
+        <em id="hud-shuttle-frayed-tag" class="hud-frayed-tag">呲毛</em>
+      </span>
+      <button id="btn-serve-tactic" class="tactic-btn" type="button" hidden title="切换发球战术">
+        <span id="btn-serve-tactic-label" class="tactic-btn-label">发网前短球</span>
+      </button>
+      <button id="btn-doubles-tactic" class="tactic-btn tactic-btn-doubles" type="button" hidden title="切换双打战术">
+        <span id="btn-doubles-tactic-label" class="tactic-btn-label">自动轮转</span>
+      </button>
+    </div>
+
     <!-- v1.5 网络重连状态提示条（居中悬浮于 HUD 下方，不遮挡球场与操控） -->
     <div id="hud-reconnect-banner" class="reconnect-banner" hidden role="status" aria-live="polite"></div>
 
@@ -129,6 +144,14 @@
         </div>
 
         <div class="panel">
+          <div id="home-auth-bar" class="home-auth-bar">
+            <span id="home-auth-info" class="home-auth-info">联机账号：未登录（单机免登录）</span>
+            <span id="home-auth-actions" class="home-auth-actions">
+              <button id="btn-auth-open" class="auth-bar-btn" type="button">登录 / 注册</button>
+              <button id="btn-auth-logout" class="auth-bar-btn auth-bar-btn-logout" type="button" hidden>退出</button>
+            </span>
+          </div>
+
           <div id="match-format-switch" class="match-format-switch" role="radiogroup" aria-label="比赛赛制">
             <button id="format-singles-btn" class="format-btn is-selected" type="button" data-format="singles" role="radio" aria-checked="true">单打 1v1</button>
             <button id="format-doubles-btn" class="format-btn" type="button" data-format="doubles" role="radio" aria-checked="false">双打 2v2</button>
@@ -302,6 +325,32 @@
       </div>
     </div>
 
+    <!-- v3.1 轻量联机账号弹窗 -->
+    <div id="auth-modal" class="modal auth-modal" hidden role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+      <div class="modal-card auth-card">
+        <div class="auth-head">
+          <div class="auth-heading">
+            <div class="modal-kicker">KUNLUN ACCOUNT</div>
+            <h2 id="auth-modal-title">联机账号</h2>
+          </div>
+          <button id="auth-close-btn" class="auth-close-btn" type="button" aria-label="关闭">✕</button>
+        </div>
+        <p id="auth-hint" class="auth-hint" hidden></p>
+        <div class="auth-tabs" role="tablist" aria-label="账号操作">
+          <button id="auth-tab-login" class="auth-tab is-active" type="button" role="tab" aria-selected="true">登录</button>
+          <button id="auth-tab-register" class="auth-tab" type="button" role="tab" aria-selected="false">注册</button>
+        </div>
+        <form id="auth-form" class="auth-form" novalidate>
+          <label class="field-label" for="auth-name-input">姓名 / 昵称</label>
+          <input id="auth-name-input" class="text-input" type="text" maxlength="16" placeholder="输入联机昵称" autocomplete="username">
+          <label class="field-label" for="auth-password-input">简单密码</label>
+          <input id="auth-password-input" class="text-input" type="password" minlength="4" placeholder="至少 4 位密码" autocomplete="current-password">
+          <div id="auth-error-msg" class="auth-error-msg" role="alert" hidden></div>
+          <button id="auth-submit-btn" class="btn btn-primary btn-block" type="submit">登录</button>
+        </form>
+      </div>
+    </div>
+
     <!-- 操控与手感设置弹窗 -->
     <div id="settings-modal" class="modal settings-modal" hidden role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
       <div class="modal-card settings-card" style="text-align: left;">
@@ -381,6 +430,24 @@
         <div class="stats-grid stats-grid-speed">
           <div class="stat-item stat-speed"><strong id="stat-avg-speed">0 km/h</strong><span>平均拍速</span></div>
           <div class="stat-item stat-speed"><strong id="stat-max-speed">0 km/h</strong><span>最高球速</span></div>
+        </div>
+        <div id="result-tactics-panel" class="result-tactics-panel" hidden>
+          <div class="tactics-head">
+            <span class="tactics-title">技战术统计</span>
+            <span id="tactics-mode-tag" class="tactics-mode-tag">单打</span>
+          </div>
+          <div class="tactics-grid">
+            <div class="tactic-item"><strong id="tactic-forehand">0</strong><span>正手得分</span></div>
+            <div class="tactic-item"><strong id="tactic-backhand">0</strong><span>反手得分</span></div>
+            <div class="tactic-item"><strong id="tactic-net">0</strong><span>网前小球</span></div>
+            <div class="tactic-item"><strong id="tactic-feint">0</strong><span>假动作晃骗</span></div>
+            <div class="tactic-item"><strong id="tactic-max-speed">0</strong><span>最高球速 km/h</span></div>
+            <div class="tactic-item"><strong id="tactic-faults">0 / 0 / 0</strong><span>打框 / 换球 / 出界</span></div>
+          </div>
+          <div id="tactics-partner-row" class="tactics-partner-row" hidden>
+            <span class="tactics-partner-label">搭档贡献</span>
+            <strong id="tactics-partner-value">搭档 · 0分</strong>
+          </div>
         </div>
         <div id="result-extra" class="result-extra" hidden></div>
         <div id="result-rally-chart" class="result-rally-chart" hidden></div>

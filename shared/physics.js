@@ -30,11 +30,17 @@ export function createShuttleState(overrides = {}) {
   const pos = { x: 0, y: 1.1, z: 3, ...overrides.pos };
   const vel = { x: 0, y: 0, z: 0, ...overrides.vel };
   return {
+    durability: 100, frayed: false, needsChange: false, isFrameShot: false, outError: null, timingGrade: null,
     inFlight: false, lastHitter: null, shotType: null, actionType: null, quality: 0,
     strokeHand: null, lastHitMeta: null, netSpin: 0, isFeint: false, feintDeception: 0,
     feintSteps: 0, releaseVelocity: null, matchFormat: 'singles',
     hitTime: 0, speed: magnitude(vel), touchedNet: false, ...overrides, pos, vel,
   };
+}
+
+export function replaceShuttle(shuttle, matchState) {
+  Object.assign(shuttle, { durability: 100, frayed: false, needsChange: false });
+  matchState.shuttleChanges = (matchState.shuttleChanges ?? 0) + 1;
 }
 
 const resting = {
@@ -112,6 +118,7 @@ export function addBladeEnergy(player, amount) {
 export function createMatchState(options = {}) {
   return {
     matchFormat: options.matchFormat === 'doubles' ? 'doubles' : 'singles',
+    shuttleChanges: 0, serveType: options.serveType === 'flick' ? 'flick' : 'short',
     score: { near: 0, far: 0, ...options.score },
     winScore: options.winScore ?? PHYSICS.MATCH_WIN_SCORE,
     maxScore: options.maxScore ?? PHYSICS.MATCH_MAX_SCORE,
@@ -137,6 +144,7 @@ export function resetForServe(matchState, nearPlayer, farPlayer, shuttle) {
     });
   }
   Object.assign(shuttle, createShuttleState({
+    durability: shuttle.durability ?? 100, frayed: !!shuttle.frayed, needsChange: !!shuttle.needsChange,
     pos: { x: server.x, y: 1.1, z: server.z - sideSign(server.side) * 0.35 },
   }));
   remainders.delete(shuttle);
@@ -176,9 +184,14 @@ export function isInBounds(x, z, side, matchFormat = 'singles', isServe = false)
 // 半步重力 + 整步二次阻力 + 半步重力。纯阻力段的解析解
 // v(t) = v0 / (1 + k|v0|t) 同时给出位移，重杀初速很高时也不会反向。
 const halfGravity = PHYSICS.GRAVITY * PHYSICS.DT / 2;
-function integrate(p, v) {
+function integrate(p, v, wear = 0) {
   v.y -= halfGravity;
-  const drag = PHYSICS.DRAG_K * magnitude(v);
+  const speed = magnitude(v);
+  // 以空间相位模拟羽裙摆动，预测和不同渲染帧率下的实飞共用同一扰动。
+  if (wear && speed > 4) {
+    v.x += wear * Math.min(2, (speed - 4) * 0.15) * Math.sin(9 * p.z + 5 * p.y) * PHYSICS.DT;
+  }
+  const drag = PHYSICS.DRAG_K * (1 + 0.24 * wear) * speed;
   const factor = 1 + drag * PHYSICS.DT;
   const travel = drag ? Math.log1p(drag * PHYSICS.DT) / drag : PHYSICS.DT;
   p.x += v.x * travel;
@@ -191,6 +204,7 @@ function integrate(p, v) {
 
 // 预测和实飞共用事件检测。按子步内先后顺序处理网面和地面交点。
 function advance(p, v, steps, result, flight) {
+  const wear = flight.frayed ? clamp((35 - flight.durability) / 35, 0, 1) : 0;
   let apexY = p.y;
   for (let i = 0; i < steps; i++) {
     const x = p.x, y = p.y, z = p.z;
@@ -200,7 +214,7 @@ function advance(p, v, steps, result, flight) {
       continue;
     }
     if (flight.netSpin) v.x += flight.netSpin * PHYSICS.DT;
-    integrate(p, v);
+    integrate(p, v, wear);
     apexY = Math.max(apexY, p.y);
     const ground = p.y <= 0 ? y / (y - p.y) : Infinity;
     if ((z > 0 && p.z <= 0) || (z < 0 && p.z >= 0) || (z === 0 && p.z !== 0)) {
@@ -282,7 +296,8 @@ const trajectories = {
   net_kill:  { depth: 3.65, speed: 55, net: 1.60 },
   dive_save: { depth: 5.45, rise: 8.6, net: 2.3, maxRise: 19 },
   parry:   { depth: 5.65, rise: 0.9, net: 1.68, powerWeight: 0.45 },
-  serve:   { depth: 5.55, rise: 6.2, net: 2.1 },
+  serve:   { depth: 2.4, rise: 2.2, net: 1.61 },
+  flick:   { depth: 6.1, rise: 4.2, net: 1.83 },
 };
 
 // 在球路所在的竖直平面上用同一积分器试射，比较落地和到达目标的先后。
@@ -304,28 +319,48 @@ function estimateSag(length, speed) {
   return PHYSICS.GRAVITY * (Math.expm1(u) - u) / (2 * k * speed) ** 2;
 }
 
-export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, quality = 0.7, player) {
+export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, quality = 0.7, player, options = {}) {
   const type = shotType === 'net_kill' || shotType === 'dive_save' ? shotType
     : shotType === 'burst' || quality === 'burst' ? 'burst'
     : quality === 'parry' || quality >= 1.15 ? 'parry'
     : shotType === 'smash' && (quality === 'perfect' || quality >= 0.98) ? 'perfect' : shotType;
-  const profile = trajectories[type] ?? trajectories.clear;
+  const doubles = (options.matchFormat ?? player?.matchFormat) === 'doubles';
+  const flick = type === 'serve' && options.serveType === 'flick';
+  const sweet = options.timingGrade === 'sweetspot';
+  const profile = flick ? { ...trajectories.flick, depth: doubles ? 5.58 : 6.1 } : trajectories[type] ?? trajectories.clear;
   const y = originPos.y > 0 ? originPos.y : 0.01;
   const fromNet = Math.abs(originPos.z) || 0.01;
   // 先按力量微调目标深度，再求解出球速度，避免直接放大速度导致边线球出界。
   const depthScale = 1 + (statScale(player?.powerScale) - 1) * (profile.powerWeight ?? 0);
   const control = type === 'drop' || type === 'net' ? statScale(player?.netControlScale) : 1;
-  const backhand = player && detectStrokeHand(player, originPos) === 'backhand';
+  const backhand = type !== 'serve' && player && (options.strokeHand ?? detectStrokeHand(player, originPos)) === 'backhand';
   const skill = clamp((player?.attrs?.technique ?? 80) / 100 * (player?.techniqueScale ?? 1), 0, 1);
   const fatigue = 1 - getStaminaSpeedFactor((player?.stamina ?? 1) * 100);
   const stretch = backhand ? Math.min(1, Math.hypot(originPos.x - player.x, originPos.z - player.z) / 1.55) : 0;
-  const error = backhand ? (1 - skill + fatigue) * (0.04 + 0.16 * stretch) : 0;
+  const error = backhand && !sweet ? (1 - skill + fatigue) * (0.04 + 0.16 * stretch) : 0;
   const aim = clamp(aimX + (backhand ? error * Math.sign(originPos.x - player.x) : 0), -1, 1);
-  const width = player?.matchFormat === 'doubles' ? COURT.HALF_DOUBLES_WIDTH : COURT.HALF_SINGLES_WIDTH;
-  const targetX = type === 'burst'
+  const width = doubles ? COURT.HALF_DOUBLES_WIDTH : COURT.HALF_SINGLES_WIDTH;
+  let targetX = type === 'burst'
     ? (Math.sign(aim) || -Math.sign(originPos.x) || sideSign(hitterSide))
       * (COURT.HALF_SINGLES_WIDTH - 0.26 + 0.17 * Math.abs(aim))
     : aim * (width - 0.12);
+  if (type === 'serve' && options.diagonalServe) {
+    targetX = -(Math.sign(originPos.x) || sideSign(hitterSide)) * Math.max(0.35, Math.abs(targetX));
+  }
+  // 只在实战误差开启时采样。先移动目标，再求解弹道，得分仍由实际落点决定。
+  let outError = null;
+  const timing = options.timingScore ?? (typeof quality === 'number' ? quality : 1);
+  const tired = (player?.stamina ?? 1) < 0.3;
+  if (options.enableOutRisk && ['clear', 'smash', 'perfect', 'burst', 'drive'].includes(type)
+      && (type !== 'drive' || Math.abs(aim) > 0.75) && (timing < 0.65 || tired || skill < 0.65)) {
+    const rng = options.rng ?? Math.random;
+    const risk = (0.22 * (1 - skill) + 0.3 * (1 - timing) + (tired ? 0.18 : 0)
+      + (backhand ? 0.12 : 0) + Math.abs(aim) * 0.08) * (sweet ? 0.35 : 1);
+    if (rng() < risk) {
+      outError = Math.abs(aim) > 0.65 ? 'wide' : 'long';
+      if (outError === 'wide') targetX = Math.sign(aim) * (width + 0.18 + rng() * 0.45);
+    }
+  }
   // 贴网低位挑球时让球贴近网带通过，必要时收短落点，避免近乎竖直的超高速出拍。
   const net = Math.min(profile.net - (control - 1) * (type === 'net' ? 0.35 : 1), 1.64 + Math.max(0, fromNet + y - 1.85) * 0.45);
   const dx = targetX - originPos.x;
@@ -339,7 +374,9 @@ export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, q
     const sag = estimateSag(length, profile.speed) * 2 / 3;
     baseDepth = clamp(tangentDepth * (1 - sag / net), 0.01, profile.depth);
   }
-  const depth = baseDepth * depthScale / control;
+  const depth = outError === 'long'
+    ? COURT.HALF_LENGTH + 0.2 + (options.rng ?? Math.random)() * 0.5
+    : baseDepth * depthScale / control;
   const dz = -sideSign(hitterSide) * depth - originPos.z;
   const distance = Math.hypot(dx, dz);
   // 用水平阻力估算重力下沉量的上界比例。令 s 为水平距离，
@@ -358,12 +395,13 @@ export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, q
     if (reaches(distance, y, slope, mid)) high = mid;
     else low = mid;
   }
-  const handScale = backhand ? clamp(0.87 + 0.08 * skill * (player.backhandScale ?? 1), 0.87, 0.95) : 1;
+  const handScale = backhand && !outError ? clamp(0.87 + 0.08 * skill * (player.backhandScale ?? 1), 0.87, 0.95) : 1;
   // 反手减速增加过网前的下沉量，网前球补足垂直分量，避免系统性撞网。
   const lift = type === 'net' ? Math.max(rise, requiredRise) * sagFraction * (1 / handScale ** 2 - 1) / fromNet : 0;
   high *= handScale;
-  if (shotType === 'smash' || type === 'burst') high *= 1 - fatigue * 0.75;
-  return { vx: high * dx / distance, vy: high * (slope + lift), vz: high * dz / distance };
+  if (sweet) high *= 1.015;
+  if (!outError && (shotType === 'smash' || type === 'burst')) high *= 1 - fatigue * 0.75;
+  return { vx: high * dx / distance, vy: high * (slope + lift), vz: high * dz / distance, outError };
 }
 
 export function evaluateHitWindow(player, shuttle, matchState) {
@@ -388,7 +426,10 @@ export function evaluateHitWindow(player, shuttle, matchState) {
   const timingScore = canHit ? clamp(1 - distance * 0.18 - Math.abs(pos.y - targetY) * 0.24, 0, 1) : 0;
   const recommendedShot = serving ? 'serve' : isParryWindow ? 'drive' : isPerfectWindow ? 'smash'
     : pos.y < 1.35 ? 'clear' : 'drive';
-  return { canHit, distance, timingScore, isPerfectWindow, isParryWindow, isNetKillWindow, isDiveSaveWindow, recommendedShot };
+  const sweetspotScore = descending ? timingScore : 0;
+  const timingGrade = serving ? 'good' : vel.y > 0 ? 'early' : sweetspotScore >= 0.94 ? 'sweetspot'
+    : timingScore >= 0.65 ? 'good' : 'late';
+  return { canHit, timingGrade, sweetspotScore, distance, timingScore, isPerfectWindow, isParryWindow, isNetKillWindow, isDiveSaveWindow, recommendedShot };
 }
 
 const staminaCosts = {
@@ -397,7 +438,7 @@ const staminaCosts = {
 };
 const localShotTypes = [...SHOT_TYPES, 'burst', 'net_kill', 'dive_save'];
 
-export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, matchState) {
+export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, matchState, options = {}) {
   const isServe = matchState ? matchState.phase === 'serve' : shotType === 'serve' && !shuttle.inFlight;
   const hit = evaluateHitWindow(player, shuttle, matchState);
   if (isServe) shotType = 'serve';
@@ -426,7 +467,31 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
     shuttle.pos = { x: player.x, y: 1.1, z: sign * Math.max(0.4, sign * player.z - 0.35) };
   }
   player.matchFormat = matchState?.matchFormat ?? 'singles';
-  const { vx, vy, vz } = computeShotVelocity(player.side, shuttle.pos, shotType, aimX, quality, player);
+  const rng = options.rng ?? Math.random;
+  const exhausted = player.isExhausted || player.stamina < 0.25;
+  // 保留旧版 quality 的特技标记和保底分，失误概率使用未加保底的接触质量。
+  const contact = options.quality ?? hit.timingScore;
+  const desperate = hit.isDiveSaveWindow && hit.distance > 2;
+  const protectedHit = (options.quality ?? (burst ? 1 : quality)) >= 0.65 && !exhausted;
+  const risky = !protectedHit && (contact < 0.45 || (exhausted && contact < 0.62) || desperate);
+  const isFrameShot = !isServe && (options.forceFrameShot ?? (options.enableRealism !== false
+    && risky
+    && rng() < 0.12 + (1 - contact) * 0.3 + (exhausted ? 0.18 : 0)));
+  const timingGrade = isServe ? 'good' : hit.timingGrade;
+  let { vx, vy, vz, outError } = computeShotVelocity(player.side, shuttle.pos, shotType, aimX, quality, player, {
+    diagonalServe: isServe, serveType: options.serveType ?? matchState?.serveType, timingGrade, timingScore: contact, rng,
+    enableOutRisk: !isFrameShot && (options.enableOutRisk ?? (options.enableRealism === true)),
+  });
+  if (isFrameShot) {
+    const speed = Math.hypot(vx, vy, vz) * (0.58 + 0.16 * rng());
+    const pitch = Math.min(1.48, Math.atan2(vy, Math.hypot(vx, vz)) + 0.18 + rng() * 0.2);
+    const yaw = Math.atan2(vx, vz) + (rng() < 0.5 ? -1 : 1) * (0.09 + rng() * 0.2);
+    vx = speed * Math.cos(pitch) * Math.sin(yaw);
+    vy = speed * Math.sin(pitch);
+    vz = speed * Math.cos(pitch) * Math.cos(yaw);
+  }
+  const wear = burst || shotType === 'smash' ? 13 : shotType === 'drive' ? 6 : 4;
+  const durability = Math.max(0, (shuttle.durability ?? 100) - wear - (isFrameShot ? 8 : 0));
   const strokeHand = detectStrokeHand(player, shuttle.pos);
   const isFeint = shotType === 'feint';
   const feintDeception = isFeint
@@ -447,6 +512,7 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
   }
   const speed = magnitude(vel);
   Object.assign(shuttle, {
+    durability, frayed: durability <= 35, needsChange: durability === 0, isFrameShot, outError, timingGrade,
     strokeHand, isFeint, feintDeception, netSpin, matchFormat: matchState?.matchFormat ?? 'singles',
     feintSteps: isFeint ? 10 : 0, releaseVelocity: isFeint ? releaseVelocity : null,
     lastHitMeta: { strokeHand, shotType, actionType, quality, hitTime: nowMs, slot: player.slot, isFeint, feintDeception, netSpin },
@@ -474,7 +540,7 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
       if (parry) stats.nearParries++;
     }
   }
-  return { ok: true, actionType, quality, timingLabel, shotType, pos: { ...shuttle.pos }, vel: { vx: vel.x, vy: vel.y, vz: vel.z }, strokeHand, speed, hitTime: nowMs, isServe };
+  return { ok: true, isFrameShot, outError, timingGrade, sweetspotScore: hit.sweetspotScore, actionType, quality, timingLabel, shotType, pos: { ...shuttle.pos }, vel: { vx: vel.x, vy: vel.y, vz: vel.z }, strokeHand, speed, hitTime: nowMs, isServe };
 }
 
 export function resolvePoint(matchState, landingResult, shuttle) {

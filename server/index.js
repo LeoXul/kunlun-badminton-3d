@@ -1,12 +1,22 @@
-import { randomInt, randomUUID } from 'node:crypto';
+import { pbkdf2Sync, randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { extname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const VERSION = '3.1';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const PBKDF2_ITERATIONS = 50000;
+const SALT_BYTES = 16;
+const PLAYER_NAME_MAX = 16;
+const PASSWORD_MIN = 4;
+const PASSWORD_MAX = 128;
+const LEADERBOARD_LIMIT = 20;
+const MAX_API_BODY = 16 * 1024;
 const MIME = new Map([
   ['.html', 'text/html'], ['.css', 'text/css'], ['.js', 'text/javascript'],
   ['.mjs', 'text/javascript'], ['.json', 'application/json'],
@@ -14,24 +24,215 @@ const MIME = new Map([
   ['.mp3', 'audio/mpeg'], ['.ogg', 'audio/ogg'], ['.wav', 'audio/wav'],
 ]);
 
-async function serveHttp(req, res, getStats) {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
+function hashPassword(password, salt) {
+  return pbkdf2Sync(password, Buffer.from(salt, 'hex'), PBKDF2_ITERATIONS, 32, 'sha256').toString('hex');
+}
+
+function createPasswordHash(password) {
+  const salt = randomBytes(SALT_BYTES).toString('hex');
+  return { salt, hash: hashPassword(password, salt) };
+}
+
+function constantTimeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function publicPlayer(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    matches: row.matches,
+    wins: row.wins,
+    losses: row.losses,
+    doubles_wins: row.doubles_wins,
+    max_smash_kmh: row.max_smash_kmh,
+    created_at: row.created_at,
+    last_seen: row.last_seen,
+  };
+}
+
+function bearerToken(header) {
+  const match = /^Bearer\s+(\S+)$/i.exec(String(header || '').trim());
+  return match ? match[1] : null;
+}
+
+function createApiHandler(dbPath) {
+  let db;
+  try {
+    const parsed = JSON.parse(readFileSync(dbPath, 'utf8'));
+    db = {
+      players: Array.isArray(parsed.players) ? parsed.players : [],
+      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+    };
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    db = { players: [], sessions: [] };
   }
+
+  function save() {
+    mkdirSync(dirname(dbPath), { recursive: true });
+    const tmp = dbPath + '.tmp';
+    writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
+    renameSync(tmp, dbPath);
+  }
+
+  function json(res, payload, status = 200, headers = {}) {
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...headers,
+    });
+    res.end(JSON.stringify(payload));
+  }
+
+  async function readBody(req) {
+    let text = '';
+    for await (const chunk of req) {
+      text += chunk;
+      if (text.length > MAX_API_BODY) return null;
+    }
+    try {
+      const body = JSON.parse(text);
+      return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function issueSession(playerId, now) {
+    const token = randomBytes(32).toString('hex');
+    db.sessions.push({ token, player_id: playerId, created_at: now, expires_at: now + SESSION_TTL_MS });
+    save();
+    return token;
+  }
+
+  function sessionPlayer(header) {
+    const token = bearerToken(header);
+    if (!token) return null;
+    const now = Date.now();
+    const session = db.sessions.find(item => item.token === token);
+    if (!session) return null;
+    if (session.expires_at <= now) {
+      db.sessions = db.sessions.filter(item => item.token !== token);
+      save();
+      return null;
+    }
+    return db.players.find(item => item.id === session.player_id) || null;
+  }
+
+  return async function handleApi(req, res, path) {
+    const method = req.method;
+    try {
+      if (path === '/api/auth/register') {
+        if (method !== 'POST') return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
+        const body = await readBody(req);
+        if (!body) return json(res, { ok: false, error: '无效 JSON' }, 400);
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        if (!name || name.length > PLAYER_NAME_MAX) {
+          return json(res, { ok: false, error: '姓名需为 1-16 个字符' }, 400);
+        }
+        if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
+          return json(res, { ok: false, error: '密码至少 4 位' }, 400);
+        }
+        const nameLower = name.toLowerCase();
+        if (db.players.some(item => item.name_lower === nameLower)) {
+          return json(res, { ok: false, error: '该姓名已被注册' }, 409);
+        }
+        const { salt, hash } = createPasswordHash(password);
+        const now = Date.now();
+        const player = {
+          id: randomUUID(), name, name_lower: nameLower, password_hash: hash, salt,
+          matches: 0, wins: 0, losses: 0, doubles_wins: 0, max_smash_kmh: 0,
+          created_at: now, last_seen: now,
+        };
+        db.players.push(player);
+        const token = issueSession(player.id, now);
+        return json(res, { ok: true, token, player: publicPlayer(player) });
+      }
+
+      if (path === '/api/auth/login') {
+        if (method !== 'POST') return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
+        const body = await readBody(req);
+        if (!body) return json(res, { ok: false, error: '无效 JSON' }, 400);
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        const row = name ? db.players.find(item => item.name_lower === name.toLowerCase()) : null;
+        const hash = row ? hashPassword(password, row.salt) : null;
+        if (!row || !constantTimeEqual(hash, row.password_hash)) {
+          return json(res, { ok: false, error: '姓名或密码错误' }, 401);
+        }
+        const now = Date.now();
+        row.last_seen = now;
+        const token = issueSession(row.id, now);
+        save();
+        return json(res, { ok: true, token, player: publicPlayer(row) });
+      }
+
+      if (path === '/api/auth/me') {
+        if (method !== 'GET') return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'GET' });
+        const player = sessionPlayer(req.headers.authorization);
+        if (!player) return json(res, { ok: false, error: '未登录或登录已过期' }, 401);
+        return json(res, { ok: true, player: publicPlayer(player) });
+      }
+
+      if (path === '/api/stats/report') {
+        if (method !== 'POST') return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
+        const player = sessionPlayer(req.headers.authorization);
+        if (!player) return json(res, { ok: false, error: '未登录或登录已过期' }, 401);
+        const body = await readBody(req);
+        if (!body) return json(res, { ok: false, error: '无效 JSON' }, 400);
+        const won = body.won === true;
+        const isDoubles = body.isDoubles === true;
+        const smash = Number.isFinite(body.maxSmashKmh) && body.maxSmashKmh > 0 ? body.maxSmashKmh : 0;
+        player.matches += 1;
+        player.wins += won ? 1 : 0;
+        player.losses += won ? 0 : 1;
+        player.doubles_wins += won && isDoubles ? 1 : 0;
+        player.max_smash_kmh = Math.max(player.max_smash_kmh, smash);
+        player.last_seen = Date.now();
+        save();
+        return json(res, { ok: true, player: publicPlayer(player) });
+      }
+
+      if (path === '/api/leaderboard') {
+        if (method !== 'GET') return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'GET' });
+        const players = [...db.players]
+          .sort((a, b) => b.wins - a.wins || b.max_smash_kmh - a.max_smash_kmh)
+          .slice(0, LEADERBOARD_LIMIT)
+          .map(publicPlayer);
+        return json(res, { ok: true, players });
+      }
+
+      return json(res, { ok: false, error: '接口不存在' }, 404);
+    } catch {
+      return json(res, { ok: false, error: 'Internal server error' }, 500);
+    }
+  };
+}
+
+async function serveHttp(req, res, getStats, handleApi) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   let path;
   try {
     path = decodeURIComponent(req.url.split('?')[0]);
   } catch {
     return res.writeHead(400).end();
   }
+  if (path.startsWith('/api/')) return handleApi(req, res, path);
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
+  }
   if (path === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    return res.end(JSON.stringify({ ok: true, runtime: 'node', version: '2.1', ...getStats() }));
+    return res.end(JSON.stringify({ ok: true, runtime: 'node', version: VERSION, ...getStats() }));
   }
   if (path === '/') path = '/index.html';
   const mime = MIME.get(extname(path));
-  const isPublic = /^\/(index\.html|styles\.css|(src|shared|vendor)\/.+)$/.test(path);
+  const isPublic = /^\/(index\.html|styles\.css|(src|shared|vendor|assets)\/.+)$/.test(path);
   if (!mime || !isPublic || /[\\\0]/.test(path) || path.split('/').some(part => part.startsWith('.'))) {
     return res.writeHead(404).end();
   }
@@ -349,7 +550,10 @@ export function createGameServer(options = {}) {
   const rooms = new Map();
   const queue = new Set();
   const getStats = () => ({ connections: wss.clients.size, rooms: rooms.size, waiting: queue.size });
-  const server = createServer((req, res) => serveHttp(req, res, getStats));
+  const handleApi = createApiHandler(
+    options.playersDbPath || process.env.PLAYERS_DB_PATH || join(ROOT, 'server', 'players_db.json'),
+  );
+  const server = createServer((req, res) => serveHttp(req, res, getStats, handleApi));
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
   wss.on('error', error => console.error('WebSocket server:', error.message));
   // TCP may not report a phone losing its network. WebSocket control frames

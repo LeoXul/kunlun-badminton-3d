@@ -1099,6 +1099,21 @@ export function createVfxSystem(THREE, scene) {
   // ---------------------------------------------------------------------------
   // 重杀落地冲击波：双层地面同心细环 + 贴地空气微粒与速度线 + 克制闪光
   // ---------------------------------------------------------------------------
+  function showOutMarker(pos) {
+    if (disposed || !Number.isFinite(pos?.x) || !Number.isFinite(pos.z)) return;
+    for (let i = 0; i < 3; i++) {
+      spawnRing(pos.x, 0.028, pos.z, i === 1 ? 0xff740a : 0xff2408,
+        0.22, 1.52 - i * 0.19, 0.72, i * 0.24, 1, true, 'impact');
+    }
+  }
+
+  function spawnNetCordVFX(pos) {
+    if (disposed || !Number.isFinite(pos?.x)) return;
+    const { x, y = 1.524, z = 0 } = pos;
+    spawnRing(x, y, z, 0xfff5cb, 0.06, 0.58, 0.23, 0, 1, false, 'hit');
+    spawnFlashLight(x, y, z, 0xfff4dc, 1.6, 0.14);
+  }
+
   function spawnShockwave(pos, quality) {
     if (disposed || !pos) return;
     const x = Number(pos.x) || 0;
@@ -1562,6 +1577,8 @@ export function createVfxSystem(THREE, scene) {
     setReplayMode,
     spawnHitBurst,
     spawnShockwave,
+    showOutMarker,
+    spawnNetCordVFX,
     spawnNetKillSlash,
     spawnDiveDust,
     spawnFootworkDust,
