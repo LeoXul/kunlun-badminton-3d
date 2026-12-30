@@ -686,7 +686,14 @@ export function createVfxSystem(THREE, scene) {
   let hasLastDir = false;
   let lastDirTime = -10;
   let elapsed = 0;
+  let replayMode = false;
   let disposed = false;
+
+  function setReplayMode(active) {
+    replayMode = Boolean(active);
+    streakMat.opacity = replayMode ? 0.88 : 0.72;
+    particleMat.opacity = replayMode ? 0.96 : 0.85;
+  }
 
   // ---------------------------------------------------------------------------
   // 击球气流：沿出球方向的窄锥速度线 + 空气扩散微粒
@@ -1144,10 +1151,11 @@ export function createVfxSystem(THREE, scene) {
       lastDirTime = elapsed;
     }
 
-    // 每帧压入当前球位，按球速保留 8~22 帧的流线长度
+    // 每帧压入当前球位，按球速保留 8~22 帧的流线长度；回放慢动作下适度提高采样间距避免尾迹塌缩。
+    const minSampleDistSq = replayMode ? 0.0016 : 1e-5;
     if (trailCount > 0) {
       const head = trailPointAt(0);
-      if ((head.x - sx) ** 2 + (head.y - sy) ** 2 + (head.z - sz) ** 2 < 1e-5) {
+      if ((head.x - sx) ** 2 + (head.y - sy) ** 2 + (head.z - sz) ** 2 < minSampleDistSq) {
         head.set(sx, sy, sz);
       } else {
         pushTrailPoint(sx, sy, sz);
@@ -1155,8 +1163,9 @@ export function createVfxSystem(THREE, scene) {
     } else {
       pushTrailPoint(sx, sy, sz);
     }
+    const replayPointsBoost = replayMode ? 1.28 : 1;
     const targetCount = clamp(
-      Math.round(cfg.points * (0.55 + 0.45 * speedFactor)),
+      Math.round(cfg.points * replayPointsBoost * (0.55 + 0.45 * speedFactor)),
       5,
       TRAIL_MAX_POINTS
     );
@@ -1179,14 +1188,18 @@ export function createVfxSystem(THREE, scene) {
     }
 
     getCameraPos(shuttle);
-    outerRibbon.mat.opacity = cfg.outerAlpha;
-    coreRibbon.mat.opacity = cfg.coreAlpha;
+    outerRibbon.mat.opacity = replayMode ? Math.min(1, cfg.outerAlpha * 1.25 + 0.08) : cfg.outerAlpha;
+    coreRibbon.mat.opacity = replayMode ? Math.min(1, cfg.coreAlpha * 1.18 + 0.08) : cfg.coreAlpha;
     const invDt = 1 / Math.max(dt, 1 / 120);
 
     const oPos = outerRibbon.positions;
     const oCol = outerRibbon.colors;
     const cPos = coreRibbon.positions;
     const cCol = coreRibbon.colors;
+
+    const widthBoost = replayMode ? 1.18 : 1;
+    const taperExp = replayMode ? (hot ? 0.64 : 0.9) : (hot ? 0.78 : 1.15);
+    const alphaExp = replayMode ? (hot ? 0.7 : 1.2) : (hot ? 0.88 : 1.65);
 
     let distance = 0;
     for (let i = 0; i < count; i++) {
@@ -1207,12 +1220,13 @@ export function createVfxSystem(THREE, scene) {
       prevPoint.copy(pNext);
       const segLen = i < count - 1 ? p.distanceTo(prevPoint) : 0;
       const localSpeed = clamp(segLen * invDt / 28, 0, 1);
-      const sf = clamp(0.65 * speedFactor + 0.35 * localSpeed, 0, 1);
-      // 空气动力学收束：前段柔和、后段细长渐隐；高速时横向轻微扩张
-      const taper = Math.pow(1 - t, hot ? 0.78 : 1.15);
-      const halfW = cfg.width * (0.34 + 0.95 * sf) * taper;
+      const rawSf = clamp(0.65 * speedFactor + 0.35 * localSpeed, 0, 1);
+      const sf = replayMode ? Math.max(0.45, rawSf) : rawSf;
+      // 空气动力学收束：前段柔和、后段细长渐隐；高速与回放时增强光带清晰度
+      const taper = Math.pow(1 - t, taperExp);
+      const halfW = cfg.width * widthBoost * (0.34 + 0.95 * sf) * taper;
       const headFade = clamp(t / 0.07, 0.28, 1);
-      const alpha = headFade * Math.pow(1 - t, hot ? 0.88 : 1.65) * (0.35 + 0.65 * sf);
+      const alpha = headFade * Math.pow(1 - t, alphaExp) * (0.35 + 0.65 * sf);
 
       const vi = i * 2;
       const v0 = vi * 3;
@@ -1326,13 +1340,18 @@ export function createVfxSystem(THREE, scene) {
 
   function updateEffects(dt) {
     getCameraPos();
-    updateFlashes(cones, dt);
-    updateFlashes(slashes, dt);
-    updateDust(dt);
+    const flashDt = replayMode ? dt * 0.72 : dt;
+    const swDt = replayMode ? dt * 0.68 : dt;
+    const fxDt = replayMode ? dt * 0.76 : dt;
+    const swOpacityBoost = replayMode ? 1.2 : 1;
+
+    updateFlashes(cones, flashDt);
+    updateFlashes(slashes, flashDt);
+    updateDust(fxDt);
     for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
       const sw = shockwaves[i];
       if (!sw.active) continue;
-      sw.age += dt;
+      sw.age += swDt;
       if (sw.age < 0) continue;
       sw.mesh.visible = true;
       const t = sw.age / sw.duration;
@@ -1347,13 +1366,13 @@ export function createVfxSystem(THREE, scene) {
         updateBillboardQuat(sw.mesh.position.x, sw.mesh.position.y, sw.mesh.position.z);
         sw.mesh.quaternion.copy(billboardQuat);
       }
-      sw.mat.opacity = sw.baseOpacity * (1 - t) * (sw.burn ? 1 : 1 - t);
+      sw.mat.opacity = Math.min(1, sw.baseOpacity * swOpacityBoost) * (1 - t) * (sw.burn ? 1 : 1 - t);
     }
 
     for (let i = 0; i < LIGHT_POOL_SIZE; i++) {
       const slot = lights[i];
       if (!slot.active) continue;
-      slot.age += dt;
+      slot.age += fxDt;
       const t = slot.age / slot.duration;
       if (t >= 1) {
         slot.active = false;
@@ -1370,7 +1389,7 @@ export function createVfxSystem(THREE, scene) {
       const p = particles[i];
       if (!p.active) continue;
       dirty = true;
-      p.age += dt;
+      p.age += fxDt;
       if (p.age >= p.maxAge) {
         p.active = false;
         particlePositions[i * 3 + 1] = -100;
@@ -1380,13 +1399,13 @@ export function createVfxSystem(THREE, scene) {
         continue;
       }
       anyActive = true;
-      const damp = Math.exp(-dt * p.drag);
+      const damp = Math.exp(-fxDt * p.drag);
       p.vx *= damp;
       p.vz *= damp;
-      p.vy = p.vy * damp - p.gravity * dt;
-      p.x += p.vx * dt;
-      p.y = Math.max(0.025, p.y + p.vy * dt);
-      p.z += p.vz * dt;
+      p.vy = p.vy * damp - p.gravity * fxDt;
+      p.x += p.vx * fxDt;
+      p.y = Math.max(0.025, p.y + p.vy * fxDt);
+      p.z += p.vz * fxDt;
 
       const fade = Math.pow(1 - p.age / p.maxAge, 1.5);
       particlePositions[i * 3] = p.x;
@@ -1408,7 +1427,7 @@ export function createVfxSystem(THREE, scene) {
       const s = streaks[i];
       if (!s.active) continue;
       streakDirty = true;
-      s.age += dt;
+      s.age += fxDt;
       if (s.age >= s.maxAge) {
         s.active = false;
         const k = i * 6;
@@ -1423,13 +1442,13 @@ export function createVfxSystem(THREE, scene) {
         continue;
       }
       anyStreak = true;
-      const damp = Math.exp(-dt * s.drag);
+      const damp = Math.exp(-fxDt * s.drag);
       s.vx *= damp;
       s.vz *= damp;
-      s.vy = s.vy * damp - s.gravity * dt;
-      s.x += s.vx * dt;
-      s.y = Math.max(0.025, s.y + s.vy * dt);
-      s.z += s.vz * dt;
+      s.vy = s.vy * damp - s.gravity * fxDt;
+      s.x += s.vx * fxDt;
+      s.y = Math.max(0.025, s.y + s.vy * fxDt);
+      s.z += s.vz * fxDt;
 
       const sp = Math.hypot(s.vx, s.vy, s.vz) || 1;
       const len = Math.min(0.36, sp * s.lengthFactor);
@@ -1496,6 +1515,7 @@ export function createVfxSystem(THREE, scene) {
 
   return {
     update,
+    setReplayMode,
     spawnHitBurst,
     spawnShockwave,
     spawnNetKillSlash,

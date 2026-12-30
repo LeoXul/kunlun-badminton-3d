@@ -61,13 +61,16 @@ async function checkCanvas(page) {
   });
 }
 
-async function checkLayout(page, { width, height }, mobile) {
-  async function box(selector) {
-    const b = await page.locator(selector).boundingBox();
-    assert(b && b.width > 0 && b.height > 0 && b.x >= 0 && b.y >= 0 &&
-      b.x + b.width <= width && b.y + b.height <= height, selector + ' 越界或不可见 ' + JSON.stringify(b));
-    return b;
-  }
+async function viewportBox(page, { width, height }, selector) {
+  const b = await page.locator(selector).boundingBox();
+  assert(b && b.width > 0 && b.height > 0 && b.x >= 0 && b.y >= 0 &&
+    b.x + b.width <= width && b.y + b.height <= height, selector + ' 越界或不可见 ' + JSON.stringify(b));
+  return b;
+}
+
+async function checkLayout(page, viewport, mobile) {
+  const { width, height } = viewport;
+  const box = selector => viewportBox(page, viewport, selector);
   const hud = await box('#hud');
   assert(hud.y < height / 5);
   for (const selector of ['.hud-score', '#hud-rally', '#btn-camera', '#hud-mute-btn', '#hud-exit-btn']) await box(selector);
@@ -184,6 +187,27 @@ async function checkCameraModes(page, click, name, targetMode) {
   await checkCanvas(page);
   assert.deepEqual(errors, []);
   console.log(`✓ ${name} 4 机位切换（#btn-camera + setCameraMode: ${CAMERA_MODES.join(' → ')}），当前展示机位：${targetMode}`);
+}
+
+async function checkReplay(page, viewport, mobile) {
+  const overlay = page.locator('#replay-overlay');
+  assert.equal(await page.evaluate(() => window.__game.triggerReplayDemo()), true);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.equal(await page.evaluate(() => window.__game.isReplaying()), true);
+  assert(await overlay.isVisible(), '回放浮层未显示');
+  const text = await overlay.innerText();
+  assert.match(text, /REPLAY/);
+  assert.match(text, /km\/h/);
+  await viewportBox(page, viewport, '#replay-overlay');
+
+  if (mobile) await overlay.tap();
+  else await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => window.__game.isReplaying()), false);
+  assert(await overlay.isHidden(), '跳过后回放浮层仍可见');
+  const s = await state(page);
+  assert(s.phase === 'serve' && !s.shuttle.inFlight && s.rallyCount === 0, '跳过回放误触发发球');
+  assert.deepEqual(errors, []);
+  console.log(`✓ ${viewport.width}×${viewport.height} 精彩回放浮层、球速及${mobile ? '点击' : 'Escape'}跳过`);
 }
 
 async function rally(page, boxes) {
@@ -335,6 +359,7 @@ async function run(origin, name, viewport) {
     const boxes = await checkLayout(page, viewport, mobile);
     const targetCameraMode = mobile ? 'behind' : 'broadcast';
     await checkCameraModes(page, click, name, targetCameraMode);
+    await checkReplay(page, viewport, mobile);
     await rally(page, boxes);
     assert.equal(await page.locator('#home-screen:visible, #waiting-modal:visible, #result-screen:visible').count(), 0);
     assert.equal(await page.locator('#hud:visible, #game-canvas:visible, .shot-btn:visible').count(), 6);

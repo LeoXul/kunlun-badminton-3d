@@ -2245,3 +2245,160 @@ button { cursor: pointer; }
   #camera-mode-toast,
   .camera-mode-toast { transition: none; }
 }
+
+/* ==================================================================
+   v1.9 新增：BWF 电视转播风精彩回放浮层 / 390px 顶栏昵称间距优化
+   （极轻暗角框，左上角 HUD 下方安全区，不遮挡球场中心与操控区）
+   ================================================================== */
+
+/* -------- 回放浮层：轻暗角 + 内嵌细框，中心完全通透 -------- */
+#replay-overlay,
+.replay-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 49;
+  pointer-events: auto;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 48%, rgba(4, 14, 26, 0) 46%, rgba(3, 11, 20, 0.42) 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 0 64px rgba(2, 10, 20, 0.36);
+  animation: replay-overlay-in 0.24s ease-out;
+}
+#replay-overlay::before,
+.replay-overlay::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  pointer-events: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-top-color: rgba(255, 72, 72, 0.32);
+  border-bottom-color: rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+}
+@keyframes replay-overlay-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+.replay-top-left {
+  position: absolute;
+  top: calc(var(--safe-top) + 68px);
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  max-width: calc(100% - 20px);
+  pointer-events: none;
+}
+.replay-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 4px;
+  background: linear-gradient(115deg, rgba(168, 22, 34, 0.92), rgba(92, 12, 24, 0.88));
+  border: 1px solid rgba(255, 118, 118, 0.58);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38), 0 0 14px rgba(226, 42, 58, 0.28), inset 0 1px 0 rgba(255, 210, 210, 0.26);
+  backdrop-filter: blur(8px);
+}
+.replay-live-dot {
+  color: #ff4d4d;
+  font-size: 10px;
+  line-height: 1;
+  text-shadow: 0 0 8px rgba(255, 64, 64, 0.95);
+  animation: replay-pulse 0.9s ease-in-out infinite alternate;
+}
+@keyframes replay-pulse {
+  from { opacity: 0.38; transform: scale(0.82); text-shadow: 0 0 3px rgba(255, 64, 64, 0.5); }
+  to   { opacity: 1; transform: scale(1.18); text-shadow: 0 0 12px rgba(255, 96, 96, 1); }
+}
+.replay-badge-rate {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  line-height: 1.1;
+  white-space: nowrap;
+  color: #fff5f5;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+.replay-speed-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 4px;
+  border-left: 2px solid var(--amber-400);
+  border-top: 1px solid rgba(255, 209, 102, 0.26);
+  border-right: 1px solid rgba(120, 178, 210, 0.18);
+  border-bottom: 1px solid rgba(120, 178, 210, 0.18);
+  background: linear-gradient(100deg, rgba(8, 28, 46, 0.86), rgba(6, 20, 34, 0.72));
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #ffe6b0;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(8px);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+}
+.replay-skip-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--safe-bottom) + 12px);
+  transform: translateX(-50%);
+  pointer-events: none;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(6, 20, 34, 0.58);
+  border: 1px solid rgba(206, 226, 240, 0.22);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(6px);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: rgba(232, 244, 252, 0.84);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+/* -------- 390px 窄屏顶栏昵称与按钮间距：避免「羽刃玩家」省略号截断 -------- */
+@media (max-width: 420px) {
+  .hud { padding: 4px 5px; gap: 2px 3px; }
+  .hud-score,
+  .hud-side { gap: 2px; }
+  .hud-name { max-width: 44px; font-size: 11px; }
+  #hud-name-near { max-width: 52px; }
+  .hud-side strong { min-width: 1.8ch; font-size: 17px; }
+  .hud-actions { gap: 2px; }
+  .hud-icon-btn { width: 23px; height: 23px; font-size: 11px; }
+  #btn-camera,
+  .hud-camera-btn { height: 23px; padding: 0 4px; font-size: 9px; }
+  #btn-camera::before,
+  .hud-camera-btn::before { width: 3px; height: 3px; margin-right: 2px; }
+  .replay-top-left { top: calc(var(--safe-top) + 66px); left: 8px; gap: 4px; }
+  .replay-badge { padding: 3px 8px 3px 7px; }
+  .replay-badge-rate { font-size: 10px; letter-spacing: 0.1em; }
+  .replay-speed-tag { font-size: 11px; padding: 3px 8px; max-width: calc(100vw - 16px); }
+  .replay-skip-hint { bottom: calc(var(--safe-bottom) + 10px); padding: 4px 9px; font-size: 9.5px; letter-spacing: 0.02em; }
+  #replay-overlay::before,
+  .replay-overlay::before { inset: 6px; }
+}
+@media (max-width: 360px) {
+  .hud-name { max-width: 34px; }
+  #hud-name-near { max-width: 44px; }
+}
+@media (min-aspect-ratio: 85/100) and (min-width: 700px) {
+  .replay-top-left { top: calc(var(--safe-top) + 68px); left: max(12px, calc(50% - 298px)); }
+  .replay-skip-hint { bottom: calc(var(--safe-bottom) + 16px); padding: 6px 14px; font-size: 11px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #replay-overlay,
+  .replay-overlay,
+  .replay-live-dot { animation: none; }
+}

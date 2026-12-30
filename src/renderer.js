@@ -434,17 +434,18 @@ export function createRenderer(canvas) {
   let wasServing = false;
   let lastHitTime;
 
-  // 5. Real-Time Ground Landing Prediction Ring
+  // 5. Real-Time Ground Landing Prediction Ring (high-contrast cyan/amber reticle, distinct from green stamina ring)
   const landingGroup = new THREE.Group();
   landingGroup.visible = false;
-  landingGroup.position.y = 0.016;
+  landingGroup.position.y = 0.019;
+  landingGroup.renderOrder = 4;
 
   const landingFillTex = createLandingFillTexture();
   const landingFillMat = new THREE.MeshBasicMaterial({
     map: landingFillTex,
-    color: 0x86efac,
+    color: 0x06b6d4,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.34,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
@@ -455,32 +456,48 @@ export function createRenderer(canvas) {
   landingFillDisc.rotation.x = -Math.PI / 2;
   landingGroup.add(landingFillDisc);
 
+  // Dark contrast halo beneath outer ring so cyan/amber outlines pop on bright court lines and green floor.
+  const landingBackdropMat = new THREE.MeshBasicMaterial({
+    color: 0x030b14,
+    transparent: true,
+    opacity: 0.62,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const landingBackdropRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.415, 0.585, 44),
+    landingBackdropMat
+  );
+  landingBackdropRing.rotation.x = -Math.PI / 2;
+  landingBackdropRing.position.y = -0.001;
+  landingGroup.add(landingBackdropRing);
+
   // Only the fill glows. Keep the outlines legible against bright court reflections.
   const landingOuterMat = new THREE.MeshBasicMaterial({
-    color: 0xf8fafc,
+    color: 0x22d3ee,
     transparent: true,
-    opacity: 0.92,
+    opacity: 0.96,
     side: THREE.DoubleSide,
     toneMapped: false,
     depthWrite: false,
   });
   const landingOuterRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.45, 0.54, 40),
+    new THREE.RingGeometry(0.45, 0.545, 44),
     landingOuterMat
   );
   landingOuterRing.rotation.x = -Math.PI / 2;
   landingGroup.add(landingOuterRing);
 
   const landingInnerMat = new THREE.MeshBasicMaterial({
-    color: 0x86efac,
+    color: 0x67e8f9,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.9,
     side: THREE.DoubleSide,
     toneMapped: false,
     depthWrite: false,
   });
   const landingInnerRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.24, 0.31, 36),
+    new THREE.RingGeometry(0.24, 0.315, 36),
     landingInnerMat
   );
   landingInnerRing.rotation.x = -Math.PI / 2;
@@ -491,7 +508,7 @@ export function createRenderer(canvas) {
   const tickGroup = new THREE.Group();
   tickGroup.position.y = 0.004;
   const tickMat = new THREE.MeshBasicMaterial({
-    color: 0xfde047,
+    color: 0x38bdf8,
     transparent: true,
     opacity: 0,
     toneMapped: false,
@@ -499,9 +516,9 @@ export function createRenderer(canvas) {
     depthWrite: false,
   });
   for (let i = 0; i < 4; i++) {
-    const tick = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.055), tickMat);
+    const tick = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.06), tickMat);
     const angle = (i * Math.PI) / 2;
-    tick.position.set(Math.cos(angle) * 0.62, 0, Math.sin(angle) * 0.62);
+    tick.position.set(Math.cos(angle) * 0.63, 0, Math.sin(angle) * 0.63);
     tick.rotation.x = -Math.PI / 2;
     tick.rotation.z = -angle;
     tickGroup.add(tick);
@@ -563,6 +580,113 @@ export function createRenderer(canvas) {
     return dt * (1 - 0.7 * air);
   }
 
+  // Cinematic broadcast close-up camera state for slow-motion highlight replays
+  const replayCam = {
+    active: false,
+    sideSign: 1,
+    hitterSign: 1,
+    shotType: 'smash',
+    elapsed: 0,
+    lastProgress: 0,
+    highlightRef: null,
+    lastReplay: null,
+    exitElapsed: CAMERA_TRANSITION,
+    exitDuration: CAMERA_TRANSITION,
+    hitPos: new THREE.Vector3(0, 1.8, 2.2),
+    pos: new THREE.Vector3(5.2, 1.75, 2.6),
+    lookAt: new THREE.Vector3(0, 1.5, 0),
+    targetPos: new THREE.Vector3(),
+    targetLookAt: new THREE.Vector3(),
+    shuttleTmp: new THREE.Vector3(),
+    fov: 34,
+  };
+
+  function resolveReplayHitPos(replay, frameState, out) {
+    const raw = replay?.highlight?.hitPos || replay?.hitPos || frameState?.shuttle?.pos;
+    const side = replay?.highlight?.side || replay?.side;
+    const fallbackZ = side === 'far' ? -2.2 : 2.2;
+    const x = Number.isFinite(Number(raw?.x)) ? THREE.MathUtils.clamp(Number(raw.x), -3.5, 3.5) : 0;
+    const y = Number.isFinite(Number(raw?.y)) ? THREE.MathUtils.clamp(Number(raw.y), 0.45, 3.8) : 1.8;
+    const z = Number.isFinite(Number(raw?.z)) ? THREE.MathUtils.clamp(Number(raw.z), -6.6, 6.6) : fallbackZ;
+    return out.set(x, y, z);
+  }
+
+  function resolveReplayProgress(replay) {
+    if (Number.isFinite(Number(replay?.progress))) {
+      return THREE.MathUtils.clamp(Number(replay.progress), 0, 1);
+    }
+    const elapsed = Number(replay?.elapsed);
+    const duration = Number(replay?.duration);
+    if (Number.isFinite(elapsed) && Number.isFinite(duration) && duration > 0) {
+      return THREE.MathUtils.clamp(elapsed / duration, 0, 1);
+    }
+    return THREE.MathUtils.clamp(replayCam.elapsed / 2.2, 0, 1);
+  }
+
+  function initReplayClip(replay, frameState, resetPose) {
+    resolveReplayHitPos(replay, frameState, replayCam.hitPos);
+    const side = replay?.highlight?.side || replay?.side || (replayCam.hitPos.z < 0 ? 'far' : 'near');
+    replayCam.hitterSign = side === 'far' ? -1 : 1;
+    // Choose the opposite sideline when off-center for safe viewing distance, or the open forehand side near center.
+    replayCam.sideSign = Math.abs(replayCam.hitPos.x) > 0.45
+      ? (replayCam.hitPos.x > 0 ? -1 : 1)
+      : (side === 'far' ? -1 : 1);
+    replayCam.shotType = String(replay?.highlight?.shotType || replay?.highlight?.reason || 'smash').toLowerCase();
+    replayCam.highlightRef = replay?.highlight || null;
+    replayCam.elapsed = 0;
+    replayCam.lastProgress = resolveReplayProgress(replay);
+    if (resetPose) {
+      replayCam.pos.copy(camera.position);
+      replayCam.lookAt.copy(camState.currentLookAt);
+      replayCam.fov = camera.fov;
+    }
+  }
+
+  function clampSafeReplayPos(pos, sideSign) {
+    // Never clip floor (keep at least 1.4m above court surface).
+    if (pos.y < 1.4) pos.y = 1.4;
+    // Never clip net (|x| <= 3.05, z = 0, y <= 1.55) or umpire/service chairs (x = ±3.84, z = 0).
+    if (Math.abs(pos.z) < 0.9 && Math.abs(pos.x) < 4.7) {
+      if (pos.y < 2.15) {
+        pos.x = sideSign * Math.max(4.75, Math.abs(pos.x));
+      }
+    }
+    // Keep longitudinal bounds inside the arena bowl.
+    pos.z = THREE.MathUtils.clamp(pos.z, -7.8, 7.8);
+  }
+
+  function beginReplay(replay, frameState) {
+    replayCam.active = true;
+    replayCam.lastReplay = replay;
+    replayCam.exitElapsed = replayCam.exitDuration;
+    transition = null;
+    holdRemaining = 0;
+    captureHit = false;
+    initReplayClip(replay, frameState, true);
+  }
+
+  function endReplay() {
+    if (!replayCam.active) return;
+    replayCam.active = false;
+    replayCam.lastReplay = null;
+    replayCam.highlightRef = null;
+    camState.basePos.copy(replayCam.pos);
+    camState.baseLookAt.copy(replayCam.lookAt);
+    camState.fov = replayCam.fov;
+    camState.trackX = 0;
+    camState.zoomDegrees = 0;
+    camState.pulseZoom = 0;
+    replayCam.exitElapsed = 0;
+    replayCam.exitDuration = CAMERA_TRANSITION;
+    transition = {
+      elapsed: 0,
+      position: replayCam.pos.clone(),
+      lookAt: replayCam.lookAt.clone(),
+      fov: replayCam.fov,
+      target: cameraProfile(camState.cameraMode, camState.aspect),
+    };
+  }
+
   // Keep the unshaken pose separate so rapid cuts never bake in a hit or zoom.
   let transition = null;
   function getCameraMode() {
@@ -573,13 +697,15 @@ export function createRenderer(canvas) {
     const next = CAMERA_MODES.includes(mode) ? mode : 'behind';
     if (next !== camState.cameraMode) {
       camState.cameraMode = next;
-      transition = {
-        elapsed: 0,
-        position: camState.basePos.clone(),
-        lookAt: camState.baseLookAt.clone(),
-        fov: camState.fov,
-        target: cameraProfile(next, camState.aspect),
-      };
+      if (!replayCam.active) {
+        transition = {
+          elapsed: 0,
+          position: camState.basePos.clone(),
+          lookAt: camState.baseLookAt.clone(),
+          fov: camState.fov,
+          target: cameraProfile(next, camState.aspect),
+        };
+      }
     }
     return next;
   }
@@ -597,8 +723,12 @@ export function createRenderer(canvas) {
     const ease = 1 - Math.pow(1 - t, 3);
     const { position, lookAt, fov, target } = transition;
     const to = target.position;
-    // Orbit around the court instead of cutting across a baseline corner.
-    const angle = THREE.MathUtils.lerp(Math.atan2(position.x, position.z), Math.atan2(to.x, to.z), ease);
+    // Orbit around the court along the shortest angular arc instead of cutting across a baseline corner or net.
+    const fromAngle = Math.atan2(position.x, position.z);
+    let deltaAngle = Math.atan2(to.x, to.z) - fromAngle;
+    if (deltaAngle > Math.PI) deltaAngle -= Math.PI * 2;
+    else if (deltaAngle < -Math.PI) deltaAngle += Math.PI * 2;
+    const angle = fromAngle + deltaAngle * ease;
     const radius = THREE.MathUtils.lerp(Math.hypot(position.x, position.z), Math.hypot(to.x, to.z), ease);
     camState.basePos.set(radius * Math.sin(angle), THREE.MathUtils.lerp(position.y, to.y, ease),
       radius * Math.cos(angle));
@@ -645,17 +775,29 @@ export function createRenderer(canvas) {
 
   function updateLens() {
     camera.updateMatrixWorld();
-    let minTan = Math.max(requiredTan(courtBounds), requiredTan(netBounds),
-      playerTan(nearPlayerMesh), playerTan(farPlayerMesh));
-    if (shuttleMesh.group.visible) {
-      const pos = shuttleMesh.group.position;
-      subjectBounds.set(pos, pos).expandByScalar(0.12);
-      minTan = Math.max(minTan, requiredTan(subjectBounds));
+    let fov;
+    if (replayCam.active) {
+      // Telephoto broadcast close-up during replay: bypass full-court wide-angle expansion.
+      fov = THREE.MathUtils.clamp(replayCam.fov, 24, 58);
+    } else {
+      let minTan = Math.max(requiredTan(courtBounds), requiredTan(netBounds),
+        playerTan(nearPlayerMesh), playerTan(farPlayerMesh));
+      if (shuttleMesh.group.visible) {
+        const pos = shuttleMesh.group.position;
+        subjectBounds.set(pos, pos).expandByScalar(0.12);
+        minTan = Math.max(minTan, requiredTan(subjectBounds));
+      }
+      const zoom = Math.max(camState.zoomDegrees, push * 3.2) + camState.pulseZoom;
+      const normalFov = Math.max(camState.fov - zoom, THREE.MathUtils.radToDeg(2 * Math.atan(minTan / 0.975)));
+      if (replayCam.exitElapsed < replayCam.exitDuration) {
+        const exitT = THREE.MathUtils.smoothstep(replayCam.exitElapsed / replayCam.exitDuration, 0, 1);
+        fov = THREE.MathUtils.lerp(camState.fov, normalFov, exitT);
+      } else {
+        fov = normalFov;
+      }
     }
-    const zoom = Math.max(camState.zoomDegrees, push * 3.2) + camState.pulseZoom;
-    const fov = Math.max(camState.fov - zoom, THREE.MathUtils.radToDeg(2 * Math.atan(minTan / 0.975)));
-    // On the way to the portrait side view, clear the pillars at x = 13.7 m.
-    const near = Math.max(0.1, (camera.position.x - 12) * 1.25);
+    // On the way to the portrait side view, clear the pillars at x = ±13.7 m.
+    const near = Math.max(0.1, (Math.abs(camera.position.x) - 12) * 1.25);
     if (camera.fov !== fov || camera.aspect !== camState.aspect || camera.near !== near) {
       camera.near = near;
       camera.fov = fov;
@@ -812,7 +954,7 @@ export function createRenderer(canvas) {
     }
 
     landingGroup.visible = true;
-    landingGroup.position.set(landing.x, 0.016, landing.z);
+    landingGroup.position.set(landing.x, 0.019, landing.z);
 
     const timeLeft = Math.max(0, Number(landing.time) || 0);
     const isParry = Boolean(hitWindow && hitWindow.isParryWindow);
@@ -820,68 +962,174 @@ export function createRenderer(canvas) {
     const canHit = Boolean(hitWindow && hitWindow.canHit);
     const isOut = landing.inBounds === false;
 
+    let outerScale = 1.0;
     if (isParry) {
-      const pulse = 1 + Math.sin(elapsedTime * 22) * 0.14;
-      landingOuterMat.color.setHex(0x22d3ee);
-      landingOuterMat.opacity = 0.98;
-      landingInnerMat.color.setHex(0xc084fc);
-      landingInnerMat.opacity = 0.95;
-      landingFillMat.color.setHex(0x38bdf8);
-      landingFillMat.opacity = 0.56;
-      landingOuterRing.scale.setScalar(pulse * 1.12);
+      outerScale = (1 + Math.sin(elapsedTime * 22) * 0.13) * 1.12;
+      landingBackdropMat.color.setHex(0x050816);
+      landingBackdropMat.opacity = 0.78;
+      landingOuterMat.color.setHex(0x00f5ff);
+      landingOuterMat.opacity = 1.0;
+      landingInnerMat.color.setHex(0xe879f9);
+      landingInnerMat.opacity = 0.96;
+      landingFillMat.color.setHex(0x22d3ee);
+      landingFillMat.opacity = 0.54;
       tickMat.color.setHex(0x67e8f9);
-      tickMat.opacity = 0.95;
+      tickMat.opacity = 0.98;
       tickGroup.rotation.y = elapsedTime * 5.2;
     } else if (isPerfect) {
-      const pulse = 1 + Math.sin(elapsedTime * 16) * 0.13;
-      landingOuterMat.color.setHex(0xfacc15);
-      landingOuterMat.opacity = 0.98;
-      landingInnerMat.color.setHex(0xfef08a);
-      landingInnerMat.opacity = 0.94;
+      outerScale = (1 + Math.sin(elapsedTime * 16) * 0.12) * 1.08;
+      landingBackdropMat.color.setHex(0x140a02);
+      landingBackdropMat.opacity = 0.76;
+      landingOuterMat.color.setHex(0xfbbf24);
+      landingOuterMat.opacity = 1.0;
+      landingInnerMat.color.setHex(0xfef3c7);
+      landingInnerMat.opacity = 0.96;
       landingFillMat.color.setHex(0xf59e0b);
-      landingFillMat.opacity = 0.52;
-      landingOuterRing.scale.setScalar(pulse * 1.08);
+      landingFillMat.opacity = 0.5;
       tickMat.color.setHex(0xfde047);
-      tickMat.opacity = 0.92;
+      tickMat.opacity = 0.96;
       tickGroup.rotation.y = -elapsedTime * 3.4;
     } else if (canHit) {
-      const pulse = 1 + Math.sin(elapsedTime * 10) * 0.06;
-      landingOuterMat.color.setHex(0x34d399);
-      landingOuterMat.opacity = 0.9;
-      landingInnerMat.color.setHex(0xa7f3d0);
-      landingInnerMat.opacity = 0.85;
-      landingFillMat.color.setHex(0x10b981);
+      outerScale = 1 + Math.sin(elapsedTime * 10) * 0.06;
+      landingBackdropMat.color.setHex(0x03101c);
+      landingBackdropMat.opacity = 0.72;
+      landingOuterMat.color.setHex(0x38bdf8);
+      landingOuterMat.opacity = 0.98;
+      landingInnerMat.color.setHex(0xe0f2fe);
+      landingInnerMat.opacity = 0.92;
+      landingFillMat.color.setHex(0x0ea5e9);
       landingFillMat.opacity = 0.36;
-      landingOuterRing.scale.setScalar(pulse);
-      tickMat.opacity = 0.35;
-      tickMat.color.setHex(0x6ee7b7);
-      tickGroup.rotation.y = elapsedTime * 1.4;
+      tickMat.opacity = 0.76;
+      tickMat.color.setHex(0x7dd3fc);
+      tickGroup.rotation.y = elapsedTime * 1.6;
     } else if (isOut) {
-      landingOuterMat.color.setHex(0xf87171);
-      landingOuterMat.opacity = 0.62;
-      landingInnerMat.color.setHex(0xfca5a5);
-      landingInnerMat.opacity = 0.52;
-      landingFillMat.color.setHex(0xef4444);
-      landingFillMat.opacity = 0.22;
-      landingOuterRing.scale.setScalar(0.96);
+      outerScale = 0.96;
+      landingBackdropMat.color.setHex(0x160408);
+      landingBackdropMat.opacity = 0.55;
+      landingOuterMat.color.setHex(0xf43f5e);
+      landingOuterMat.opacity = 0.78;
+      landingInnerMat.color.setHex(0xfda4af);
+      landingInnerMat.opacity = 0.65;
+      landingFillMat.color.setHex(0xe11d48);
+      landingFillMat.opacity = 0.24;
       tickMat.opacity = 0;
     } else {
-      landingOuterMat.color.setHex(0xe2f8ef);
-      landingOuterMat.opacity = 0.78;
-      landingInnerMat.color.setHex(0x86efac);
-      landingInnerMat.opacity = 0.72;
-      landingFillMat.color.setHex(0x4ade80);
+      // High-contrast electric cyan/amber reticle that stays clearly distinct from green court & emerald foot stamina ring.
+      landingBackdropMat.color.setHex(0x030c16);
+      landingBackdropMat.opacity = 0.64;
+      landingOuterMat.color.setHex(0x22d3ee);
+      landingOuterMat.opacity = 0.94;
+      landingInnerMat.color.setHex(0xfcd34d);
+      landingInnerMat.opacity = 0.86;
+      landingFillMat.color.setHex(0x06b6d4);
       landingFillMat.opacity = 0.26;
-      landingOuterRing.scale.setScalar(1.0);
-      tickMat.opacity = 0;
+      tickMat.color.setHex(0x67e8f9);
+      tickMat.opacity = 0.42;
+      tickGroup.rotation.y = elapsedTime * 0.8;
     }
+
+    landingOuterRing.scale.setScalar(outerScale);
+    landingBackdropRing.scale.setScalar(outerScale);
 
     // Inner converging timing ring shrinks smoothly as landing time approaches 0
     const converge = Math.max(0.28, Math.min(1.55, 0.28 + timeLeft * 1.05));
     landingInnerRing.scale.setScalar(converge);
   }
 
+  function updateReplayCamera(frameState, dt) {
+    const replay = frameState.replay || replayCam.lastReplay;
+    const slowScale = Number(replay?.slowScale);
+    const camDt = dt > 0 && Number.isFinite(slowScale) && slowScale > 0.05 && slowScale < 0.99
+      ? THREE.MathUtils.clamp(dt / slowScale, dt, 0.05)
+      : dt;
+    replayCam.elapsed += camDt;
+    const progress = resolveReplayProgress(replay);
+    replayCam.lastProgress = progress;
+
+    if (replay?.highlight?.hitPos || replay?.hitPos) {
+      resolveReplayHitPos(replay, frameState, replayCam.hitPos);
+    }
+
+    const smoothP = progress * progress * (3 - 2 * progress);
+    const glide = 0.35 * progress + 0.65 * smoothP;
+    const portrait = camState.mode === 'portrait';
+    const shot = replayCam.shotType;
+
+    // Sideline safe zone: |x| in [4.85, 5.95] clears net posts (±3.05), umpire chairs (±3.84), and barriers (±6.45).
+    const baseLateral = portrait ? 5.55 : 5.1;
+    const radialArc = Math.sin(glide * Math.PI) * 0.35;
+    const targetX = replayCam.sideSign * THREE.MathUtils.clamp(baseLateral + radialArc, 4.85, 5.95);
+
+    // Low broadcast close-up height in [1.42, 2.08] m with a gentle jib rise.
+    let minH = 1.5;
+    let maxH = 1.98;
+    if (shot === 'dive_save' || shot === 'parry') {
+      minH = 1.44;
+      maxH = 1.72;
+    } else if (shot === 'net_kill') {
+      minH = 1.66;
+      maxH = 1.96;
+    } else if (shot === 'blade_burst') {
+      minH = 1.48;
+      maxH = 2.06;
+    }
+    const targetY = THREE.MathUtils.clamp(THREE.MathUtils.lerp(minH, maxH, glide), 1.42, 2.08);
+
+    // Slow lateral dolly track along the sideline following the shot's travel across the court.
+    const zStart = THREE.MathUtils.clamp(replayCam.hitPos.z + replayCam.hitterSign * 2.1, -6.5, 6.5);
+    const zEnd = THREE.MathUtils.clamp(replayCam.hitPos.z - replayCam.hitterSign * 2.4, -6.5, 6.5);
+    const targetZ = THREE.MathUtils.lerp(zStart, zEnd, glide);
+    replayCam.targetPos.set(targetX, targetY, targetZ);
+
+    // LookAt smoothly interpolates between hit point and live shuttlecock position.
+    replayCam.targetLookAt.set(
+      replayCam.hitPos.x,
+      THREE.MathUtils.clamp(replayCam.hitPos.y, 0.75, 2.6),
+      replayCam.hitPos.z
+    );
+    const ball = frameState.shuttle?.pos;
+    if (ball && Number.isFinite(Number(ball.x)) && Number.isFinite(Number(ball.z))) {
+      replayCam.shuttleTmp.set(
+        THREE.MathUtils.clamp(Number(ball.x), -4.2, 4.2),
+        THREE.MathUtils.clamp(Number(ball.y) || 1.2, 0.45, 3.8),
+        THREE.MathUtils.clamp(Number(ball.z), -7.2, 7.2)
+      );
+      const shuttleWeight = 0.52 + 0.26 * glide;
+      replayCam.targetLookAt.lerp(replayCam.shuttleTmp, shuttleWeight);
+    }
+    if (replayCam.targetLookAt.y < 0.55) replayCam.targetLookAt.y = 0.55;
+
+    // Slightly narrow FOV for broadcast telephoto feel, with subtle drama peak mid-clip.
+    const dramaZoom = Math.sin(progress * Math.PI) * 2.0;
+    const targetFov = portrait
+      ? 42 + THREE.MathUtils.clamp((0.5 - camState.aspect) * 14, 0, 5) - dramaZoom
+      : 32 + Math.max(0, 1.35 - camState.aspect) * 4.5 - dramaZoom;
+
+    const posAlpha = camDt > 0 ? 1 - Math.exp(-camDt * 6.5) : 0;
+    const lookAlpha = camDt > 0 ? 1 - Math.exp(-camDt * 8.5) : 0;
+    const fovAlpha = camDt > 0 ? 1 - Math.exp(-camDt * 6.0) : 0;
+    replayCam.pos.lerp(replayCam.targetPos, posAlpha);
+    clampSafeReplayPos(replayCam.pos, replayCam.sideSign);
+    replayCam.lookAt.lerp(replayCam.targetLookAt, lookAlpha);
+    replayCam.fov = THREE.MathUtils.lerp(replayCam.fov, targetFov, fovAlpha);
+
+    camState.currentPos.copy(replayCam.pos);
+    camState.currentLookAt.copy(replayCam.lookAt);
+    camera.position.copy(replayCam.pos);
+    camera.lookAt(replayCam.lookAt);
+    updateLens();
+  }
+
   function updateCamera(frameState, dt) {
+    if (replayCam.active) {
+      updateReplayCamera(frameState, dt);
+      return;
+    }
+
+    if (replayCam.exitElapsed < replayCam.exitDuration) {
+      replayCam.exitElapsed = Math.min(replayCam.exitDuration, replayCam.exitElapsed + dt);
+    }
+
     // Ease the lens offset and burst impact pulse separately so resizing preserves zoom.
     const delta = camState.targetZoomDegrees - camState.zoomDegrees;
     if (delta !== 0) {
@@ -972,16 +1220,39 @@ export function createRenderer(canvas) {
     if (disposed) return;
     const rawDt = Number(frameState.dt);
     const dt = Number.isFinite(rawDt) ? THREE.MathUtils.clamp(rawDt, 0, 0.05) : 1 / 60;
-    advanceCamera(Number.isFinite(rawDt) ? Math.max(0, rawDt) : dt);
-    // 先呈现击球帧。若外层已暂停绘制，实际经过的时间也计入这 45ms。
-    if (captureHit) {
-      captureHit = false;
-      holdUntil = performance.now() + HIT_STOP_MS;
-      holdRemaining = HIT_STOP_MS;
-    } else if (holdRemaining > 0) {
-      holdRemaining -= dt * 1000;
-      if (holdRemaining > 0 && performance.now() < holdUntil) return;
-      holdRemaining = 0;
+    const replay = frameState.replay;
+    const replayActive = Boolean(replay && replay.active);
+    vfx.setReplayMode?.(replayActive);
+
+    if (replayActive) {
+      if (!replayCam.active) {
+        beginReplay(replay, frameState);
+      } else {
+        replayCam.lastReplay = replay;
+        const nextProgress = resolveReplayProgress(replay);
+        if (
+          (replay.highlight && replay.highlight !== replayCam.highlightRef) ||
+          (nextProgress < 0.12 && replayCam.lastProgress > 0.5)
+        ) {
+          initReplayClip(replay, frameState, false);
+        }
+      }
+    } else if (replayCam.active) {
+      endReplay();
+    }
+
+    if (!replayCam.active) {
+      advanceCamera(Number.isFinite(rawDt) ? Math.max(0, rawDt) : dt);
+      // 先呈现击球帧。若外层已暂停绘制，实际经过的时间也计入这 45ms。
+      if (captureHit) {
+        captureHit = false;
+        holdUntil = performance.now() + HIT_STOP_MS;
+        holdRemaining = HIT_STOP_MS;
+      } else if (holdRemaining > 0) {
+        holdRemaining -= dt * 1000;
+        if (holdRemaining > 0 && performance.now() < holdUntil) return;
+        holdRemaining = 0;
+      }
     }
     elapsedTime += dt;
     const actionDt = updateBurst(dt);
@@ -1082,6 +1353,7 @@ export function createRenderer(canvas) {
     return {
       mode: camState.mode,
       cameraMode: camState.cameraMode,
+      replaying: replayCam.active,
       aspect: camState.aspect,
       fov: camera.fov,
       width: camState.width,

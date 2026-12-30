@@ -44,7 +44,9 @@ function onehandShot(dx, dy) {
   return Math.abs(dx) > 32 ? 'drive' : null;
 }
 
-export function createControls({ canvas, onShot, onServe, settings, onCameraCycle, onCameraSelect } = {}) {
+export function createControls({
+  canvas, onShot, onServe, settings, onCameraCycle, onCameraSelect, onSkipReplay, isReplaying
+} = {}) {
   const host = (canvas && canvas.parentElement) || document.body;
   const root = document.createElement('div');
   root.className = 'touch-layer';
@@ -449,6 +451,20 @@ export function createControls({ canvas, onShot, onServe, settings, onCameraCycl
       el.tagName === 'SELECT' || el.isContentEditable);
   }
 
+  function skipReplay(e) {
+    if (!isReplaying?.()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    resetPointers();
+    onSkipReplay?.();
+  }
+
+  function onReplayKeyDown(e) {
+    if (e.code === 'Space' || e.key === ' ' || e.code === 'Escape' || e.key === 'Escape') {
+      skipReplay(e);
+    }
+  }
+
   function onKeyDown(e) {
     if (!visible || isTextInputFocused()) return;
     if (e.repeat) return;
@@ -510,6 +526,11 @@ export function createControls({ canvas, onShot, onServe, settings, onCameraCycl
   swipeZone.addEventListener('pointerup', onSwipeUp);
   swipeZone.addEventListener('pointercancel', onSwipeUp);
   swipeZone.addEventListener('lostpointercapture', onSwipeUp);
+  // 捕获阶段先于弹窗和画布上方的触控区处理回放输入。
+  window.addEventListener('keydown', onReplayKeyDown, true);
+  root.addEventListener('pointerdown', skipReplay, true);
+  canvas?.addEventListener('pointerdown', skipReplay, true);
+  canvas?.addEventListener('click', skipReplay, true);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur);
@@ -572,6 +593,10 @@ export function createControls({ canvas, onShot, onServe, settings, onCameraCycl
       swipeZone.removeEventListener('pointerup', onSwipeUp);
       swipeZone.removeEventListener('pointercancel', onSwipeUp);
       swipeZone.removeEventListener('lostpointercapture', onSwipeUp);
+      window.removeEventListener('keydown', onReplayKeyDown, true);
+      root.removeEventListener('pointerdown', skipReplay, true);
+      canvas?.removeEventListener('pointerdown', skipReplay, true);
+      canvas?.removeEventListener('click', skipReplay, true);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);

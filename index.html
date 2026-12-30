@@ -91,6 +91,18 @@
       </div>
     </div>
 
+    <!-- v1.9 赛事转播风精彩回放浮层（默认隐藏，点击任意处跳过） -->
+    <div id="replay-overlay" class="replay-overlay" hidden role="status" aria-live="polite" aria-label="精彩回放">
+      <div class="replay-top-left">
+        <div class="replay-badge">
+          <span class="replay-live-dot" aria-hidden="true">●</span>
+          <span id="replay-badge-rate" class="replay-badge-rate">REPLAY · 0.35x</span>
+        </div>
+        <div id="replay-speed-tag" class="replay-speed-tag" hidden>348 km/h · SMASH 重杀</div>
+      </div>
+      <div id="replay-skip-hint" class="replay-skip-hint">点击屏幕 / SPACE 跳过</div>
+    </div>
+
     <!-- 首页 -->
     <section id="home-screen" class="screen home-screen">
       <div class="home-glow" aria-hidden="true"></div>
@@ -272,6 +284,7 @@
           <label class="setting-toggle"><span>智能走位微吸附</span><input id="setting-soft-assist" type="checkbox" checked></label>
           <label class="setting-toggle"><span>手机震动反馈</span><input id="setting-haptics" type="checkbox" checked></label>
           <label class="setting-toggle"><span>球馆氛围音乐 (BGM)</span><input id="setting-bgm" type="checkbox" checked></label>
+          <label class="setting-toggle"><span>自动精彩回放</span><input id="setting-auto-replay" type="checkbox" checked></label>
         </div>
 
         <button id="replay-tutorial-btn" class="btn btn-ghost btn-block" type="button">重看 15 秒新手引导</button>

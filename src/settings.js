@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   courtTheme: 'open',
   cameraMode: 'behind',
   bgmEnabled: true,
+  autoReplay: true,
   tutorialSeen: false
 });
 
@@ -58,6 +59,9 @@ function normalizeSettings(raw) {
     bgmEnabled: typeof source.bgmEnabled === 'boolean'
       ? source.bgmEnabled
       : DEFAULT_SETTINGS.bgmEnabled,
+    autoReplay: typeof source.autoReplay === 'boolean'
+      ? source.autoReplay
+      : DEFAULT_SETTINGS.autoReplay,
     tutorialSeen: typeof source.tutorialSeen === 'boolean'
       ? source.tutorialSeen
       : DEFAULT_SETTINGS.tutorialSeen

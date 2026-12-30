@@ -24,6 +24,7 @@ import { createAudio } from './audio.js';
 import { createNetClient, getRoomFromUrl, buildRoomInviteUrl, getSpectateFromUrl, buildSpectateUrl } from './net.js';
 import { createUI } from './ui.js';
 import { CAMERA_MODES, loadSettings, saveSettings } from './settings.js';
+import { createReplayBuffer, createReplayController, shouldTriggerHighlight, speedMpsToKmh } from './replay.js';
 import {
   TOURNAMENT_ROUNDS, getRankForPoints, getDailySeed, getCharacterById, getRacketById,
   getCombinedLoadoutStats, loadProfile, setLoadout, recordMatchResult
@@ -53,6 +54,7 @@ const ui = createUI({
   },
   onEmote: sendEmote,
   onReplayTutorial: replayTutorial,
+  onSkipReplay: stopReplay,
   onSkipTutorial: finishTutorial,
   onLoadoutChange: selectLoadout,
   onStartTournament: startTournament,
@@ -125,6 +127,24 @@ let tutorial = null;
 let lastSqueakMs = -Infinity;
 let lastFastMove = null;
 
+const REPLAY_FPS = 60;
+const REPLAY_HISTORY_SEC = 3;
+const replayBuffer = createReplayBuffer({ fps: REPLAY_FPS, durationSec: REPLAY_HISTORY_SEC });
+const replayCtrl = createReplayController(replayBuffer);
+const replaySnapshot = { near: {}, far: {}, shuttle: {} };
+const replaySwings = { near: null, far: null };
+// 与 player_mesh 的动画时长一致。静止球员和联机对手的 swingTimer 不会逐帧更新。
+const SWING_SECONDS = {
+  jump_smash: 0.68, net_kill: 0.36, dive_save: 0.76, burst: 0.82,
+  drive: 0.32, serve: 0.4, clear: 0.44
+};
+let replayAccumulator = 0;
+let replayTime = 0;
+let netVib = 0;
+let lastWinningHit = null;
+let lastReplayFrameTime = 0;
+let afterReplay = null;
+
 function isNetworkMatch() {
   return mode === 'online' || mode === 'spectator';
 }
@@ -183,6 +203,7 @@ function selectLoadout(characterId, racketId) {
 }
 
 function resetRally() {
+  resetReplayHistory();
   // 物理层换发保留装备和能量；特训无局间休息，体力也连续计算。
   const nearStamina = nearPlayer.stamina;
   const farStamina = farPlayer.stamina;
@@ -311,6 +332,7 @@ function updateTutorial(hit = false) {
 function updateNetworkPause() {
   const paused = reconnecting || peerReconnecting;
   if (paused) {
+    stopReplay();
     bufferedShot = null;
     clearServeTimer();
     ui.hideEmotePicker?.();
@@ -437,6 +459,7 @@ function ensureNet() {
     onPeerPos: receivePosition,
     onPeerHit: (data) => {
       if (!isNetworkMatch() || resultRecorded) return;
+      if (replayCtrl.isActive()) stopReplay();
       const hit = data.hit || data;
       const side = mode === 'spectator' && (data.side ?? hit.side) === 'near' ? 'near' : 'far';
       applyRemoteHit(hit, side);
@@ -472,6 +495,121 @@ function effectQuality(shotType, quality) {
   return quality;
 }
 
+function resetReplayHistory() {
+  replayBuffer.reset();
+  replayTime = replayAccumulator = netVib = 0;
+  lastWinningHit = null;
+  replaySwings.near = replaySwings.far = null;
+}
+
+function recordReplayHit(side, shotType, quality, actionType, pos, speedMps) {
+  const isBladeBurst = quality === 'burst' || shotType === 'burst';
+  const isParry = quality === 'parry';
+  const isDiveSave = actionType === 'dive_save' || shotType === 'dive_save';
+  const isNetKill = actionType === 'net_kill' || shotType === 'net_kill';
+  const shot = isBladeBurst ? 'blade_burst' : isDiveSave ? 'dive_save' : isNetKill ? 'net_kill' : shotType;
+  const action = isParry ? 'dive_save' : actionType === 'normal' ? shotType : actionType;
+  replaySwings[side] = { action, start: replayTime, duration: SWING_SECONDS[action] ?? 0.38 };
+  lastWinningHit = {
+    type: 'hit', side, shotType: shot, quality: isBladeBurst ? 'blade_burst' : quality,
+    pos: { ...pos }, speedMps, speedKmh: speedMpsToKmh(speedMps, isParry ? 'parry' : shot),
+    isParry, isBladeBurst, isDiveSave, isNetKill
+  };
+  // 直接采样触拍瞬间，保留首个物理步衰减前的速度和位置。
+  pushReplayFrame(lastWinningHit);
+}
+
+function samplePlayer(out, player) {
+  const swing = replaySwings[player.side];
+  const progress = swing ? (replayTime - swing.start) / swing.duration : 1;
+  out.x = player.x;
+  out.z = player.z;
+  out.vx = player.vx;
+  out.vz = player.vz;
+  out.facing = player.facing;
+  out.action = progress < 1 ? swing.action : Math.hypot(player.vx, player.vz) > 0.1 ? 'run' : 'idle';
+  out.swingProgress = progress < 1 ? progress : 0;
+  out.stamina = player.stamina;
+  out.energy = player.energy;
+}
+
+function pushReplayFrame(event = null) {
+  replayAccumulator = 0;
+  replaySnapshot.t = replayTime;
+  samplePlayer(replaySnapshot.near, nearPlayer);
+  samplePlayer(replaySnapshot.far, farPlayer);
+  const ball = replaySnapshot.shuttle;
+  ball.x = shuttle.pos.x;
+  ball.y = shuttle.pos.y;
+  ball.z = shuttle.pos.z;
+  ball.vx = shuttle.vel.x;
+  ball.vy = shuttle.vel.y;
+  ball.vz = shuttle.vel.z;
+  ball.active = true;
+  ball.inPlay = shuttle.inFlight;
+  ball.shotType = lastWinningHit?.shotType ?? shuttle.shotType;
+  ball.quality = lastWinningHit?.quality ?? shuttle.quality;
+  replaySnapshot.netVib = netVib;
+  replaySnapshot.event = event;
+  replayBuffer.pushFrame(replaySnapshot);
+}
+
+function showReplay() {
+  const { highlight, slowScale } = replayCtrl.getInfo();
+  lastReplayFrameTime = performance.now();
+  bufferedShot = null;
+  captureImpact = false;
+  holdFrameUntil = 0;
+  ui.showReplayOverlay({ ...highlight, slowScale });
+}
+
+function triggerReplayDemo() {
+  if (replayCtrl.isActive()) return true;
+  if (!replayCtrl.startDemo({ near: nearPlayer, far: farPlayer, shuttle })) return false;
+  showReplay();
+  return true;
+}
+
+function stopReplay(resume = true) {
+  replayCtrl.stop();
+  ui.hideReplayOverlay();
+  const next = afterReplay;
+  afterReplay = null;
+  if (resume) next?.();
+}
+
+function renderReplay(now) {
+  // 用真实时间控制回放长度，避免低帧率时物理步长上限拖延下一次发球。
+  const dt = Math.max(0, (now - lastReplayFrameTime) / 1000);
+  lastReplayFrameTime = Math.max(now, lastReplayFrameTime);
+  const replay = replayCtrl.step(dt);
+  const event = replay?.newlyTriggeredEvent;
+  if (event) {
+    // 只重放表现，避免 showHit 再次写入统计、教程和回放缓冲区。
+    const shot = event.shotType === 'blade_burst' ? 'burst' : event.shotType;
+    const quality = event.quality === 'blade_burst' ? 'burst' : event.quality;
+    renderer.triggerPlayerSwing?.(event.side, shot, quality);
+    renderer.triggerHitEffect(event.pos ?? event.hitPos ?? replay.highlight.hitPos, shot, quality);
+  }
+  if (!replay?.active || replay.finished) {
+    stopReplay();
+    return false;
+  }
+  const { near, far, shuttle: ball, netVib } = replay.frame;
+  renderer.render({
+    nearPlayer: { ...near, side: 'near' },
+    farPlayer: { ...far, side: 'far' },
+    shuttle: {
+      pos: { x: ball.x, y: ball.y, z: ball.z }, vel: { x: ball.vx, y: ball.vy, z: ball.vz },
+      inFlight: ball.inPlay, shotType: ball.shotType === 'blade_burst' ? 'burst' : ball.shotType,
+      quality: ball.quality === 'blade_burst' ? 'burst' : ball.quality,
+      speed: Math.hypot(ball.vx, ball.vy, ball.vz)
+    },
+    netVib, matchState, landing: null, hitWindow: null, replay, dt: dt * replay.slowScale
+  });
+  return true;
+}
+
 // 旧物理模块和旧回放没有 actionType，仅按击球位置推断表现，不改弹道。
 function hitAction(player, shotType, quality, pos) {
   if (quality === 'burst' || shotType === 'burst') return 'burst';
@@ -486,6 +624,7 @@ function showHit(player, shotType, quality, pos, actionType = hitAction(player, 
   // 发球、双方回击和联机同步均在首个物理步衰减之前采样。
   const { x, y, z } = shuttle.vel;
   const speed = Math.hypot(x, y, z);
+  recordReplayHit(player.side, shotType, q, actionType, pos, speed);
   if (Number.isFinite(speed)) {
     matchStats.speedSamples.push(speed * 3.6);
     if (shotType === 'smash' || q === 'burst' || (shotType === 'drive' && speed >= 35)) {
@@ -534,6 +673,16 @@ function recordPoint(scorer, wasMatchPoint) {
   const big = shuttle.shotType === 'smash' || shuttle.quality === 'burst' || shuttle.quality === 'perfect' ||
     wasMatchPoint || isMatchPoint() || matchState.phase === 'match_over';
   renderer.triggerAudienceCheer?.(big ? 1.2 : 0.7);
+  if (mode !== 'training' && settings.autoReplay && lastWinningHit) {
+    const highlight = shouldTriggerHighlight(lastWinningHit);
+    if (highlight) {
+      const options = isNetworkMatch()
+        ? { durationSec: 1.3, slowScale: 0.45 }
+        : { durationSec: 2.2, slowScale: 0.35 };
+      // 鱼跃挑球的飞行时间可能超过默认的 1.6 秒，需向前找到实际触拍帧。
+      if (replayCtrl.start(highlight, { ...options, lookbackSec: REPLAY_HISTORY_SEC })) showReplay();
+    }
+  }
 }
 
 function applyAuthoritativeScore(data, initial = false) {
@@ -629,6 +778,8 @@ function applyRemoteHit(hit, side) {
 }
 
 function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival = '对手', resetScore = true, round = null, challenge = null } = {}) {
+  stopReplay(false);
+  resetReplayHistory();
   clearServeTimer();
   clearTimeout(emoteReplyTimer);
   cancelTutorial();
@@ -756,10 +907,12 @@ function finishMatch() {
   else if (mode === 'daily') extraText = `${modeBadge()} ${won ? '已通关' : '未通关'} · ${extraText}`;
   else if (mode === 'training') extraText = `接杀特训 · 最高连击 ${bestTrainingStreak} · 生涯最佳 ${profile.bestTrainingStreak}`;
   const { avgSpeedKmh, maxSpeedKmh, rallyHistory } = summary;
-  ui.showResult({
+  const showResult = () => ui.showResult({
     won, score: matchState.score, stats: summary, extraText, showNextRound,
     avgSpeedKmh, maxSpeedKmh, rallyHistory
   });
+  if (replayCtrl.isActive()) afterReplay = showResult;
+  else showResult();
 }
 
 function createOnlineRoom() {
@@ -807,6 +960,8 @@ function cancelWaiting() {
 }
 
 function backHome() {
+  stopReplay(false);
+  resetReplayHistory();
   clearServeTimer();
   clearTimeout(emoteReplyTimer);
   cancelTutorial();
@@ -850,7 +1005,7 @@ function playerHitFeedback(hit) {
 
 // 玩家击球 / 发球
 function doServe() {
-  if (!canPlay() || matchState.phase !== 'serve') return null;
+  if (replayCtrl.isActive() || !canPlay() || matchState.phase !== 'serve') return null;
   audio.unlock();
   if (matchState.server !== 'near') {
     ui.announce('等待对手发球', 'warn', 800);
@@ -870,7 +1025,7 @@ function doServe() {
 }
 
 function attemptPlayerShot(shotType, aimX, force = false) {
-  if (!canPlay() || matchState.phase === 'match_over') return null;
+  if (replayCtrl.isActive() || !canPlay() || matchState.phase === 'match_over') return null;
   audio.unlock();
   if (matchState.phase === 'serve') {
     return doServe();
@@ -943,6 +1098,9 @@ function attemptPlayerShot(shotType, aimX, force = false) {
 
 const controls = createControls({
   canvas,
+  settings,
+  onSkipReplay: stopReplay,
+  isReplaying: () => replayCtrl.isActive(),
   onCameraCycle: cycleCameraMode,
   onCameraSelect: setCameraMode,
   onShot: (shotType) => attemptPlayerShot(shotType, undefined, false),
@@ -992,7 +1150,7 @@ applyLoadout();
 function scheduleNextServe() {
   clearServeTimer();
   if (reconnecting || peerReconnecting) return;
-  serveTimer = setTimeout(() => {
+  const prepareServe = () => {
     serveTimer = null;
     if (mode === 'idle' || matchState.phase === 'match_over') return;
     resetRally();
@@ -1004,7 +1162,10 @@ function scheduleNextServe() {
       ui.announce?.(`${matchState.server === 'near' ? spectatorNearName : farName} 发球`, 'serve', 900);
     } else if (matchState.server === 'near') ui.announce('我方发球', 'serve', 900);
     else ui.announce('对手准备发球', 'serve', 900);
-  }, 1250);
+  };
+  // 单机用回放替代局间等待。联机照常换发，即使对手已提前跳过。
+  if (!isNetworkMatch() && replayCtrl.isActive()) afterReplay = prepareServe;
+  else serveTimer = setTimeout(prepareServe, 1250);
 }
 
 function handleLanded(result) {
@@ -1125,14 +1286,21 @@ function advanceShuttle(dt, now) {
     while (accumulator >= PHYSICS.DT && substeps < 12) {
       accumulator -= PHYSICS.DT;
       substeps++;
+      // 在子步开始时采样，避免和同一时刻的击球帧重复。
+      if (replayAccumulator >= 1 / REPLAY_FPS) pushReplayFrame();
       const step = stepShuttle(shuttle, PHYSICS.DT);
       if (!step) break;
+      replayTime += PHYSICS.DT;
+      replayAccumulator += PHYSICS.DT;
+      netVib *= Math.exp(-3.85 * PHYSICS.DT);
       if ((step.hitNet || step.netClip) && now - lastNetSound > 180) {
         lastNetSound = now;
+        netVib = 0.7;
         renderer.triggerNetShake(0.7);
         audio.playNet();
       }
       if (step.landed) {
+        pushReplayFrame();
         handleLanded(step);
         accumulator = 0;
         break;
@@ -1177,7 +1345,8 @@ function frame(now) {
     audio.playWhistle();
     finishMatch();
   }
-  if (mode !== 'idle' && !resultRecorded && !reconnecting && !peerReconnecting) {
+  if (mode !== 'idle' && !resultRecorded && !reconnecting && !peerReconnecting
+      && (!replayCtrl.isActive() || isNetworkMatch())) {
     if (aiController) singleTimeMs += simDt * 1000;
     stepSimulation(simDt, aiController ? singleTimeMs : now);
   }
@@ -1207,6 +1376,8 @@ function frame(now) {
       });
     }
   }
+
+  if (replayCtrl.isActive() && renderReplay(now)) return;
 
   // 先绘制击球帧，再定格画面，不阻塞输入、联机物理和 HUD 刷新。
   if (captureImpact) {
@@ -1302,6 +1473,9 @@ function getMatchStats() {
 
 window.__game = {
   getState,
+  triggerReplayDemo,
+  isReplaying: () => replayCtrl.isActive(),
+  skipReplay: stopReplay,
   getProfile: () => ({ ...profile }),
   selectLoadout,
   startTournament,

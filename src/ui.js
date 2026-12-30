@@ -108,8 +108,21 @@ function ensureMatchUI() {
     </div>`);
   if (!$('setting-bgm')) close?.insertAdjacentHTML?.('beforebegin',
     '<label class="setting-toggle-row">背景音乐<input id="setting-bgm" type="checkbox"></label>');
+  if (!$('setting-auto-replay')) close?.insertAdjacentHTML?.('beforebegin',
+    '<label class="setting-toggle"><span>自动精彩回放</span><input id="setting-auto-replay" type="checkbox" checked></label>');
   if (!$('replay-tutorial-btn')) close?.insertAdjacentHTML?.('beforebegin',
     '<button id="replay-tutorial-btn" class="btn btn-ghost btn-block" type="button" style="margin-bottom:10px">重看新手引导</button>');
+  if (!$('replay-overlay')) hud?.insertAdjacentHTML?.('afterend', `
+    <div id="replay-overlay" class="replay-overlay" hidden role="status" aria-live="polite" aria-label="精彩回放">
+      <div class="replay-top-left">
+        <div class="replay-badge">
+          <span class="replay-live-dot" aria-hidden="true">●</span>
+          <span id="replay-badge-rate" class="replay-badge-rate">REPLAY · 0.35x</span>
+        </div>
+        <div id="replay-speed-tag" class="replay-speed-tag" hidden>348 km/h · SMASH 重杀</div>
+      </div>
+      <div id="replay-skip-hint" class="replay-skip-hint">点击屏幕 / SPACE 跳过</div>
+    </div>`);
 
   const grid = $('stat-longest')?.closest?.('.stats-grid');
   for (const [id, label] of [['stat-avg-speed', '平均球速'], ['stat-max-speed', '最高球速']]) {
@@ -204,12 +217,16 @@ export function createUI(handlers = {}) {
   const settingHaptics = $('setting-haptics');
   const settingThemeBtns = document.querySelectorAll('[data-setting-theme]');
   const settingBgm = $('setting-bgm');
+  const settingAutoReplay = $('setting-auto-replay');
   const tutorialOverlay = $('tutorial-overlay');
   const tutorialStep = $('tutorial-step');
   const tutorialTitle = $('tutorial-title');
   const tutorialDesc = $('tutorial-desc');
   const tutorialProgress = $('tutorial-progress');
   const tutorialSkipBtn = $('tutorial-skip-btn');
+  const replayOverlay = $('replay-overlay');
+  const replayBadgeRate = $('replay-badge-rate');
+  const replaySpeedTag = $('replay-speed-tag');
 
   const resultKicker = $('result-kicker');
   const resultTitle = $('result-title');
@@ -473,6 +490,9 @@ export function createUI(handlers = {}) {
     if (settings.haptics !== undefined) {
       syncToggleEl(settingHaptics, settings.haptics);
     }
+    if (settings.autoReplay !== undefined) {
+      syncToggleEl(settingAutoReplay, settings.autoReplay);
+    }
     if (settings.cameraMode !== undefined) updateCameraMode(settings.cameraMode);
   }
 
@@ -588,12 +608,39 @@ export function createUI(handlers = {}) {
     tutorialOverlay.classList.remove('is-visible');
   }
 
+  // v1.9 赛事转播风回放浮层：左上角速率与球速/球种条，底部跳过提示
+  function showReplayOverlay({ reason, label, speedKmh, slowScale = 0.35 } = {}) {
+    if (!replayOverlay) return;
+    const rate = Number(slowScale);
+    const rateText = Number.isFinite(rate) && rate > 0 ? `${Number(rate.toFixed(2))}x` : '0.35x';
+    if (replayBadgeRate) replayBadgeRate.textContent = `REPLAY · ${rateText}`;
+    if (replaySpeedTag) {
+      const speed = Number(speedKmh);
+      const speedText = Number.isFinite(speed) && speed > 0 ? `${Math.round(speed)} km/h` : '';
+      const labelText = String(label || reason || '').trim();
+      const text = [speedText, labelText].filter(Boolean).join(' · ');
+      replaySpeedTag.textContent = text;
+      replaySpeedTag.hidden = !text;
+    }
+    replayOverlay.dataset.reason = String(reason || '');
+    replayOverlay.hidden = false;
+    replayOverlay.classList.add('is-visible');
+  }
+
+  function hideReplayOverlay() {
+    if (!replayOverlay) return;
+    replayOverlay.hidden = true;
+    replayOverlay.classList.remove('is-visible');
+    delete replayOverlay.dataset.reason;
+  }
+
   function clearMatchOverlays() {
     hideCameraToast();
     hideEmotePicker();
     hideBubble('near');
     hideBubble('far');
     hideTutorial();
+    hideReplayOverlay();
   }
 
   function showHome() {
@@ -866,6 +913,7 @@ export function createUI(handlers = {}) {
     });
   }
   tutorialSkipBtn?.addEventListener('click', () => handlers.onSkipTutorial?.());
+  replayOverlay?.addEventListener('click', () => handlers.onSkipReplay?.());
   $('replay-tutorial-btn')?.addEventListener('click', () => {
     closeSettings();
     handlers.onReplayTutorial?.();
@@ -1063,6 +1111,14 @@ export function createUI(handlers = {}) {
       handlers.onSettingsChange?.({ haptics });
     });
   }
+  if (settingAutoReplay) {
+    const isCheckbox = settingAutoReplay.tagName === 'INPUT' && settingAutoReplay.type === 'checkbox';
+    settingAutoReplay.addEventListener(isCheckbox ? 'change' : 'click', () => {
+      const autoReplay = isCheckbox ? !!settingAutoReplay.checked : !settingAutoReplay.classList.contains('is-active');
+      if (!isCheckbox) syncToggleEl(settingAutoReplay, autoReplay);
+      handlers.onSettingsChange?.({ autoReplay });
+    });
+  }
 
   return {
     showHome,
@@ -1087,6 +1143,8 @@ export function createUI(handlers = {}) {
     hideEmotePicker,
     showTutorial,
     hideTutorial,
+    showReplayOverlay,
+    hideReplayOverlay,
     announce,
     showHitFeedback,
     applySettingsUI,
