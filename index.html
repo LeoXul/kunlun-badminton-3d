@@ -33,12 +33,14 @@
       </div>
       <div class="hud-actions">
         <button id="hud-mute-btn" class="hud-icon-btn" type="button" aria-label="静音开关" title="静音开关"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg></button>
+        <button id="hud-settings-btn" class="hud-icon-btn" type="button" aria-label="操控设置" title="操控设置">⚙</button>
         <button id="hud-exit-btn" class="hud-icon-btn" type="button" aria-label="退出比赛" title="退出比赛">✕</button>
       </div>
     </header>
 
     <!-- 中央轻量浮字播报 -->
     <div id="announcement" class="announcement" aria-live="polite"></div>
+    <div id="hit-feedback" class="hit-feedback" aria-live="polite"></div>
 
     <!-- 首页 -->
     <section id="home-screen" class="screen home-screen">
@@ -90,6 +92,7 @@
             <span id="room-url-text"></span>
             <button id="quick-join-btn" class="link-btn" type="button">一键加入</button>
           </div>
+          <button id="home-settings-btn" class="btn btn-ghost btn-block btn-settings-entry" type="button">⚙ 操控与手感设置</button>
         </div>
         <div class="home-footer">11 分制 · 领先 2 分获胜 · 15 分封顶</div>
       </div>
@@ -110,6 +113,46 @@
           <button id="copy-invite-btn" class="btn btn-outline btn-small" type="button">复制链接</button>
         </div>
         <button id="cancel-wait-btn" class="btn btn-ghost btn-block" type="button">取消</button>
+      </div>
+    </div>
+
+    <!-- 操控与手感设置弹窗 -->
+    <div id="settings-modal" class="modal settings-modal" hidden role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+      <div class="modal-card settings-card" style="text-align: left;">
+        <div class="modal-kicker">CONTROL SETTINGS</div>
+        <h2 id="settings-modal-title">操控与手感设置</h2>
+        <p class="modal-status">按习惯调整出拍方式、灵敏度与辅助反馈</p>
+
+        <div class="setting-group">
+          <div class="field-label">操控模式</div>
+          <div class="setting-btn-row" role="group" aria-label="操控模式">
+            <button class="btn btn-ghost is-selected" type="button" data-setting-control="dual" aria-pressed="true">经典双控</button>
+            <button class="btn btn-ghost" type="button" data-setting-control="onehand" aria-pressed="false">单手拇指划屏</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="field-label">左右手布局</div>
+          <div class="setting-btn-row" role="group" aria-label="左右手布局">
+            <button class="btn btn-ghost is-selected" type="button" data-setting-hand="right" aria-pressed="true">右手出拍</button>
+            <button class="btn btn-ghost" type="button" data-setting-hand="left" aria-pressed="false">左手镜像</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-row-head">
+            <label class="field-label" for="setting-sensitivity">摇杆灵敏度</label>
+            <span id="setting-sensitivity-val">1.0x</span>
+          </div>
+          <input id="setting-sensitivity" class="setting-range" type="range" min="0.7" max="1.5" step="0.1" value="1.0">
+        </div>
+
+        <div class="setting-group setting-toggles">
+          <label class="setting-toggle"><span>智能走位微吸附</span><input id="setting-soft-assist" type="checkbox" checked></label>
+          <label class="setting-toggle"><span>手机震动反馈</span><input id="setting-haptics" type="checkbox" checked></label>
+        </div>
+
+        <button id="close-settings-btn" class="btn btn-primary btn-block" type="button">完成</button>
       </div>
     </div>
 

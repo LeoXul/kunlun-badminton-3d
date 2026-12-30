@@ -245,10 +245,12 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
   if (isServe) shotType = 'serve';
   if ((!hit.canHit && !(isServe && !matchState)) || !SHOT_TYPES.includes(shotType)
       || (!isServe && shotType === 'serve')) {
-    return { ok: false, quality: null, shotType, pos: null, vel: null, speed: 0, hitTime: nowMs, isServe };
+    return { ok: false, quality: null, timingLabel: null, shotType, pos: null, vel: null, speed: 0, hitTime: nowMs, isServe };
   }
   const perfect = hit.isPerfectWindow && shotType === 'smash';
   const quality = hit.isParryWindow ? 1.2 : perfect ? 1 : 0.55 + hit.timingScore * 0.3;
+  const timingLabel = isServe ? 'SERVE' : perfect ? 'PERFECT SMASH!'
+    : hit.isParryWindow ? 'PARRY!' : hit.timingScore >= 0.65 ? 'GOOD' : 'LATE';
   if (hit.isParryWindow) shotType = 'drive';
   if (isServe) {
     const sign = sideSign(player.side);
@@ -275,7 +277,7 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
       if (hit.isParryWindow) stats.nearParries++;
     }
   }
-  return { ok: true, quality, shotType, pos: { ...shuttle.pos }, vel: { vx, vy, vz }, speed, hitTime: nowMs, isServe };
+  return { ok: true, quality, timingLabel, shotType, pos: { ...shuttle.pos }, vel: { vx, vy, vz }, speed, hitTime: nowMs, isServe };
 }
 
 export function resolvePoint(matchState, landingResult, shuttle) {
@@ -294,6 +296,33 @@ export function resolvePoint(matchState, landingResult, shuttle) {
     if (won) matchState.winner = scorer;
   }
   return { scorer, reason, matchOver: matchState.phase === 'match_over', winner: matchState.winner };
+}
+
+export function applySoftMoveAssist(player, inputX, inputZ, shuttle, landing, options = {}) {
+  const original = { moveX: inputX, moveZ: inputZ, assisted: false };
+  if (!player || !shuttle?.inFlight || !landing || landing.side !== player.side
+      || !landing.inBounds || !(landing.time <= 1.25)) return original;
+
+  const inputLength = Math.hypot(inputX, inputZ);
+  if (!(inputLength > 0.15)) return original;
+  const dx = landing.x - player.x;
+  const dz = landing.z + sideSign(player.side) * 0.35 - player.z;
+  const distance = Math.hypot(dx, dz);
+  if (!(distance >= 0.22 && distance <= 2.5)) return original;
+
+  const ux = inputX / inputLength, uz = inputZ / inputLength;
+  const tx = dx / distance, tz = dz / distance;
+  const dot = ux * tx + uz * tz;
+  if (!(dot > 0.2)) return original;
+
+  // 越靠近接球位，转向修正越弱。只混合方向，保留摇杆推幅。
+  const t = distance / 2.5;
+  const weight = clamp(options.strength ?? 0.30, 0, 1) * t * t * (3 - 2 * t);
+  if (!weight) return original;
+  const x = ux + (tx - ux) * weight;
+  const z = uz + (tz - uz) * weight;
+  const scale = Math.min(1, inputLength) / Math.hypot(x, z);
+  return { moveX: x * scale, moveZ: z * scale, assisted: true };
 }
 
 export function updatePlayerMovement(player, inputX, inputZ, dt) {

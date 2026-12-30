@@ -3,13 +3,44 @@ const $ = (id) => document.getElementById(id);
 
 const ICON_SOUND = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg>';
 const ICON_MUTE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><line x1="16" y1="9" x2="21" y2="15"></line><line x1="21" y1="9" x2="16" y2="15"></line></svg>';
+const HIT_FEEDBACK_QUALITIES = new Set(['perfect', 'parry', 'good', 'late', 'serve']);
+
+function resolveHitQuality(label, quality) {
+  if (typeof quality === 'string') {
+    const q = quality.trim().toLowerCase();
+    if (HIT_FEEDBACK_QUALITIES.has(q)) return q;
+  }
+  const upper = String(label || '').toUpperCase();
+  if (upper.includes('PARRY') || upper.includes('弹反')) return 'parry';
+  if (upper.includes('PERFECT') || upper.includes('完美')) return 'perfect';
+  if (upper.includes('SERVE') || upper.includes('发球')) return 'serve';
+  if (upper.includes('LATE') || upper.includes('偏晚') || upper.includes('勉强')) return 'late';
+  if (upper.includes('GOOD') || upper.includes('精准') || upper.includes('漂亮')) return 'good';
+  if (typeof quality === 'number' && Number.isFinite(quality)) {
+    if (quality >= 1.15) return 'parry';
+    if (quality >= 0.98) return 'perfect';
+    if (quality >= 0.72) return 'good';
+    return 'late';
+  }
+  return 'good';
+}
+
+function formatSensitivity(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return '1.0x';
+  if (num > 5) return `${Math.round(num)}%`;
+  const rounded1 = Math.round(num * 10) / 10;
+  return Math.abs(num - rounded1) < 0.005 ? `${num.toFixed(1)}x` : `${num.toFixed(2)}x`;
+}
 
 export function createUI(handlers = {}) {
   const homeScreen = $('home-screen');
   const waitingModal = $('waiting-modal');
+  const settingsModal = $('settings-modal');
   const resultScreen = $('result-screen');
   const hud = $('hud');
   const announcement = $('announcement');
+  const hitFeedback = $('hit-feedback');
 
   const nicknameInput = $('nickname-input');
   const diffCards = Array.from(document.querySelectorAll('.diff-card'));
@@ -40,8 +71,18 @@ export function createUI(handlers = {}) {
   const hudNameFar = $('hud-name-far');
   const hudRally = $('hud-rally');
   const hudPing = $('hud-ping');
+  const hudSettingsBtn = $('hud-settings-btn');
+  const homeSettingsBtn = $('home-settings-btn');
+  const closeSettingsBtn = $('close-settings-btn');
   const hudMuteBtn = $('hud-mute-btn');
   const hudExitBtn = $('hud-exit-btn');
+
+  const settingControlBtns = Array.from(document.querySelectorAll('[data-setting-control]'));
+  const settingHandBtns = Array.from(document.querySelectorAll('[data-setting-hand]'));
+  const settingSensitivity = $('setting-sensitivity');
+  const settingSensitivityVal = $('setting-sensitivity-val');
+  const settingSoftAssist = $('setting-soft-assist');
+  const settingHaptics = $('setting-haptics');
 
   const resultKicker = $('result-kicker');
   const resultTitle = $('result-title');
@@ -57,6 +98,7 @@ export function createUI(handlers = {}) {
   let selectedDifficulty = 'club';
   let urlRoom = '';
   let announceTimer = null;
+  let hitFeedbackTimer = null;
 
   function normalizeRoom(raw) {
     return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
@@ -101,10 +143,90 @@ export function createUI(handlers = {}) {
     }, duration);
   }
 
+  function showHitFeedback(label, quality = 'good') {
+    const text = String(label || '').trim();
+    if (!text || !hitFeedback) return;
+    const q = resolveHitQuality(text, quality);
+    if (hitFeedbackTimer) clearTimeout(hitFeedbackTimer);
+    hitFeedback.hidden = false;
+    hitFeedback.textContent = text;
+    hitFeedback.className = `hit-feedback quality-${q}`;
+    void hitFeedback.offsetWidth;
+    hitFeedback.classList.add('is-visible');
+    const duration = q === 'perfect' || q === 'parry' ? 960 : 720;
+    hitFeedbackTimer = setTimeout(() => {
+      hitFeedback.classList.remove('is-visible');
+      hitFeedbackTimer = null;
+    }, duration);
+  }
+
+  function openSettings() {
+    if (!settingsModal) return;
+    settingsModal.hidden = false;
+    handlers.onSettingsOpen?.();
+  }
+
+  function closeSettings() {
+    if (!settingsModal) return;
+    settingsModal.hidden = true;
+    handlers.onSettingsClose?.();
+  }
+
+  function syncToggleEl(el, value) {
+    if (!el || value === undefined) return;
+    const enabled = !!value;
+    if (el.tagName === 'INPUT' && el.type === 'checkbox') {
+      el.checked = enabled;
+    } else {
+      el.classList.toggle('is-active', enabled);
+      el.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    }
+  }
+
+  function applySettingsUI(settings = {}) {
+    if (!settings || typeof settings !== 'object') return;
+    if (settings.controlMode !== undefined) {
+      const modeVal = String(settings.controlMode);
+      for (const btn of settingControlBtns) {
+        const active = btn.dataset.settingControl === modeVal;
+        btn.classList.toggle('is-active', active);
+        btn.classList.toggle('is-selected', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.setAttribute('aria-checked', active ? 'true' : 'false');
+      }
+    }
+    if (settings.handedness !== undefined) {
+      const handVal = String(settings.handedness);
+      for (const btn of settingHandBtns) {
+        const active = btn.dataset.settingHand === handVal;
+        btn.classList.toggle('is-active', active);
+        btn.classList.toggle('is-selected', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.setAttribute('aria-checked', active ? 'true' : 'false');
+      }
+    }
+    const rawSensitivity = settings.joySensitivity ?? settings.sensitivity;
+    if (rawSensitivity !== undefined) {
+      const num = Number(rawSensitivity);
+      if (Number.isFinite(num)) {
+        if (settingSensitivity) settingSensitivity.value = String(num);
+        if (settingSensitivityVal) settingSensitivityVal.textContent = formatSensitivity(num);
+      }
+    }
+    if (settings.softAssist !== undefined) {
+      syncToggleEl(settingSoftAssist, settings.softAssist);
+    }
+    if (settings.haptics !== undefined) {
+      syncToggleEl(settingHaptics, settings.haptics);
+    }
+  }
+
   function showHome() {
     if (waitingModal) waitingModal.hidden = true;
+    if (settingsModal) settingsModal.hidden = true;
     if (resultScreen) resultScreen.hidden = true;
     if (hud) hud.hidden = true;
+    if (hitFeedback) hitFeedback.classList.remove('is-visible');
     if (homeScreen) homeScreen.hidden = false;
   }
 
@@ -112,6 +234,7 @@ export function createUI(handlers = {}) {
     if (homeScreen) homeScreen.hidden = true;
     if (resultScreen) resultScreen.hidden = true;
     if (waitingModal) waitingModal.hidden = true;
+    if (settingsModal) settingsModal.hidden = true;
     if (hud) hud.hidden = false;
     if (hudNameNear) hudNameNear.textContent = nearName || '我方';
     if (hudNameFar) hudNameFar.textContent = farName || '对手';
@@ -177,7 +300,9 @@ export function createUI(handlers = {}) {
 
   function showResult({ won = true, score = { near: 0, far: 0 }, stats = {} } = {}) {
     if (waitingModal) waitingModal.hidden = true;
+    if (settingsModal) settingsModal.hidden = true;
     if (hud) hud.hidden = true;
+    if (hitFeedback) hitFeedback.classList.remove('is-visible');
     if (resultScreen) resultScreen.hidden = false;
     if (resultKicker) resultKicker.textContent = won ? 'VICTORY · 战报' : 'DEFEAT · 战报';
     if (resultTitle) {
@@ -267,6 +392,64 @@ export function createUI(handlers = {}) {
     else if (typeof handlers.onBackHome === 'function') handlers.onBackHome();
   });
 
+  // 设置弹窗与操控配置事件绑定
+  if (hudSettingsBtn) hudSettingsBtn.addEventListener('click', openSettings);
+  if (homeSettingsBtn) homeSettingsBtn.addEventListener('click', openSettings);
+  if (closeSettingsBtn) closeSettingsBtn.addEventListener('click', closeSettings);
+  if (settingsModal) {
+    settingsModal.addEventListener('click', (e) => {
+      if (e.target === settingsModal) closeSettings();
+    });
+  }
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && settingsModal && !settingsModal.hidden) {
+      closeSettings();
+    }
+  });
+
+  for (const btn of settingControlBtns) {
+    btn.addEventListener('click', () => {
+      const controlMode = btn.dataset.settingControl;
+      if (!controlMode) return;
+      applySettingsUI({ controlMode });
+      handlers.onSettingsChange?.({ controlMode });
+    });
+  }
+  for (const btn of settingHandBtns) {
+    btn.addEventListener('click', () => {
+      const handedness = btn.dataset.settingHand;
+      if (!handedness) return;
+      applySettingsUI({ handedness });
+      handlers.onSettingsChange?.({ handedness });
+    });
+  }
+  if (settingSensitivity) {
+    const onSensitivity = () => {
+      const sensitivity = Number(settingSensitivity.value);
+      if (!Number.isFinite(sensitivity)) return;
+      if (settingSensitivityVal) settingSensitivityVal.textContent = formatSensitivity(sensitivity);
+      handlers.onSettingsChange?.({ joySensitivity: sensitivity, sensitivity });
+    };
+    settingSensitivity.addEventListener('input', onSensitivity);
+    settingSensitivity.addEventListener('change', onSensitivity);
+  }
+  if (settingSoftAssist) {
+    const isCheckbox = settingSoftAssist.tagName === 'INPUT' && settingSoftAssist.type === 'checkbox';
+    settingSoftAssist.addEventListener(isCheckbox ? 'change' : 'click', () => {
+      const softAssist = isCheckbox ? !!settingSoftAssist.checked : !settingSoftAssist.classList.contains('is-active');
+      if (!isCheckbox) syncToggleEl(settingSoftAssist, softAssist);
+      handlers.onSettingsChange?.({ softAssist });
+    });
+  }
+  if (settingHaptics) {
+    const isCheckbox = settingHaptics.tagName === 'INPUT' && settingHaptics.type === 'checkbox';
+    settingHaptics.addEventListener(isCheckbox ? 'change' : 'click', () => {
+      const haptics = isCheckbox ? !!settingHaptics.checked : !settingHaptics.classList.contains('is-active');
+      if (!isCheckbox) syncToggleEl(settingHaptics, haptics);
+      handlers.onSettingsChange?.({ haptics });
+    });
+  }
+
   return {
     showHome,
     showMatch,
@@ -278,6 +461,10 @@ export function createUI(handlers = {}) {
     setLatency,
     setMuted,
     announce,
+    showHitFeedback,
+    applySettingsUI,
+    openSettings,
+    closeSettings,
     setDifficulty,
     getDifficulty: () => selectedDifficulty,
     getNickname,

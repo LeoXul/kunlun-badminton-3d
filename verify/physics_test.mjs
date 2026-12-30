@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   COURT, PHYSICS, SHOT_TYPES, getNetHeightAt, createShuttleState, createPlayerState,
   createMatchState, resetForServe, isInBounds, stepShuttle, predictLandingPoint,
-  computeShotVelocity, evaluateHitWindow, executeHit, resolvePoint, updatePlayerMovement,
+  computeShotVelocity, evaluateHitWindow, executeHit, resolvePoint, applySoftMoveAssist, updatePlayerMovement,
 } from '../shared/physics.js';
 import { AI_PRESETS, createAIController } from '../src/ai.js';
 
@@ -42,6 +42,52 @@ test('网高、单打边界、半场限制和斜向移动速度', () => {
     assert.ok(player.z * sign > 0 && Math.abs(player.x) <= COURT.HALF_DOUBLES_WIDTH);
     updatePlayerMovement(player, 0, sign, 5);
     assert.ok(player.z * sign <= COURT.HALF_LENGTH);
+  }
+});
+
+test('微吸附朝两侧各自的接球位转向，保留摇杆推幅且斜向不超速', () => {
+  const shuttle = createShuttleState({ inFlight: true });
+  for (const side of ['near', 'far']) {
+    const player = createPlayerState(side);
+    const sign = side === 'near' ? 1 : -1;
+    const landing = { side, inBounds: true, time: 0.8, x: 1, z: player.z };
+    const move = applySoftMoveAssist(player, 0.5, 0, shuttle, landing);
+    assert.ok(move.assisted && move.moveX > 0);
+    assert.ok(move.moveZ * sign > 0 && move.moveZ * sign < 0.35 * move.moveX);
+    close(Math.hypot(move.moveX, move.moveZ), 0.5);
+    const diagonal = applySoftMoveAssist(player, 1, sign, shuttle, landing);
+    assert.ok(diagonal.assisted && diagonal.moveX > Math.abs(diagonal.moveZ));
+    close(Math.hypot(diagonal.moveX, diagonal.moveZ), 1);
+  }
+});
+
+test('微吸附随距离缩小而衰减，遵守距离、剩余时间和强度设置', () => {
+  const player = createPlayerState('near'), shuttle = createShuttleState({ inFlight: true });
+  const move = (x, time = 1.25, strength) => applySoftMoveAssist(player, 0.6, 0.8, shuttle,
+    { side: 'near', inBounds: true, x, z: 3.25, time }, { strength });
+  const closeMove = move(0.22), farMove = move(2.5);
+  assert.ok(closeMove.assisted && farMove.assisted);
+  assert.ok(closeMove.moveX > 0.6 && closeMove.moveX < farMove.moveX);
+  close(farMove.moveX, move(2.5, 1.25, 0.30).moveX);
+  assert.ok(move(2.5, 1.25, 0.5).moveX > farMove.moveX);
+  for (const result of [move(0.21), move(2.51), move(1, 1.26), move(1, 1, 0)]) {
+    assert.deepEqual(result, { moveX: 0.6, moveZ: 0.8, assisted: false });
+  }
+});
+
+test('静止、反向、偏离接球方向或无有效己方落点时原样保留输入', () => {
+  const player = createPlayerState('near'), shuttle = createShuttleState({ inFlight: true });
+  const landing = { side: 'near', inBounds: true, time: 0.6, x: 1, z: 3.25 };
+  for (const [moveX, moveZ] of [[0, 0], [0.15, 0], [-1, 0], [0.1, 0.8]]) {
+    assert.deepEqual(applySoftMoveAssist(player, moveX, moveZ, shuttle, landing),
+      { moveX, moveZ, assisted: false });
+  }
+  for (const [p, s, l] of [
+    [null, shuttle, landing], [player, null, landing], [player, shuttle, null],
+    [player, createShuttleState(), landing], [player, shuttle, { ...landing, inBounds: false }],
+    [{ ...player, z: 0.5 }, shuttle, { ...landing, side: 'far', z: -0.5 }],
+  ]) {
+    assert.deepEqual(applySoftMoveAssist(p, 1, -0.5, s, l), { moveX: 1, moveZ: -0.5, assisted: false });
   }
 });
 
@@ -186,6 +232,7 @@ test('发球权、回合重置、击球快照及禁止同方连击', () => {
   assert.equal(executeHit(shuttle, near, 'serve', 0, 0, match).ok, false);
   const result = executeHit(shuttle, far, 'clear', 0.4, 250, match);
   assert.ok(result.ok && result.isServe && result.shotType === 'serve');
+  assert.equal(result.timingLabel, 'SERVE');
   assert.equal(match.phase, 'rally');
   assert.equal(match.rallyCount, 1);
   assert.equal(result.vel.vz, shuttle.vel.z);
@@ -228,6 +275,7 @@ test('手游容错范围、黄金高点击球和低位救杀弹反互斥', () =>
   const normal = shot('smash', s.pos);
   const perfect = executeHit(s, player, 'smash', 0, 510, m);
   assert.ok(perfect.ok && perfect.quality >= 0.98 && perfect.speed > normal.speed * 1.1);
+  assert.equal(perfect.timingLabel, 'PERFECT SMASH!');
   assert.equal(m.stats.nearPerfects, 1);
   assert.equal(m.stats.nearSmashes, 1);
 
@@ -241,8 +289,24 @@ test('手游容错范围、黄金高点击球和低位救杀弹反互斥', () =>
   const drive = shot('drive', s.pos);
   const parry = executeHit(s, player, 'drive', 0, 1080, m);
   assert.ok(parry.ok && parry.quality >= 1.15 && parry.speed > drive.speed);
+  assert.equal(parry.timingLabel, 'PARRY!');
   assert.equal(m.stats.nearParries, 1);
   assert.equal(predictLandingPoint(s).side, 'far');
+});
+
+test('普通击球在 0.65 分时标为 GOOD，低于阈值标为 LATE，未命中无标签', () => {
+  const player = createPlayerState('near');
+  for (const [y, label] of [[2.5, 'GOOD'], [25 / 24, 'GOOD'], [1, 'LATE'], [3, null]]) {
+    const shuttle = createShuttleState({
+      pos: { y, z: player.z }, vel: { y: -2 }, inFlight: true, lastHitter: 'far', shotType: 'clear',
+    });
+    const { timingScore } = evaluateHitWindow(player, shuttle);
+    if (y === 25 / 24) close(timingScore, 0.65);
+    const result = executeHit(shuttle, player, 'drive');
+    assert.equal(result.ok, label !== null);
+    assert.equal(result.timingLabel, label);
+    if (result.ok) close(result.quality, 0.55 + timingScore * 0.3);
+  }
 });
 
 test('四档 AI 均能发球、跑位、接发并连续对打，切档后重置反应计时', t => {

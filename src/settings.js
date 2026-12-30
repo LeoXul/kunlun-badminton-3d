@@ -1,0 +1,82 @@
+const STORAGE_KEY = 'shuttle_blade_settings_v1';
+const CONTROL_MODES = ['dual', 'onehand'];
+const HANDEDNESS = ['right', 'left'];
+const MIN_SENSITIVITY = 0.7;
+const MAX_SENSITIVITY = 1.5;
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  controlMode: 'dual',
+  handedness: 'right',
+  joySensitivity: 1.0,
+  softAssist: true,
+  haptics: true
+});
+
+function clampSensitivity(value) {
+  return Math.min(MAX_SENSITIVITY, Math.max(MIN_SENSITIVITY, value));
+}
+
+function normalizeSettings(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const rawSens = source.joySensitivity;
+  const sens = typeof rawSens === 'number'
+    ? rawSens
+    : (typeof rawSens === 'string' && rawSens.trim() !== '' ? Number(rawSens) : NaN);
+
+  return {
+    controlMode: CONTROL_MODES.includes(source.controlMode)
+      ? source.controlMode
+      : DEFAULT_SETTINGS.controlMode,
+    handedness: HANDEDNESS.includes(source.handedness)
+      ? source.handedness
+      : DEFAULT_SETTINGS.handedness,
+    joySensitivity: Number.isFinite(sens)
+      ? clampSensitivity(sens)
+      : DEFAULT_SETTINGS.joySensitivity,
+    softAssist: typeof source.softAssist === 'boolean'
+      ? source.softAssist
+      : DEFAULT_SETTINGS.softAssist,
+    haptics: typeof source.haptics === 'boolean'
+      ? source.haptics
+      : DEFAULT_SETTINGS.haptics
+  };
+}
+
+function readRaw() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const text = localStorage.getItem(STORAGE_KEY);
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeRaw(settings) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // 无痕模式或存储不可用时静默降级为内存设置
+  }
+}
+
+export function loadSettings() {
+  return normalizeSettings(readRaw());
+}
+
+export function saveSettings(patch = {}) {
+  const current = normalizeSettings(readRaw());
+  const merged = normalizeSettings({
+    ...current,
+    ...(patch && typeof patch === 'object' ? patch : {})
+  });
+  writeRaw(merged);
+  return merged;
+}
+
+export function resetSettings() {
+  const defaults = normalizeSettings(DEFAULT_SETTINGS);
+  writeRaw(defaults);
+  return defaults;
+}

@@ -1,4 +1,16 @@
-// 双端操控：手机竖屏虚拟摇杆 + 3+1 击球键 + 右半区划屏；PC 键鼠
+// 双控、单手拇指手势与 PC 键鼠共用同一套移动、出拍接口。
+const DEFAULT_SETTINGS = {
+  controlMode: 'dual', handedness: 'right', joySensitivity: 1,
+  softAssist: true, haptics: true
+};
+
+const HAPTICS = {
+  light: 12, smash: [18, 18, 28], perfect: [24, 16, 42], parry: [20, 14, 38]
+};
+
+const FLICK_WINDOW_MS = 140;
+const FLICK_SPEED = 0.3; // px/ms
+
 const SHOT_BUTTONS = [
   { type: 'clear', label: '高远', key: 'J' },
   { type: 'drive', label: '平抽', key: 'K' },
@@ -20,7 +32,15 @@ const MOVE_KEYS = {
   KeyD: [1, 0], ArrowRight: [1, 0]
 };
 
-export function createControls({ canvas, onShot, onServe } = {}) {
+function onehandShot(dx, dy) {
+  if (Math.abs(dy) >= Math.abs(dx) * 0.8) {
+    if (dy < -28) return 'clear';
+    if (dy > 28) return 'smash';
+  }
+  return Math.abs(dx) > 32 ? 'drive' : null;
+}
+
+export function createControls({ canvas, onShot, onServe, settings } = {}) {
   const host = (canvas && canvas.parentElement) || document.body;
   const root = document.createElement('div');
   root.className = 'touch-layer';
@@ -40,6 +60,19 @@ export function createControls({ canvas, onShot, onServe } = {}) {
   swipeZone.className = 'swipe-zone';
   swipeZone.setAttribute('aria-label', '划屏击球区域');
 
+  const onehandZone = document.createElement('div');
+  onehandZone.className = 'onehand-zone';
+  const ring = document.createElement('div');
+  ring.className = 'onehand-ring';
+  const thumb = document.createElement('div');
+  thumb.className = 'onehand-thumb';
+  ring.appendChild(thumb);
+  const hint = document.createElement('div');
+  hint.className = 'onehand-hint';
+  hint.textContent = '滑动走位 · 上高远/平滑抽/下重杀/点吊球';
+  onehandZone.appendChild(ring);
+  onehandZone.appendChild(hint);
+
   const pcHints = document.createElement('div');
   pcHints.className = 'pc-hints';
   pcHints.textContent = 'WASD / 方向键 走位 · J 高远 · K 平抽 · L 劈吊 · Space 重杀/发球';
@@ -47,6 +80,7 @@ export function createControls({ canvas, onShot, onServe } = {}) {
   root.appendChild(moveZone);
   root.appendChild(swipeZone);
   root.appendChild(joyBase);
+  root.appendChild(onehandZone);
   root.appendChild(pcHints);
 
   const buttons = new Map();
@@ -61,16 +95,21 @@ export function createControls({ canvas, onShot, onServe } = {}) {
     buttons.set(cfg.type, btn);
   }
 
+  const smashButton = buttons.get('smash');
+  const smashLabel = smashButton.querySelector('.shot-label');
+  const timingTargets = [smashButton, ring];
   host.appendChild(root);
 
+  const config = { ...DEFAULT_SETTINGS };
   let visible = false;
   let phase = 'serve';
-  let isMyServe = true;
+  let perfect = false;
+  let parry = false;
   let joyPointerId = null;
   let joyOriginX = 0;
   let joyOriginY = 0;
   let joyRadius = 44;
-  let joyFloating = false;
+  let gesture = null;
   let joyX = 0;
   let joyZ = 0;
   const keysDown = new Set();
@@ -81,14 +120,43 @@ export function createControls({ canvas, onShot, onServe } = {}) {
   let swipeConsumed = false;
   const activeButtonPointers = new Map();
 
-  function dispatchShot(shotType) {
-    if (!visible || !shotType) return;
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      try { navigator.vibrate(12); } catch (_) { /* ignore */ }
+  function applySettings(next = {}) {
+    if (!next || typeof next !== 'object') return;
+    const mode = next.controlMode === 'dual' || next.controlMode === 'onehand'
+      ? next.controlMode : config.controlMode;
+    const hand = next.handedness === 'right' || next.handedness === 'left'
+      ? next.handedness : config.handedness;
+    if (mode !== config.controlMode || hand !== config.handedness) resetPointers();
+    config.controlMode = mode;
+    config.handedness = hand;
+    if (Number.isFinite(next.joySensitivity)) {
+      config.joySensitivity = Math.max(0.7, Math.min(1.5, next.joySensitivity));
     }
+    if (typeof next.softAssist === 'boolean') config.softAssist = next.softAssist;
+    if (typeof next.haptics === 'boolean') config.haptics = next.haptics;
+
+    const single = config.controlMode === 'onehand';
+    root.classList.toggle('controls-left-handed', config.handedness === 'left');
+    root.classList.toggle('mode-onehand', single);
+    onehandZone.hidden = !single;
+    pcHints.hidden = single;
+    moveZone.hidden = swipeZone.hidden = joyBase.hidden = single;
+    for (const btn of buttons.values()) btn.hidden = single;
+  }
+
+  function triggerHaptic(kind) {
+    if (!config.haptics || typeof navigator === 'undefined' ||
+        typeof navigator.vibrate !== 'function' || !Object.prototype.hasOwnProperty.call(HAPTICS, kind)) return;
+    try { navigator.vibrate(HAPTICS[kind]); } catch (_) { /* 部分浏览器禁止震动 */ }
+  }
+
+  // 由主循环确认命中后调用 triggerHaptic，避免提前输入或空挥时重复震动。
+  function dispatchShot(shotType) {
+    if (!visible) return;
     if (phase === 'serve' && typeof onServe === 'function') {
-      onServe(shotType);
-    } else if (typeof onShot === 'function') {
+      if (shotType) onServe(shotType);
+      else onServe();
+    } else if (shotType && typeof onShot === 'function') {
       onShot(shotType);
     }
   }
@@ -97,12 +165,12 @@ export function createControls({ canvas, onShot, onServe } = {}) {
     joyPointerId = null;
     joyX = 0;
     joyZ = 0;
-    joyFloating = false;
-    joyBase.classList.remove('is-active', 'is-floating');
-    joyBase.style.left = '';
-    joyBase.style.top = '';
-    joyBase.style.bottom = '';
-    joyKnob.style.transform = 'translate(0px, 0px)';
+    const base = gesture ? ring : joyBase;
+    const knob = gesture ? thumb : joyKnob;
+    gesture = null;
+    base.classList.remove('is-active', 'is-floating', 'is-swipe');
+    base.style.left = base.style.right = base.style.top = base.style.bottom = '';
+    knob.style.transform = 'translate(0px, 0px)';
   }
 
   function updateJoyFromPointer(clientX, clientY) {
@@ -114,53 +182,106 @@ export function createControls({ canvas, onShot, onServe } = {}) {
     const ny = dist > 0.001 ? (dy / dist) * clamped : 0;
     joyX = nx / joyRadius;
     joyZ = ny / joyRadius; // 屏幕向下为 +z（靠近己方）
-    joyKnob.style.transform = `translate(${nx.toFixed(1)}px, ${ny.toFixed(1)}px)`;
+    const knob = gesture ? thumb : joyKnob;
+    knob.style.transform = `translate(${nx.toFixed(1)}px, ${ny.toFixed(1)}px)`;
   }
 
-  function onMovePointerDown(e) {
-    if (!visible || joyPointerId !== null) return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    e.preventDefault();
-    joyPointerId = e.pointerId;
+  function startJoystick(e) {
     const rect = joyBase.getBoundingClientRect();
     const insideBase = rect.width > 0 &&
       e.clientX >= rect.left && e.clientX <= rect.right &&
       e.clientY >= rect.top && e.clientY <= rect.bottom;
     if (insideBase) {
-      joyFloating = false;
       joyOriginX = rect.left + rect.width / 2;
       joyOriginY = rect.top + rect.height / 2;
       joyRadius = Math.max(30, rect.width * 0.38);
-      joyBase.classList.remove('is-floating');
-      joyBase.style.left = '';
-      joyBase.style.top = '';
-      joyBase.style.bottom = '';
     } else {
-      joyFloating = true;
       joyOriginX = e.clientX;
       joyOriginY = e.clientY;
       joyRadius = 46;
-      const size = joyBase.getBoundingClientRect().width || 108;
+      const size = rect.width || 108;
       joyBase.classList.add('is-floating');
+      joyBase.style.right = joyBase.style.bottom = 'auto';
       joyBase.style.left = `${Math.max(8, Math.min(window.innerWidth - size - 8, e.clientX - size / 2))}px`;
       joyBase.style.top = `${Math.max(56, Math.min(window.innerHeight - size - 8, e.clientY - size / 2))}px`;
-      joyBase.style.bottom = 'auto';
     }
     joyBase.classList.add('is-active');
-    try { moveZone.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+  }
+
+  function onMovePointerDown(e) {
+    const zone = e.currentTarget;
+    if (!visible || zone.hidden || joyPointerId !== null) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    joyPointerId = e.pointerId;
+    if (zone === onehandZone) {
+      joyOriginX = e.clientX;
+      joyOriginY = e.clientY;
+      joyRadius = 40;
+      const start = { x: joyOriginX, y: joyOriginY, time: e.timeStamp };
+      gesture = { start, samples: [start], travel: 0, consumed: false };
+      const bounds = zone.getBoundingClientRect();
+      const size = ring.offsetWidth;
+      ring.classList.add('is-active', 'is-floating');
+      ring.style.left = `${joyOriginX - bounds.left - size / 2}px`;
+      ring.style.top = `${joyOriginY - bounds.top - size / 2}px`;
+    } else {
+      startJoystick(e);
+    }
+    try { zone.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
     updateJoyFromPointer(e.clientX, e.clientY);
+  }
+
+  // 从最近的采样点向前找，慢速走位后也能用末段短促划动出拍。
+  function trackGesture(e) {
+    const { samples } = gesture;
+    const point = { x: e.clientX, y: e.clientY, time: e.timeStamp };
+    const last = samples[samples.length - 1];
+    gesture.travel += Math.hypot(point.x - last.x, point.y - last.y);
+    while (samples.length && point.time - samples[0].time > FLICK_WINDOW_MS) samples.shift();
+    samples.push(point);
+    for (let i = samples.length - 2; i >= 0; i--) {
+      const dx = point.x - samples[i].x;
+      const dy = point.y - samples[i].y;
+      const dist = Math.hypot(dx, dy);
+      if (dist >= 32 && dist >= FLICK_SPEED * (point.time - samples[i].time)) {
+        const shot = onehandShot(dx, dy);
+        if (shot) return shot;
+      }
+    }
+    return null;
   }
 
   function onMovePointerMove(e) {
     if (e.pointerId !== joyPointerId) return;
     e.preventDefault();
     updateJoyFromPointer(e.clientX, e.clientY);
+    if (gesture && !gesture.consumed) {
+      const shot = trackGesture(e);
+      if (shot) {
+        gesture.consumed = true;
+        ring.classList.add('is-swipe');
+        dispatchShot(shot);
+      }
+    }
   }
 
   function onMovePointerUp(e) {
     if (e.pointerId !== joyPointerId) return;
     e.preventDefault();
+    let shot = null;
+    let tap = false;
+    if (e.type === 'pointerup' && gesture && !gesture.consumed) {
+      const { start } = gesture;
+      shot = trackGesture(e) || onehandShot(e.clientX - start.x, e.clientY - start.y);
+      tap = e.timeStamp - start.time < 220 && gesture.travel < 18;
+    }
     resetJoystick();
+    if (shot) dispatchShot(shot);
+    else if (tap && phase === 'serve') dispatchShot();
+    else if (tap && phase === 'rally') {
+      dispatchShot(perfect || parry ? 'smash' : 'drop');
+    }
   }
 
   function classifySwipe(dx, dy) {
@@ -172,7 +293,7 @@ export function createControls({ canvas, onShot, onServe } = {}) {
   }
 
   function onSwipeDown(e) {
-    if (!visible || swipePointerId !== null) return;
+    if (!visible || swipeZone.hidden || swipePointerId !== null) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     swipePointerId = e.pointerId;
     swipeStartX = e.clientX;
@@ -196,7 +317,7 @@ export function createControls({ canvas, onShot, onServe } = {}) {
 
   function onSwipeUp(e) {
     if (e.pointerId !== swipePointerId) return;
-    if (!swipeConsumed) {
+    if (e.type === 'pointerup' && !swipeConsumed) {
       const dx = e.clientX - swipeStartX;
       const dy = e.clientY - swipeStartY;
       const dist = Math.hypot(dx, dy);
@@ -212,7 +333,7 @@ export function createControls({ canvas, onShot, onServe } = {}) {
   function makeButtonHandlers(type, btn) {
     return {
       down(e) {
-        if (!visible) return;
+        if (!visible || btn.hidden) return;
         e.preventDefault();
         e.stopPropagation();
         activeButtonPointers.set(e.pointerId, type);
@@ -236,9 +357,10 @@ export function createControls({ canvas, onShot, onServe } = {}) {
     btn.addEventListener('pointerdown', handlers.down);
     btn.addEventListener('pointerup', handlers.up);
     btn.addEventListener('pointercancel', handlers.up);
-    // 兼容仅支持 click 的自动化点击
+    btn.addEventListener('lostpointercapture', handlers.up);
+    // 指针按下时已出拍，只补充键盘和程序触发的 click。
     const onClick = (e) => {
-      if (!visible || activeButtonPointers.size > 0) return;
+      if (!visible || btn.hidden || e.detail > 0 || activeButtonPointers.size > 0) return;
       e.preventDefault();
       e.stopPropagation();
       dispatchShot(type);
@@ -248,6 +370,7 @@ export function createControls({ canvas, onShot, onServe } = {}) {
       btn.removeEventListener('pointerdown', handlers.down);
       btn.removeEventListener('pointerup', handlers.up);
       btn.removeEventListener('pointercancel', handlers.up);
+      btn.removeEventListener('lostpointercapture', handlers.up);
       btn.removeEventListener('click', onClick);
     });
   }
@@ -281,29 +404,45 @@ export function createControls({ canvas, onShot, onServe } = {}) {
     keysDown.delete(e.code);
   }
 
-  function onBlur() {
-    keysDown.clear();
+  function resetPointers() {
     activeButtonPointers.clear();
+    for (const btn of buttons.values()) btn.classList.remove('is-pressed');
     swipePointerId = null;
     resetJoystick();
   }
 
-  moveZone.addEventListener('pointerdown', onMovePointerDown);
-  moveZone.addEventListener('pointermove', onMovePointerMove);
-  moveZone.addEventListener('pointerup', onMovePointerUp);
-  moveZone.addEventListener('pointercancel', onMovePointerUp);
+  function onBlur() {
+    keysDown.clear();
+    resetPointers();
+  }
+
+  applySettings(settings ?? {});
+  for (const zone of [moveZone, onehandZone]) {
+    zone.addEventListener('pointerdown', onMovePointerDown);
+    zone.addEventListener('pointermove', onMovePointerMove);
+    zone.addEventListener('pointerup', onMovePointerUp);
+    zone.addEventListener('pointercancel', onMovePointerUp);
+    zone.addEventListener('lostpointercapture', onMovePointerUp);
+  }
   swipeZone.addEventListener('pointerdown', onSwipeDown);
   swipeZone.addEventListener('pointermove', onSwipeMove);
   swipeZone.addEventListener('pointerup', onSwipeUp);
   swipeZone.addEventListener('pointercancel', onSwipeUp);
+  swipeZone.addEventListener('lostpointercapture', onSwipeUp);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur);
 
   return {
+    applySettings,
+    triggerHaptic,
+    getSettings() { return { ...config }; },
     getMoveVector() {
-      let x = joyX;
-      let z = joyZ;
+      let x = joyX * config.joySensitivity;
+      let z = joyZ * config.joySensitivity;
+      const joyMag = Math.hypot(x, z);
+      if (joyMag > 1) { x /= joyMag; z /= joyMag; }
+      if (!keysDown.size) return { x, z };
       for (const code of keysDown) {
         const dir = MOVE_KEYS[code];
         if (dir) { x += dir[0]; z += dir[1]; }
@@ -314,18 +453,16 @@ export function createControls({ canvas, onShot, onServe } = {}) {
     },
     updateHitWindowUI(hitWindow, currentPhase, myServe) {
       phase = currentPhase || 'rally';
-      isMyServe = !!myServe;
-      const perfect = !!(hitWindow && hitWindow.isPerfectWindow);
-      const parry = !!(hitWindow && hitWindow.isParryWindow);
+      perfect = !!(hitWindow && hitWindow.isPerfectWindow);
+      parry = !!(hitWindow && hitWindow.isParryWindow);
       const canHit = !!(hitWindow && hitWindow.canHit);
-      const main = buttons.get('smash');
-      if (main) {
-        main.classList.toggle('is-hit-ready', canHit);
-        main.classList.toggle('is-timing-perfect', perfect);
-        main.classList.toggle('is-timing-parry', parry);
-        const label = main.querySelector('.shot-label');
-        if (label) label.textContent = (phase === 'serve' && isMyServe) ? '发球' : '重杀';
+      for (const target of timingTargets) {
+        target.classList.toggle('is-hit-ready', canHit);
+        target.classList.toggle('is-timing-perfect', perfect);
+        target.classList.toggle('is-timing-parry', parry);
       }
+      const label = phase === 'serve' && myServe ? '发球' : '重杀';
+      if (smashLabel && smashLabel.textContent !== label) smashLabel.textContent = label;
     },
     setVisible(value) {
       visible = !!value;
@@ -333,14 +470,20 @@ export function createControls({ canvas, onShot, onServe } = {}) {
       if (!visible) onBlur();
     },
     dispose() {
-      moveZone.removeEventListener('pointerdown', onMovePointerDown);
-      moveZone.removeEventListener('pointermove', onMovePointerMove);
-      moveZone.removeEventListener('pointerup', onMovePointerUp);
-      moveZone.removeEventListener('pointercancel', onMovePointerUp);
+      visible = false;
+      onBlur();
+      for (const zone of [moveZone, onehandZone]) {
+        zone.removeEventListener('pointerdown', onMovePointerDown);
+        zone.removeEventListener('pointermove', onMovePointerMove);
+        zone.removeEventListener('pointerup', onMovePointerUp);
+        zone.removeEventListener('pointercancel', onMovePointerUp);
+        zone.removeEventListener('lostpointercapture', onMovePointerUp);
+      }
       swipeZone.removeEventListener('pointerdown', onSwipeDown);
       swipeZone.removeEventListener('pointermove', onSwipeMove);
       swipeZone.removeEventListener('pointerup', onSwipeUp);
       swipeZone.removeEventListener('pointercancel', onSwipeUp);
+      swipeZone.removeEventListener('lostpointercapture', onSwipeUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);

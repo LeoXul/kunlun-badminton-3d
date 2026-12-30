@@ -9,6 +9,7 @@ import {
   evaluateHitWindow,
   executeHit,
   resolvePoint,
+  applySoftMoveAssist,
   updatePlayerMovement
 } from '../shared/physics.js';
 import { AI_PRESETS, createAIController } from './ai.js';
@@ -17,11 +18,15 @@ import { createControls } from './controls.js';
 import { createAudio } from './audio.js';
 import { createNetClient, getRoomFromUrl, buildRoomInviteUrl } from './net.js';
 import { createUI } from './ui.js';
+import { loadSettings, saveSettings } from './settings.js';
+
+let settings = loadSettings();
 
 const canvas = document.getElementById('game-canvas');
 const renderer = createRenderer(canvas);
 const audio = createAudio();
 const ui = createUI({
+  onSettingsChange: updateSettings,
   onStartSingle: (difficulty) => startSinglePlayer(difficulty),
   onCreateRoom: () => createOnlineRoom(),
   onJoinRoom: (roomId) => joinOnlineRoom(roomId),
@@ -56,6 +61,7 @@ let shuttle = createShuttleState();
 let aiController = null;
 let landing = null;
 let hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
+let bufferedShot = null;
 
 let slowMoStart = -Infinity;
 let singleTimeMs = 0;
@@ -279,6 +285,7 @@ function applyRemoteHit(hit) {
 
 function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival = '对手', resetScore = true } = {}) {
   clearServeTimer();
+  bufferedShot = null;
   mode = newMode;
   difficulty = normalizeDifficulty(diff);
   farName = rival;
@@ -343,6 +350,7 @@ function cancelWaiting() {
 function backHome() {
   clearServeTimer();
   if (netClient) safeCall(() => netClient.leaveRoom());
+  bufferedShot = null;
   mode = 'idle';
   controls.setVisible(false);
   ui.showHome();
@@ -355,6 +363,13 @@ function rematch() {
   } else {
     startSinglePlayer(difficulty);
   }
+}
+
+function playerHitFeedback(hit) {
+  ui.showHitFeedback?.(hit.timingLabel, hit.quality);
+  const quality = effectQuality(hit.shotType, hit.quality);
+  controls.triggerHaptic?.(quality === 'perfect' ? 'perfect'
+    : quality === 'parry' ? 'parry' : hit.shotType === 'smash' ? 'smash' : 'light');
 }
 
 // 玩家击球 / 发球
@@ -372,6 +387,7 @@ function doServe() {
   matchState.phase = 'rally';
   if (matchState.rallyCount === beforeRally) matchState.rallyCount = 1;
   showHit(nearPlayer, 'serve', res.quality ?? 0.6, res.pos || shuttle.pos);
+  playerHitFeedback(res);
   audio.playHit('serve', res.quality);
   ui.announce('发球', 'serve', 780);
   if (mode === 'online' && netClient) safeCall(() => netClient.sendHit({ ...res, isServe: true }));
@@ -387,7 +403,10 @@ function attemptPlayerShot(shotType, aimX, force = false) {
   if (matchState.phase !== 'rally') return null;
 
   const hw = evaluateHitWindow(nearPlayer, shuttle, matchState);
-  if (!force && !hw.canHit) return null;
+  if (!force && !hw.canHit) {
+    bufferedShot = { shotType, expiresAt: performance.now() + 180 };
+    return null;
+  }
   if (!force && shuttle.inFlight === false) return null;
 
   const effectiveShot = shotType || hw.recommendedShot || 'drive';
@@ -396,6 +415,8 @@ function attemptPlayerShot(shotType, aimX, force = false) {
   const res = executeHit(shuttle, nearPlayer, effectiveShot, aimX, performance.now(), matchState);
   if (!res || res.ok === false) return res || null;
 
+  bufferedShot = null;
+  playerHitFeedback(res);
   const q = res.quality ?? 0.5;
   const effect = effectQuality(res.shotType || effectiveShot, q);
   const isParry = effect === 'parry';
@@ -439,6 +460,19 @@ const controls = createControls({
   onShot: (shotType) => attemptPlayerShot(shotType, undefined, false),
   onServe: () => doServe()
 });
+
+function applySettings() {
+  controls.applySettings?.(settings);
+  ui.applySettingsUI?.(settings);
+}
+
+function updateSettings(patch) {
+  settings = saveSettings(patch);
+  applySettings();
+  return { ...settings };
+}
+
+applySettings();
 
 function scheduleNextServe() {
   clearServeTimer();
@@ -495,8 +529,12 @@ function handleLanded(result) {
 }
 
 function stepSimulation(dt, now) {
-  const mv = controls.getMoveVector();
-  if (mv.x !== 0 || mv.z !== 0) updatePlayerMovement(nearPlayer, mv.x, mv.z, dt);
+  const move = controls.getMoveVector();
+  let { x: moveX, z: moveZ } = move;
+  if (settings.softAssist && matchState.phase === 'rally') {
+    ({ moveX, moveZ } = applySoftMoveAssist(nearPlayer, move.x, move.z, shuttle, landing));
+  }
+  if (moveX !== 0 || moveZ !== 0) updatePlayerMovement(nearPlayer, moveX, moveZ, dt);
 
   if (mode === 'single' && aiController) {
     const cmd = aiController.update(dt, farPlayer, nearPlayer, shuttle, matchState, now);
@@ -571,6 +609,16 @@ function frame(now) {
 
   if (mode !== 'idle') {
     hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
+    if (bufferedShot) {
+      if (matchState.phase !== 'rally' || performance.now() > bufferedShot.expiresAt) {
+        bufferedShot = null;
+      } else if (hitWindow.canHit) {
+        const { shotType } = bufferedShot;
+        bufferedShot = null;
+        attemptPlayerShot(shotType);
+        hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
+      }
+    }
     landing = shuttle.inFlight ? predictLandingPoint(shuttle) : null;
     controls.updateHitWindowUI(hitWindow, matchState.phase, matchState.server === 'near');
     if (now - hudThrottle >= 100) {
@@ -656,6 +704,8 @@ function getMatchStats() {
 
 window.__game = {
   getState,
+  getSettings: () => ({ ...settings }),
+  updateSettings,
   startSinglePlayer,
   createOnlineRoom,
   joinOnlineRoom,

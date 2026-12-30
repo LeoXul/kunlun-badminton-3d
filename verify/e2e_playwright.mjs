@@ -87,6 +87,26 @@ async function checkLayout(page, { width, height }, mobile) {
 
 const state = page => page.evaluate(() => window.__game.getState());
 
+async function checkMobileSettings(page) {
+  const modal = page.locator('#settings-modal');
+  const controlMode = () => page.evaluate(() => window.__game.getSettings().controlMode);
+  assert.equal(await controlMode(), 'dual');
+  await page.locator('#hud-settings-btn').tap();
+  await modal.waitFor();
+  await modal.locator('[data-setting-control="onehand"]').tap();
+  assert.equal(await controlMode(), 'onehand');
+  assert(await page.locator('.mode-onehand').count() > 0, '单手模式样式未生效');
+
+  await modal.locator('[data-setting-control="dual"]').tap();
+  await modal.locator('#close-settings-btn').tap();
+  await modal.waitFor({ state: 'hidden' });
+  assert.equal(await controlMode(), 'dual');
+  assert.equal(await page.locator('.mode-onehand').count(), 0);
+  assert.equal((await state(page)).phase, 'serve');
+  assert.deepEqual(errors, []);
+  console.log('✓ 手机设置：经典双控 → 单手拇指 → 经典双控，弹窗已关闭');
+}
+
 async function rally(page, boxes) {
   const mobile = Boolean(boxes);
   const touch = mobile && await page.context().newCDPSession(page);
@@ -226,6 +246,7 @@ async function run(origin, name, viewport) {
     await checkCanvas(page);
     console.log(`✓ ${name} ${viewport.width}×${viewport.height} 首页、社团难度、WebGL 画布`);
     assert.deepEqual(errors, []);
+    if (mobile) await checkMobileSettings(page);
     const boxes = await checkLayout(page, viewport, mobile);
     await rally(page, boxes);
     assert.equal(await page.locator('#home-screen:visible, #waiting-modal:visible, #result-screen:visible').count(), 0);
