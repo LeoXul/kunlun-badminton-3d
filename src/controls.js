@@ -15,6 +15,8 @@ const FLICK_SPEED = 0.3; // px/ms
 const DOUBLE_SMASH_MS = 280;
 
 const SHOT_BUTTONS = [
+  { type: 'net', label: '搓网', key: 'U/H' },
+  { type: 'feint', label: '假动作', key: 'I/F' },
   { type: 'clear', label: '高远', key: 'J' },
   { type: 'drive', label: '平抽', key: 'K' },
   { type: 'drop', label: '劈吊', key: 'L' },
@@ -23,6 +25,7 @@ const SHOT_BUTTONS = [
 
 const KEY_TO_SHOT = {
   KeyJ: 'clear',
+  KeyU: 'net', KeyH: 'net', KeyI: 'feint', KeyF: 'feint',
   KeyK: 'drive',
   KeyL: 'drop',
   Space: 'smash',
@@ -81,7 +84,7 @@ export function createControls({
 
   const pcHints = document.createElement('div');
   pcHints.className = 'pc-hints';
-  pcHints.textContent = 'WASD / 方向键 走位 · J 高远 · K 平抽 · L 劈吊 · Space 重杀/发球';
+  pcHints.textContent = 'WASD / 方向键 走位 · J 高远 · K 平抽 · L 劈吊 · U/H 搓网 · I/F 假动作 · B 必杀 · Space 重杀/发球';
 
   root.appendChild(moveZone);
   root.appendChild(swipeZone);
@@ -113,6 +116,20 @@ export function createControls({
   // 四键最高沿为安全区上方 196px。窄屏给浮动摇杆留出半径，单手模式放在手势区上方。
   const burstStyle = document.createElement('style');
   burstStyle.textContent = `
+    .touch-layer.mode-onehand .shot-btn:is([data-shot="net"],[data-shot="feint"]) {
+      display:flex;
+    }
+    @media (orientation: landscape) and (max-height: 540px) {
+      .touch-layer .shot-btn:is([data-shot="net"],[data-shot="feint"]) {
+        --edge: 220px;
+        bottom: calc(var(--safe-bottom, 0px) + 32px);
+      }
+      .touch-layer .shot-btn[data-shot="net"] { bottom: calc(var(--safe-bottom, 0px) + 86px); }
+    }
+    .touch-layer .shot-btn[data-shot="feint"]:disabled {
+      background:linear-gradient(to top,#485163 var(--remaining),#105364 var(--remaining));
+      opacity:.72;
+    }
     .touch-layer .shot-btn-burst.is-burst-ready {
       display: flex;
       right: calc(12px * var(--ctrl-scale, 1));
@@ -186,7 +203,7 @@ export function createControls({
     pcHints.hidden = single;
     moveZone.hidden = swipeZone.hidden = joyBase.hidden = single;
     for (const btn of buttons.values()) {
-      if (btn !== burstButton) btn.hidden = single;
+      if (btn !== burstButton) btn.hidden = single && !['net', 'feint'].includes(btn.dataset.shot);
     }
   }
 
@@ -198,6 +215,7 @@ export function createControls({
 
   // 由主循环确认命中后调用 triggerHaptic，避免提前输入或空挥时重复震动。
   function dispatchShot(shotType) {
+    if (buttons.get(shotType)?.disabled) return;
     if (!visible) return;
     cancelPendingSmash();
     if (phase === 'serve' && typeof onServe === 'function') {
@@ -552,6 +570,15 @@ export function createControls({
       const mag = Math.hypot(x, z);
       if (mag > 1) { x /= mag; z /= mag; }
       return { x, z };
+    },
+    setFeintCooldown(ratio) {
+      const btn = buttons.get('feint');
+      const remaining = Math.ceil(Math.min(1, Math.max(0, Number(ratio) || 0)) * 100);
+      if (remaining === Number(btn.dataset.remaining)) return;
+      btn.dataset.remaining = String(remaining);
+      btn.disabled = remaining > 0;
+      btn.classList.toggle('is-cooldown', btn.disabled);
+      btn.style.setProperty('--remaining', remaining + '%');
     },
     updateHitWindowUI(hitWindow, currentPhase, myServe, extra = {}) {
       phase = currentPhase || 'rally';

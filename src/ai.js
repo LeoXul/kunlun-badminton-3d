@@ -71,13 +71,34 @@ function planReturn(shuttle, player, preset, random) {
   };
 }
 
-function selectShot(preset, human, shuttle, hit, plan, random) {
+const unit = n => Math.max(0, Math.min(1, n));
+
+// 属性支持 0–1 和百分制，未装配角色时使用现有装备倍率。
+function attribute(player, key, scale) {
+  const value = player.attrs?.[key] ?? player.attributes?.[key] ?? player.stats?.[key] ?? (key === 'stamina' ? undefined : player[key]);
+  return Number.isFinite(value) ? unit(value > 1 ? value / 100 : value)
+    : unit(0.5 + ((player[scale] ?? 1) - 1) * (key === 'stamina' ? -3 : 3));
+}
+
+function selectShot(preset, player, human, shuttle, hit, plan, random) {
   const deep = Math.abs(human.z) > 4.4;
   const atNet = Math.abs(human.z) < 2.2;
   if (hit.isParryWindow) return 'drive';
+  const energy = unit(player.stamina ?? 1);
+  const endurance = attribute(player, 'stamina', 'staminaDrainScale');
+  if (energy < 0.4 && random() < (0.4 - energy) * (3 - endurance)) return 'clear';
+  const skill = attribute(player, 'technique', 'netControlScale');
+  const speed = attribute(player, 'speed', 'moveSpeedScale');
+  const power = attribute(player, 'power', 'powerScale');
+  const finesse = (0.15 + preset.perfectChance) * (0.32 + skill * 0.68) * (0.4 + energy * 0.6);
+  const depth = Math.abs(shuttle.pos.z);
+  if (depth < 2.45 && shuttle.pos.y > 0.65 && !atNet
+      && random() < finesse * (0.55 + speed * 0.45 + (deep ? 0.3 : 0))) return 'net';
+  if (!(player.feintCooldown > 0) && depth < 4.8 && shuttle.pos.y > 1.12 && hit.timingScore > 0.35
+      && random() < finesse * (atNet ? 0.55 : 0.34)) return 'feint';
   if (atNet || shuttle.pos.y < 1.05) return 'clear';
   if (deep && random() < preset.dropChance * 2) return 'drop';
-  if (shuttle.pos.y >= 1.85 && random() < preset.smashChance) {
+  if (shuttle.pos.y >= 1.85 && random() < preset.smashChance * (0.6 + power) * energy) {
     if (!hit.isPerfectWindow || plan.perfect) return 'smash';
   }
   if (random() < preset.dropChance) return 'drop';
@@ -87,9 +108,12 @@ function selectShot(preset, human, shuttle, hit, plan, random) {
 export function createAIController(difficultyId = 'club', options = {}) {
   let preset, phase, hitTime, lastHitter, elapsed, plan, startMs;
   let training = false;
+  let onFeintDeceived, staggered, wrongX, wrongZ, staggerDuration;
   let random = Math.random;
 
   function reset() {
+    if (staggered) staggered.staggerTimer = 0;
+    staggered = null;
     phase = hitTime = lastHitter = startMs = null;
     plan = undefined;
     elapsed = 0;
@@ -101,6 +125,7 @@ export function createAIController(difficultyId = 'club', options = {}) {
   }
 
   function setOptions(next = {}) {
+    if (Object.hasOwn(next, 'onFeintDeceived')) onFeintDeceived = next.onFeintDeceived;
     if (Object.hasOwn(next, 'mode')) training = next.mode === 'training_smash';
     // 每拍重置预判时不重播随机序列。显式传入 seed 可从头重赛。
     if (Object.hasOwn(next, 'seed')) {
@@ -119,6 +144,19 @@ export function createAIController(difficultyId = 'club', options = {}) {
       hitTime = shuttle.hitTime;
       lastHitter = shuttle.lastHitter;
       startMs = nowMs;
+      if (phase === 'rally' && shuttle.inFlight && shuttle.isFeint && lastHitter !== aiPlayer.side) {
+        const deception = humanPlayer.feintDeception ?? humanPlayer.stats?.feintDeception ?? shuttle.feintDeception ?? 0.65;
+        if (random() < unit(deception > 1 ? deception / 100 : deception) * (1 - 0.72 * preset.perfectChance)) {
+          const target = predictLandingPoint(shuttle);
+          const dx = aiPlayer.x - target.x, dz = aiPlayer.z - target.z;
+          const length = Math.hypot(dx, dz);
+          wrongX = length ? dx / length : 1;
+          wrongZ = length ? dz / length : 0;
+          staggered = aiPlayer;
+          aiPlayer.staggerTimer = staggerDuration = 0.25 + random() * 0.13;
+          onFeintDeceived?.(aiPlayer.side);
+        }
+      }
     }
     elapsed += dt;
     if (Number.isFinite(nowMs) && Number.isFinite(startMs)) {
@@ -136,6 +174,15 @@ export function createAIController(difficultyId = 'club', options = {}) {
       const base = { x: 0, z: aiPlayer.side === 'near' ? 3.4 : -3.4 };
       return approach(aiPlayer, base, preset.moveSpeedScale, dt);
     }
+    if (staggered) {
+      const age = Math.max(0, elapsed - dt);
+      aiPlayer.staggerTimer = Math.max(0, staggerDuration - age);
+      if (aiPlayer.staggerTimer > 0) {
+        const step = 0.52 * unit((0.11 - age) / Math.max(dt, 1e-6));
+        return { ...idle(), moveX: wrongX * step, moveZ: wrongZ * step };
+      }
+      staggered = null;
+    }
     if (elapsed < reaction) return idle();
     if (plan === undefined) {
       plan = planReturn(shuttle, aiPlayer, preset, random);
@@ -145,19 +192,100 @@ export function createAIController(difficultyId = 'club', options = {}) {
 
     const hit = evaluateHitWindow(aiPlayer, shuttle, matchState);
     const advanced = !training && (preset.id === 'provincial' || preset.id === 'master');
-    const special = advanced && hit.isNetKillWindow ? 'net_kill'
+    const special = advanced && (aiPlayer.stamina ?? 1) > 0.3 && hit.isNetKillWindow ? 'net_kill'
       : advanced && hit.isDiveSaveWindow ? 'dive_save' : null;
     const earlyAttack = training ? hit.isPerfectWindow : (hit.isPerfectWindow || hit.isParryWindow) && plan.perfect;
     if (!hit.canHit || (elapsed < plan.delay && !earlyAttack && !special)) {
       return approach(aiPlayer, plan, preset.moveSpeedScale, dt);
     }
     const shotType = training ? (random() < 0.85 ? 'smash' : 'drive')
-      : special ?? selectShot(preset, humanPlayer, shuttle, hit, plan, random);
-    const direction = Math.abs(humanPlayer.x) > 0.45 ? -Math.sign(humanPlayer.x)
+      : special ?? selectShot(preset, aiPlayer, humanPlayer, shuttle, hit, plan, random);
+    const direction = shotType === 'feint' && Math.abs(shuttle.pos.x) > 0.4
+      ? -Math.sign(shuttle.pos.x) : Math.abs(humanPlayer.x) > 0.45 ? -Math.sign(humanPlayer.x)
       : random() < 0.5 ? -1 : 1;
     const width = (0.45 + 0.4 * random()) * preset.moveSpeedScale ** 2;
     return { ...idle(), wantHit: true, shotType, aimX: direction * width };
   }
 
   return { setDifficulty, getDifficulty: () => preset.id, setOptions, reset, update };
+}
+
+// 同一场比赛共用 shuttle。按拍锁定接球权和站位，避免穿越中线时双方同时换位。
+const rotations = new WeakMap();
+function rotation(shuttle, first, second, opponent) {
+  const cached = rotations.get(first);
+  if (cached && cached.shuttle === shuttle && cached.second === second
+      && cached.time === shuttle.hitTime && cached.hitter === shuttle.lastHitter) return cached;
+  const landing = predictLandingPoint(shuttle);
+  const own = shuttle.lastHitter === first.side;
+  const front = Math.abs(first.z) <= Math.abs(second.z) ? first : second;
+  const left = first.x <= second.x ? first : second;
+  const short = Math.abs(landing.z) < 2.65;
+  function cost(p) {
+    const distance = Math.hypot(p.x - landing.x, p.z - landing.z);
+    return distance - ((p === front) === short ? 0.65 : 0);
+  }
+  const receiver = cost(first) <= cost(second) ? first : second;
+  const smash = shuttle.shotType === 'smash' || shuttle.shotType === 'burst'
+    || shuttle.shotType === 'jump_smash' || shuttle.actionType === 'jump_smash';
+  const defend = own ? Math.abs(landing.z) > 4.3 && landing.apexY > 3.5 && !smash
+    : smash || opponent.actionType === 'jump_smash';
+  const attack = Math.max(Math.abs(first.z), Math.abs(second.z)) > 3.4
+    || (own && (smash || shuttle.shotType === 'drop' || shuttle.shotType === 'net'));
+  const state = { shuttle, second, time: shuttle.hitTime, hitter: shuttle.lastHitter,
+    front, left, receiver, landing, defend: defend || !attack };
+  rotations.set(first, state);
+  return state;
+}
+
+// 每个 AI 槽位一个实例。update 与单打参数相同，末尾追加同队球员 teammate。
+// 第三个参数传对手击球者。队友也可通过 options.teammate 提供。
+export function createDoublesAIController(difficultyId = 'club', options = {}) {
+  if (typeof difficultyId === 'object') {
+    options = difficultyId;
+    difficultyId = options.difficultyId ?? 'club';
+  }
+  const singles = createAIController(difficultyId, options);
+  let tacticMode = options.tacticMode ?? 'auto';
+  function setOptions(next = {}) {
+    options = { ...options, ...next };
+    tacticMode = options.tacticMode ?? 'auto';
+    singles.setOptions(next);
+  }
+  function update(dt, player, opponent, shuttle, match, nowMs, teammate = options.teammate) {
+    const side = player.side;
+    const slot = options.slot ?? player.slot ?? (side === 'near' ? 'near_2' : 'far_1');
+    if (match.phase !== 'rally' || !shuttle.inFlight) {
+      rotations.delete(player);
+      if (teammate) rotations.delete(teammate);
+      if (match.phase === 'serve' && slot !== (match.serverSlot ?? side + '_1')) {
+        singles.reset();
+        return idle();
+      }
+      return singles.update(dt, player, opponent, shuttle, match, nowMs);
+    }
+    if (!teammate) return idle();
+    const first = slot.endsWith('_1') ? player : teammate;
+    const second = first === player ? teammate : player;
+    const r = rotation(shuttle, first, second, opponent);
+    const incoming = shuttle.lastHitter !== side;
+    const receiving = incoming && r.landing.inBounds && r.landing.side === side;
+    if (receiving && r.receiver === player) {
+      return singles.update(dt, player, opponent, shuttle, match, nowMs);
+    }
+    singles.reset();
+    const defend = tacticMode === 'defend' || (tacticMode === 'auto' && r.defend);
+    const sign = side === 'near' ? 1 : -1;
+    const front = receiving ? Math.abs(r.landing.z) >= 2.65 : player === r.front;
+    let x = defend ? (r.left === player ? -1.45 : 1.45)
+      : front ? Math.max(-1, Math.min(1, shuttle.pos.x * 0.36)) : 0;
+    const z = sign * (defend ? 3.55 : front ? 2.05 : 4.65);
+    // 接球者跨区时让出其落点，近身时沿外侧绕行。
+    if (receiving && Math.hypot(x - r.landing.x, z - r.landing.z) < 1.15) x = -Math.sign(x || 1) * 1.45;
+    if (Math.hypot(player.x - teammate.x, player.z - teammate.z) < 0.95) {
+      x = Math.max(-2.5, Math.min(2.5, teammate.x + (r.left === player ? -1.2 : 1.2)));
+    }
+    return approach(player, { x, z }, AI_PRESETS[singles.getDifficulty()].moveSpeedScale, dt);
+  }
+  return { ...singles, update, setOptions, setTacticMode: mode => setOptions({ tacticMode: mode }) };
 }

@@ -1,11 +1,23 @@
-// 现代羽联体育竞技界面：首页 / 等房 / HUD / 播报 / 战报
+// 《昆仑羽刃》界面：首页 / 等房 / HUD / 播报 / 战报
+import { CHARACTERS, getCharacterById } from './profile.js';
+
 const $ = (id) => document.getElementById(id);
+
+const DEFAULT_NICKNAME = '昆仑球手';
+const DEFAULT_CHARACTER = 'xulei';
+const DEFAULT_TEAMMATE = 'lindan';
+const ATTR_FIELDS = [
+  { key: 'power', label: '力量' },
+  { key: 'speed', label: '速度' },
+  { key: 'stamina', label: '耐力' },
+  { key: 'technique', label: '技巧' }
+];
 
 const ICON_SOUND = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg>';
 const ICON_MUTE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><line x1="16" y1="9" x2="21" y2="15"></line><line x1="21" y1="9" x2="16" y2="15"></line></svg>';
 const ICON_FULLSCREEN_ENTER = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
 const ICON_FULLSCREEN_EXIT = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
-const HIT_FEEDBACK_QUALITIES = new Set(['burst', 'perfect', 'parry', 'net_kill', 'dive_save', 'good', 'late', 'serve']);
+const HIT_FEEDBACK_QUALITIES = new Set(['burst', 'perfect', 'parry', 'net_kill', 'net', 'feint', 'dive_save', 'good', 'late', 'serve']);
 const CAMERA_MODE_LABELS = Object.freeze({
   behind: '背视', broadcast: '转播', low: '贴地', sideline: '侧视'
 });
@@ -19,9 +31,11 @@ function resolveSpeedTag(shotType = 'clear', quality = 'good') {
   const q = typeof quality === 'string' ? quality.trim().toLowerCase() : '';
   const combined = `${shot} ${q}`;
   if (/burst|blade|必杀|羽刃|奥义/.test(combined)) return 'BLADE';
+  if (/feint|假动作|晃骗/.test(combined)) return 'FEINT';
   if (/parry|弹反/.test(combined)) return 'PARRY';
   if (/net_kill|net kill|扑杀|网前/.test(combined)) return 'NET KILL';
   if (/dive_save|dive|鱼跃|救球/.test(combined)) return 'DIVE';
+  if (/net|搓网|搓球|放网/.test(combined)) return 'NET';
   if (/smash|jump_smash|重杀|杀球/.test(combined)) return 'SMASH';
   if (/drive|平抽/.test(combined)) return 'DRIVE';
   if (/drop|吊球|搓球|放网/.test(combined)) return 'DROP';
@@ -34,7 +48,9 @@ function resolveHitQuality(label, quality) {
     if (HIT_FEEDBACK_QUALITIES.has(q)) return q;
   }
   const upper = String(label || '').toUpperCase();
-  if (upper.includes('NET_KILL') || upper.includes('NET KILL') || upper.includes('扑杀') || upper.includes('网前')) return 'net_kill';
+  if (upper.includes('FEINT') || upper.includes('假动作') || upper.includes('晃骗') || upper.includes('DECEPTION')) return 'feint';
+  if (upper.includes('NET_KILL') || upper.includes('NET KILL') || upper.includes('扑杀') || upper.includes('网前扑杀')) return 'net_kill';
+  if (upper.includes('搓网') || upper.includes('搓球') || upper.includes('放网') || upper.includes('勾网') || upper.includes('NET')) return 'net';
   if (upper.includes('DIVE') || upper.includes('鱼跃') || upper.includes('救球')) return 'dive_save';
   if (upper.includes('BURST') || upper.includes('必杀') || upper.includes('奥义') || upper.includes('羽刃')) return 'burst';
   if (upper.includes('PARRY') || upper.includes('弹反')) return 'parry';
@@ -172,6 +188,38 @@ function ensureMatchUI() {
   if (!$('result-rally-chart')) grid?.insertAdjacentHTML('afterend', '<div id="result-rally-chart" hidden></div>');
   if (!$('copy-report-btn')) $('rematch-btn')?.parentElement?.insertAdjacentHTML?.('beforebegin',
     '<button id="copy-report-btn" class="btn btn-ghost btn-block" type="button" style="margin-bottom:8px">复制战绩</button>');
+
+  // v3.0 首页赛制切换 / 四维属性 / 双打搭档兜底（旧缓存页补齐缺失控件）
+  if (!$('match-format-switch')) $('profile-banner')?.insertAdjacentHTML?.('beforebegin', `
+    <div id="match-format-switch" class="match-format-switch" role="radiogroup" aria-label="比赛赛制">
+      <button id="format-singles-btn" class="format-btn is-selected" type="button" data-format="singles" role="radio" aria-checked="true">单打 1v1</button>
+      <button id="format-doubles-btn" class="format-btn" type="button" data-format="doubles" role="radio" aria-checked="false">双打 2v2</button>
+    </div>`);
+  if (!$('character-stats')) $('character-grid')?.insertAdjacentHTML?.('afterend', `
+    <div id="character-stats" class="character-stats" aria-live="polite">
+      <div class="character-stats-head">
+        <div class="character-stats-identity">
+          <strong id="character-stats-name"></strong>
+          <span id="character-stats-hand" class="hand-badge">右手持拍</span>
+        </div>
+        <span id="character-stats-title" class="character-stats-title"></span>
+      </div>
+      <div class="attr-list">${ATTR_FIELDS.map(({ key, label }) => `
+        <div class="attr-row" data-attr="${key}">
+          <span class="attr-label">${label}</span>
+          <div class="attr-track"><div id="attr-${key}-fill" class="attr-fill" style="width:0%"></div></div>
+          <strong id="attr-${key}-val" class="attr-val">0</strong>
+        </div>`).join('')}
+      </div>
+    </div>`);
+  if (!$('teammate-selector')) $('character-stats')?.insertAdjacentHTML?.('afterend', `
+    <div id="teammate-selector" class="teammate-selector" hidden>
+      <div class="teammate-head">
+        <span class="teammate-label">双打搭档</span>
+        <strong id="teammate-summary" class="teammate-summary"></strong>
+      </div>
+      <div id="teammate-grid" class="teammate-grid" role="radiogroup" aria-label="选择双打搭档"></div>
+    </div>`);
 }
 
 export function createUI(handlers = {}) {
@@ -194,6 +242,13 @@ export function createUI(handlers = {}) {
   const profileLongestRally = $('profile-longest-rally');
   const characterGrid = $('character-grid');
   const racketGrid = $('racket-grid');
+  const formatSwitch = $('match-format-switch');
+  const formatSinglesBtn = $('format-singles-btn');
+  const formatDoublesBtn = $('format-doubles-btn');
+  const characterStats = $('character-stats');
+  const teammateSelector = $('teammate-selector');
+  const teammateGrid = $('teammate-grid');
+  const teammateSummary = $('teammate-summary');
   const diffCards = Array.from(document.querySelectorAll('.diff-card'));
   const startSingleBtn = $('start-single-btn');
   const startTournamentBtn = $('start-tournament-btn');
@@ -294,8 +349,10 @@ export function createUI(handlers = {}) {
   const backHomeBtn = $('back-home-btn');
 
   let selectedDifficulty = 'club';
+  let selectedMatchFormat = 'singles';
+  let selectedTeammate = DEFAULT_TEAMMATE;
   let selectedCharacter = (characterGrid?.querySelector('[data-character].is-selected')?.dataset.character)
-    || (characterGrid?.querySelector('[data-character]')?.dataset.character) || 'linfeng';
+    || (characterGrid?.querySelector('[data-character]')?.dataset.character) || DEFAULT_CHARACTER;
   let selectedRacket = (racketGrid?.querySelector('[data-racket].is-selected')?.dataset.racket)
     || (racketGrid?.querySelector('[data-racket]')?.dataset.racket) || 'carbon';
   let urlRoom = '';
@@ -320,7 +377,7 @@ export function createUI(handlers = {}) {
 
   function getNickname() {
     const name = (nicknameInput && nicknameInput.value || '').trim();
-    return name || '羽刃玩家';
+    return name || DEFAULT_NICKNAME;
   }
 
   function setNickname(name) {
@@ -350,16 +407,24 @@ export function createUI(handlers = {}) {
   function showHitFeedback(label, quality = 'good') {
     const text = String(label || '').trim();
     if (!text || !hitFeedback) return;
-    const q = resolveHitQuality(text, quality);
+    const q = /假动作|晃骗|FEINT/i.test(text) && quality !== 'burst'
+      ? 'feint'
+      : resolveHitQuality(text, quality);
     if (hitFeedbackTimer) clearTimeout(hitFeedbackTimer);
     hitFeedback.hidden = false;
     hitFeedback.textContent = text;
-    hitFeedback.className = `hit-feedback quality-${q}`;
+    const classes = ['hit-feedback', `quality-${q}`];
+    if (/反手|BACKHAND/.test(text)) classes.push('is-backhand');
+    if (/正手|FOREHAND/.test(text)) classes.push('is-forehand');
+    if (/假动作|晃骗|FEINT/.test(text)) classes.push('is-feint-label');
+    hitFeedback.className = classes.join(' ');
     void hitFeedback.offsetWidth;
     hitFeedback.classList.add('is-visible');
     const duration = q === 'burst' ? 1200
       : q === 'net_kill' ? 1080
       : q === 'dive_save' ? 1020
+      : q === 'feint' ? 1000
+      : q === 'net' ? 900
       : (q === 'perfect' || q === 'parry' ? 960 : 720);
     hitFeedbackTimer = setTimeout(() => {
       hitFeedback.classList.remove('is-visible');
@@ -390,15 +455,93 @@ export function createUI(handlers = {}) {
     if (profileLongestRally) profileLongestRally.textContent = String(p.longestRally ?? p.bestRally ?? 0);
   }
 
-  function setLoadoutUI(characterId, racketId) {
+  function renderCharacterStats(characterId) {
+    const character = getCharacterById(characterId);
+    const attrs = character?.attrs || {};
+    if (characterStats) characterStats.dataset.character = character.id;
+    const nameEl = $('character-stats-name');
+    const handEl = $('character-stats-hand');
+    const titleEl = $('character-stats-title');
+    if (nameEl) nameEl.textContent = character.name;
+    if (handEl) {
+      const leftHanded = character.handedness === 'left';
+      handEl.textContent = leftHanded ? '左手持拍' : '右手持拍';
+      handEl.classList.toggle('is-left-handed', leftHanded);
+    }
+    if (titleEl) titleEl.textContent = character.title || '';
+    for (const { key } of ATTR_FIELDS) {
+      const value = Math.max(1, Math.min(100, Number(attrs[key]) || 1));
+      const fill = $(`attr-${key}-fill`);
+      const val = $(`attr-${key}-val`);
+      const row = characterStats?.querySelector?.(`.attr-row[data-attr="${key}"]`);
+      if (fill) fill.style.width = `${value}%`;
+      if (val) val.textContent = String(value);
+      if (row) row.dataset.value = String(value);
+    }
+  }
+
+  function renderTeammateSelector() {
+    if (teammateSelector) teammateSelector.hidden = selectedMatchFormat !== 'doubles';
+    if (!teammateGrid) return;
+    const partner = getCharacterById(selectedTeammate);
+    const main = getCharacterById(selectedCharacter);
+    if (teammateSummary) teammateSummary.textContent = `${main.name} + ${partner.name}`;
+    const options = CHARACTERS.filter((c) => c.id !== selectedCharacter);
+    teammateGrid.replaceChildren();
+    for (const character of options) {
+      const btn = document.createElement('button');
+      const active = character.id === selectedTeammate;
+      btn.type = 'button';
+      btn.className = `teammate-chip${active ? ' is-selected' : ''}`;
+      btn.dataset.teammate = character.id;
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+      const leftTag = character.handedness === 'left' ? '<small>左手</small>' : '';
+      btn.innerHTML = `<span class="teammate-badge">${character.badge}</span><strong>${character.name}</strong>${leftTag}`;
+      teammateGrid.appendChild(btn);
+    }
+  }
+
+  function setMatchFormat(format, { silent = false } = {}) {
+    const next = format === 'doubles' ? 'doubles' : 'singles';
+    selectedMatchFormat = next;
+    for (const btn of [formatSinglesBtn, formatDoublesBtn]) {
+      if (!btn) continue;
+      const active = btn.dataset.format === next;
+      btn.classList.toggle('is-selected', active);
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    if (formatSwitch) formatSwitch.dataset.format = next;
+    renderTeammateSelector();
+    if (!silent) handlers.onSelectMatchFormat?.(next);
+    return next;
+  }
+
+  function setTeammate(characterId, { silent = false } = {}) {
+    const valid = CHARACTERS.some((c) => c.id === characterId) && characterId !== selectedCharacter;
+    if (valid) selectedTeammate = String(characterId);
+    else if (selectedTeammate === selectedCharacter) {
+      selectedTeammate = CHARACTERS.find((c) => c.id !== selectedCharacter)?.id || DEFAULT_TEAMMATE;
+    }
+    renderTeammateSelector();
+    if (!silent) handlers.onSelectTeammate?.(selectedTeammate);
+    return selectedTeammate;
+  }
+
+  function setLoadoutUI(characterId, racketId, teammateId) {
     let charId = characterId;
     let rackId = racketId;
     if (characterId && typeof characterId === 'object') {
       charId = characterId.characterId;
       rackId = characterId.racketId;
+      teammateId = characterId.teammateId ?? teammateId;
     }
-    if (charId) {
+    if (charId && CHARACTERS.some((c) => c.id === charId)) {
+      const prevCharacter = selectedCharacter;
       selectedCharacter = String(charId);
+      if (selectedTeammate === selectedCharacter) selectedTeammate = prevCharacter;
       const cards = characterGrid
         ? characterGrid.querySelectorAll('[data-character]')
         : document.querySelectorAll('[data-character]');
@@ -409,6 +552,10 @@ export function createUI(handlers = {}) {
         card.setAttribute('aria-checked', active ? 'true' : 'false');
         card.setAttribute('aria-pressed', active ? 'true' : 'false');
       }
+      renderCharacterStats(selectedCharacter);
+    }
+    if (teammateId && CHARACTERS.some((c) => c.id === teammateId) && teammateId !== selectedCharacter) {
+      selectedTeammate = String(teammateId);
     }
     if (rackId) {
       selectedRacket = String(rackId);
@@ -423,6 +570,7 @@ export function createUI(handlers = {}) {
         card.setAttribute('aria-pressed', active ? 'true' : 'false');
       }
     }
+    renderTeammateSelector();
   }
 
   function setStaminaBar(el, value) {
@@ -433,6 +581,18 @@ export function createUI(handlers = {}) {
     el.style.width = `${pct.toFixed(1)}%`;
     el.classList.toggle('is-mid', pct >= 28 && pct <= 55);
     el.classList.toggle('is-low', pct < 28);
+    const lowStamina = pct < 25;
+    el.classList.toggle('is-low-stamina', lowStamina);
+    el.closest?.('.hud-bar')?.classList.toggle('is-low-stamina', lowStamina);
+    if (el === hudStaminaFill) hudBars?.classList.toggle('is-low-stamina', lowStamina);
+  }
+
+  function setLowStamina(active) {
+    const on = !!active;
+    const fill = hudStaminaFill || $('hud-stamina-fill');
+    fill?.classList.toggle('is-low-stamina', on);
+    fill?.closest?.('.hud-bar')?.classList.toggle('is-low-stamina', on);
+    hudBars?.classList.toggle('is-low-stamina', on);
   }
 
   function updateBars(stamina, energy, modeLabel, farStamina) {
@@ -989,7 +1149,7 @@ export function createUI(handlers = {}) {
     if (statMaxSpeed) statMaxSpeed.textContent = maxSpeed;
     renderRallyChart(rallyHistory);
     shareText = [
-      `🏸《羽刃：极速对决》｜${won ? '拿下胜利！' : '惜败，再战！'}`,
+      `🏸《昆仑羽刃》｜${won ? '拿下胜利！' : '惜败，再战！'}`,
       `比分 ${score.near ?? 0} : ${score.far ?? 0}　·　最长多拍 ${longest} 拍`,
       `重杀 ${smashes} 次　·　完美击球 ${perfects} 次　·　弹反 ${parries} 次`,
       `⚡ 最高球速 ${maxSpeed}`
@@ -1044,6 +1204,23 @@ export function createUI(handlers = {}) {
     closeSettings();
     handlers.onReplayTutorial?.();
   });
+  if (formatSwitch) {
+    formatSwitch.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('[data-format]') : null;
+      if (!btn || !formatSwitch.contains(btn)) return;
+      setMatchFormat(btn.dataset.format);
+    });
+  }
+  if (teammateGrid) {
+    teammateGrid.addEventListener('click', (e) => {
+      const chip = e.target && e.target.closest ? e.target.closest('[data-teammate]') : null;
+      if (!chip || !teammateGrid.contains(chip)) return;
+      const next = setTeammate(chip.dataset.teammate);
+      if (!handlers.onSelectTeammate) {
+        handlers.onLoadoutChange?.(selectedCharacter, selectedRacket, next);
+      }
+    });
+  }
   if (characterGrid) {
     characterGrid.addEventListener('click', (e) => {
       const card = e.target && e.target.closest ? e.target.closest('[data-character]') : null;
@@ -1051,7 +1228,8 @@ export function createUI(handlers = {}) {
       const charId = card.dataset.character;
       if (!charId) return;
       setLoadoutUI(charId, selectedRacket);
-      handlers.onLoadoutChange?.(selectedCharacter, selectedRacket);
+      handlers.onSelectCharacter?.(selectedCharacter);
+      handlers.onLoadoutChange?.(selectedCharacter, selectedRacket, selectedTeammate);
     });
   }
   if (racketGrid) {
@@ -1061,7 +1239,7 @@ export function createUI(handlers = {}) {
       const rackId = card.dataset.racket;
       if (!rackId) return;
       setLoadoutUI(selectedCharacter, rackId);
-      handlers.onLoadoutChange?.(selectedCharacter, selectedRacket);
+      handlers.onLoadoutChange?.(selectedCharacter, selectedRacket, selectedTeammate);
     });
   }
 
@@ -1073,6 +1251,8 @@ export function createUI(handlers = {}) {
   }
   setDifficulty('club');
   updateCameraMode('behind');
+  setLoadoutUI(selectedCharacter, selectedRacket, selectedTeammate);
+  setMatchFormat('singles', { silent: true });
 
   if (startSingleBtn) startSingleBtn.addEventListener('click', () => {
     if (typeof handlers.onStartSingle === 'function') handlers.onStartSingle(selectedDifficulty);
@@ -1255,9 +1435,14 @@ export function createUI(handlers = {}) {
     showResult,
     updateHUD,
     updateBars,
+    setLowStamina,
     renderProfile,
     setLoadoutUI,
-    getLoadout: () => ({ characterId: selectedCharacter, racketId: selectedRacket }),
+    getLoadout: () => ({ characterId: selectedCharacter, racketId: selectedRacket, teammateId: selectedTeammate }),
+    setMatchFormat,
+    getMatchFormat: () => selectedMatchFormat,
+    setTeammate,
+    getTeammate: () => selectedTeammate,
     setLatency,
     setPing,
     setReconnectBanner,

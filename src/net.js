@@ -23,7 +23,7 @@ export function buildSpectateUrl(roomId) {
 }
 
 const sideFields = new Set(['side', 'server', 'scorer', 'winner', 'lastHitter', 'hitter']);
-const axes = new Set(['x', 'z', 'vx', 'vz']);
+const axes = new Set(['x', 'z', 'vx', 'vz', 'partnerX', 'partnerZ', 'partnerVx', 'partnerVz']);
 
 function mirror(value, key) {
   if (axes.has(key) && typeof value === 'number') return -value;
@@ -70,7 +70,7 @@ export function createNetClient(callbacks = {}) {
 
   function send(type, data = {}) {
     if (socket?.readyState !== WebSocket.OPEN) return false;
-    const fields = role === 'p2' ? mirror(data) : data;
+    const fields = (role === 'p2' || role === 'p4') ? mirror(data) : data;
     socket.send(JSON.stringify({ ...fields, type }));
     return true;
   }
@@ -90,6 +90,10 @@ export function createNetClient(callbacks = {}) {
     }
     if (typeof msg?.type !== 'string') return;
     if (msg.roomId && roomId && msg.roomId !== roomId) return;
+    // The third and fourth seats join a match already in progress.
+    if (msg.type === 'room_joined' && msg.started && msg.role && entry?.type === 'join_room') {
+      msg.type = 'match_start';
+    }
     if (msg.type === 'match_start') {
       if (!entry && !roomId) {
         // A human match can race with cancelMatch while the reply is in flight.
@@ -117,8 +121,11 @@ export function createNetClient(callbacks = {}) {
       role = 'spectator';
       roomId = msg.roomId;
     }
-    if (role === 'p2') msg = mirror(msg);
+    if (role === 'p2' || role === 'p4') msg = mirror(msg);
     switch (msg.type) {
+      case 'room_joined':
+        if (roomId && msg.started) callbacks.onRosterChange?.(msg);
+        break;
       case 'room_created':
         if (entry?.type !== 'create_room') return;
         entry = null;

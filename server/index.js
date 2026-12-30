@@ -11,6 +11,7 @@ const MIME = new Map([
   ['.html', 'text/html'], ['.css', 'text/css'], ['.js', 'text/javascript'],
   ['.mjs', 'text/javascript'], ['.json', 'application/json'],
   ['.svg', 'image/svg+xml'], ['.png', 'image/png'],
+  ['.mp3', 'audio/mpeg'], ['.ogg', 'audio/ogg'], ['.wav', 'audio/wav'],
 ]);
 
 async function serveHttp(req, res, getStats) {
@@ -55,8 +56,49 @@ const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const AI_NAMES = ['小林爱挑球', '羽球阿哲', '晚风穿堂', '橙子同学', '周末打球吗', '网前小许', '林间飞羽', '阿远不熬夜'];
 const DIFFICULTIES = ['rookie', 'club', 'provincial', 'master'];
 const EMOTES = new Set(['nice', 'steady', 'again', 'fire']);
+const SLOTS = Object.freeze(['p1', 'p2', 'p3', 'p4']);
+const VALID_SHOT_TYPES = new Set([...SHOT_TYPES, 'net', 'feint']);
+const VALID_STROKE_HANDS = new Set(['forehand', 'backhand']);
+const VALID_FOOTWORK = new Set(['idle', 'split', 'lunge', 'chasse', 'jump_back', 'recover']);
+// Fields owned by the server or by the core position/score protocol, never copied verbatim.
+const RESERVED_META = new Set([
+  'type', 't', 'serverTime', 'playerToken', 'roomId', 'x', 'z', 'vx', 'vz',
+  'side', 'slot', 'rallyId', 'score', 'server', 'phase', 'winner',
+  'scorer', 'reason', 'landingResult', 'landing', 'matchOver', 'lastHitter', 'hitter',
+]);
 const pick = list => list[randomInt(list.length)];
 const nickname = name => typeof name === 'string' && name.trim() ? name.trim().slice(0, 24) : '球友';
+const slotSide = slot => slot === 'p1' || slot === 'p3' ? 'near' : 'far';
+const isDoubles = room => room?.matchFormat === 'doubles';
+
+function shortText(value, limit = 40) {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, limit) : null;
+}
+
+function matchOptions(msg) {
+  const matchFormat = msg?.matchFormat === 'doubles' ? 'doubles' : 'singles';
+  return {
+    matchFormat,
+    teamMode: matchFormat === 'doubles' && msg?.teamMode === 'coop' ? 'coop' : 'versus',
+    characterId: shortText(msg?.characterId),
+    partnerCharacterId: shortText(msg?.partnerCharacterId),
+  };
+}
+
+function forwardedFields(msg, axesAllowed = false) {
+  const out = {};
+  for (const [key, value] of Object.entries(msg)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (RESERVED_META.has(key) && !(axesAllowed && (key === 'x' || key === 'z' || key === 'vx' || key === 'vz'))) continue;
+    if (key === 'pos' || key === 'vel') {
+      if (value && typeof value === 'object' && !Array.isArray(value)
+        && Object.values(value).every(Number.isFinite)) out[key] = value;
+    } else if (value == null || ['string', 'boolean'].includes(typeof value) || Number.isFinite(value)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
 
 function send(player, type, fields = {}) {
   if (player?.ws?.readyState === WebSocket.OPEN) {
@@ -70,8 +112,35 @@ function sendSpectators(room, type, fields) {
 }
 
 function sendPlayers(room, type, fields) {
-  send(room.p1, type, fields);
-  send(room.p2, type, fields);
+  if (isDoubles(room)) {
+    for (const slot of SLOTS) send(room[slot], type, fields);
+  } else {
+    send(room.p1, type, fields);
+    send(room.p2, type, fields);
+  }
+}
+
+function seatOf(room, player) {
+  for (const slot of SLOTS) if (room[slot] === player) return slot;
+  return null;
+}
+
+// Doubles: teammates first for local UI, plus opponents; singles: the single rival.
+function peersOf(room, player) {
+  if (isDoubles(room)) {
+    const side = slotSide(seatOf(room, player));
+    return SLOTS.map(slot => room[slot]).filter(peer => peer && peer !== player && slotSide(peer.slot) !== side);
+  }
+  const peer = opponentOf(room, player);
+  return peer ? [peer] : [];
+}
+
+function othersOf(room, player) {
+  if (isDoubles(room)) {
+    return SLOTS.map(slot => room[slot]).filter(peer => peer && peer !== player);
+  }
+  const peer = opponentOf(room, player);
+  return peer ? [peer] : [];
 }
 
 function opponentOf(room, player) {
@@ -79,7 +148,7 @@ function opponentOf(room, player) {
 }
 
 function relay(room, player, type, fields) {
-  send(opponentOf(room, player), type, fields);
+  for (const peer of othersOf(room, player)) send(peer, type, fields);
   sendSpectators(room, type, fields);
 }
 
@@ -93,32 +162,82 @@ function fail(player, code, message) {
 
 function snapshot(room) {
   const { score, server, phase, winner } = room.match;
-  return { roomId: room.id, rallyId: room.rallyId, score, server, phase, winner, matchOver: !!winner };
+  const flight = isDoubles(room) && phase === 'rally' && room.currentHit
+    ? { currentHit: room.currentHit, flightAgeMs: Date.now() - room.currentHit.serverTime } : {};
+  return { ...flight, roomId: room.id, rallyId: room.rallyId, score, server, phase, winner, matchOver: !!winner };
+}
+
+function playersList(room) {
+  return SLOTS.filter(slot => room[slot]).map(slot => ({
+    slot,
+    name: room[slot].name,
+    characterId: room[slot].characterId ?? null,
+    partnerCharacterId: room[slot].partnerCharacterId ?? null,
+    side: slotSide(slot),
+  }));
+}
+
+function doublesFields(room) {
+  return isDoubles(room)
+    ? { matchFormat: 'doubles', teamMode: room.teamMode, players: playersList(room) }
+    : {};
 }
 
 function spectatorSnapshot(room) {
-  return {
+  const base = {
     ...snapshot(room), p1Name: room.p1?.name || '房主', p2Name: room.p2?.name || '等待加入',
     spectatorCount: room.spectators.size,
   };
+  if (isDoubles(room)) {
+    return {
+      ...base, ...doublesFields(room),
+      p3Name: room.p3?.name || '等待加入', p4Name: room.p4?.name || '等待加入',
+    };
+  }
+  return base;
 }
 
 function playerSnapshot(room, player) {
-  const opponent = opponentOf(room, player);
-  return {
-    ...snapshot(room), role: player === room.p1 ? 'p1' : 'p2', playerToken: player.playerToken,
-    opponent: opponent.name, opponentName: opponent.name, spectatorCount: room.spectators.size,
+  const role = seatOf(room, player);
+  const rivals = peersOf(room, player);
+  const opponent = rivals[0]?.name ?? '等待加入';
+  const base = {
+    ...snapshot(room), role, playerToken: player.playerToken,
+    opponent, opponentName: opponent, spectatorCount: room.spectators.size,
   };
+  if (isDoubles(room)) {
+    return { ...base, ...doublesFields(room), slot: role, side: slotSide(role), team: slotSide(role) };
+  }
+  return base;
 }
 
 function beginMatch(room) {
-  room.match = createMatchState();
+  room.match = isDoubles(room) ? createMatchState({ matchFormat: 'doubles' }) : createMatchState();
   room.lastHitter = null;
   room.rematch.clear();
-  for (const player of [room.p1, room.p2]) {
-    send(player, 'match_start', playerSnapshot(room, player));
+  room.started = true;
+  for (const slot of SLOTS) {
+    if (room[slot]) send(room[slot], 'match_start', playerSnapshot(room, room[slot]));
   }
   sendSpectators(room, 'match_start', spectatorSnapshot(room));
+}
+
+function broadcastRoomJoined(room, joiner) {
+  const players = playersList(room);
+  const common = {
+    ...(room.started ? snapshot(room) : {}),
+    roomId: room.id, slot: joiner.slot, matchFormat: room.matchFormat,
+    teamMode: room.teamMode, players, started: !!room.started,
+    spectatorCount: room.spectators.size,
+  };
+  for (const slot of SLOTS) {
+    const player = room[slot];
+    if (!player) continue;
+    send(player, 'room_joined', player === joiner
+      ? { ...common, role: joiner.slot, playerToken: player.playerToken }
+      : common);
+  }
+  sendSpectators(room, 'room_joined', common);
 }
 
 function timestamps(msg) {
@@ -135,22 +254,38 @@ function validLanding(landing) {
 
 function isRallyMessage(msg) {
   if (msg.type === 'pos') return validPos(msg);
-  if (msg.type === 'hit') return validHit(msg);
-  if (msg.type !== 'point_claim') return false;
-  const landing = msg.landingResult;
+  if (msg.type === 'hit' || msg.type === 'shot') return validHit(msg);
+  if (msg.type === 'state') return validState(msg);
+  if (msg.type !== 'point_claim' && msg.type !== 'point_result') return false;
+  const landing = msg.landingResult ?? msg.landing;
   return landing ? validLanding(landing) : msg.scorer === 'near' || msg.scorer === 'far';
 }
 
 function validHit(msg) {
-  if (!SHOT_TYPES.includes(msg.shotType)) return false;
+  if (!VALID_SHOT_TYPES.has(msg.shotType)) return false;
+  if (msg.strokeHand != null && !VALID_STROKE_HANDS.has(msg.strokeHand)) return false;
+  if (msg.footworkState != null && !VALID_FOOTWORK.has(msg.footworkState)) return false;
   // Only scalar metadata and numeric vectors may be forwarded to another browser.
   return Object.entries(msg).every(([key, value]) => {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') return false;
     if (key === 'pos' || key === 'vel') {
       return value && typeof value === 'object' && !Array.isArray(value)
         && Object.values(value).every(Number.isFinite);
     }
     return value == null || ['string', 'boolean'].includes(typeof value) || Number.isFinite(value);
   });
+}
+
+function validState(msg) {
+  return Object.keys(forwardedFields(msg, true)).length > 0
+    && Object.entries(msg).every(([key, value]) => {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') return false;
+      if (key === 'pos' || key === 'vel') {
+        return value && typeof value === 'object' && !Array.isArray(value)
+          && Object.values(value).every(Number.isFinite);
+      }
+      return value == null || ['string', 'boolean'].includes(typeof value) || Number.isFinite(value);
+    });
 }
 
 function clearClaim(room) {
@@ -160,8 +295,9 @@ function clearClaim(room) {
 
 function claimPoint(room, player, msg) {
   if (!room.lastHitter) return;
+  const side = slotSide(seatOf(room, player));
   if (room.pendingClaim) {
-    if (room.pendingClaim.player !== player) awardPoint(room, room.pendingClaim.msg);
+    if (room.pendingClaim.side !== side) awardPoint(room, room.pendingClaim.msg);
     return;
   }
   const landing = msg.landingResult;
@@ -171,7 +307,7 @@ function claimPoint(room, player, msg) {
   }
   // The remote simulation starts later. Give it time to finish the same
   // landing before announcing point_over, without depending on a second claim.
-  room.pendingClaim = { player, msg, timer: setTimeout(() => awardPoint(room, msg), 150) };
+  room.pendingClaim = { player, side, msg, timer: setTimeout(() => awardPoint(room, msg), 150) };
 }
 
 function awardPoint(room, msg) {
@@ -181,7 +317,7 @@ function awardPoint(room, msg) {
   let scorer = msg.scorer;
   let reason = typeof msg.reason === 'string' ? msg.reason.slice(0, 64) : '';
   if (landing) {
-    const result = resolvePoint(match, landing, { lastHitter: room.lastHitter });
+    const result = resolvePoint(match, landing, { lastHitter: room.lastHitter, shotType: room.lastShotType });
     scorer = result.scorer;
     reason = result.reason;
   } else {
@@ -229,20 +365,46 @@ export function createGameServer(options = {}) {
   }, 30000);
   heartbeat.unref();
 
-  function seatPlayer(room, role, player) {
-    room[role] = player;
+  function seatPlayer(room, slot, player, options = {}) {
+    room[slot] = player;
     player.room = room;
+    player.slot = slot;
     player.playerToken = randomUUID();
+    if (isDoubles(room)) {
+      player.characterId = options.characterId ?? null;
+      player.partnerCharacterId = options.partnerCharacterId ?? null;
+    }
   }
 
-  function createRoom(p1, p2 = null) {
+  function createRoom(p1, p2 = null, options = {}) {
     let id;
     do {
       id = Array.from({ length: 6 }, () => pick(ALPHABET)).join('');
     } while (rooms.has(id));
-    const room = { id, rallyId: 1, rematch: new Set(), spectators: new Set() };
+    const room = {
+      id, rallyId: 1, rematch: new Set(), spectators: new Set(),
+      matchFormat: options.matchFormat === 'doubles' ? 'doubles' : 'singles',
+      teamMode: options.matchFormat === 'doubles' && options.teamMode === 'coop' ? 'coop' : 'versus',
+      started: false,
+    };
     rooms.set(id, room);
-    seatPlayer(room, 'p1', p1);
+    seatPlayer(room, 'p1', p1, options);
+    if (isDoubles(room)) {
+      if (p2) {
+        // quick_match already seats its peer on the same team in coop mode.
+        const slot = options.teamMode === 'coop' ? 'p3' : 'p2';
+        seatPlayer(room, slot, p2, options.p2Options ?? options);
+        broadcastRoomJoined(room, p2);
+        beginMatch(room);
+      } else {
+        room.match = createMatchState({ matchFormat: 'doubles' });
+        send(p1, 'room_created', {
+          roomId: id, role: 'p1', slot: 'p1', playerToken: p1.playerToken,
+          ...doublesFields(room),
+        });
+      }
+      return;
+    }
     if (p2) {
       seatPlayer(room, 'p2', p2);
       beginMatch(room);
@@ -253,25 +415,46 @@ export function createGameServer(options = {}) {
     }
   }
 
+  function nextDoublesSlot(room) {
+    const order = room.teamMode === 'coop' ? ['p3'] : ['p2', 'p3', 'p4'];
+    return order.find(slot => !room[slot]) ?? null;
+  }
+
   function cancel(player) {
     queue.delete(player);
     clearTimeout(player.timer);
     player.timer = null;
+    player.queueOptions = null;
   }
 
   function destroyRoom(room, leaver, reason) {
     clearClaim(room);
     rooms.delete(room.id);
     if (leaver) {
-      if (room.p2) opponentOf(room, leaver).latePlayUntil = Date.now() + LATE_PLAY_GRACE_MS;
-      relay(room, leaver, 'peer_left', { roomId: room.id, reason });
+      const payload = isDoubles(room)
+        ? { roomId: room.id, ...(reason ? { reason } : {}), slot: leaver.slot, side: slotSide(leaver.slot) }
+        : { roomId: room.id, reason };
+      if (isDoubles(room)) {
+        for (const slot of SLOTS) {
+          const player = room[slot];
+          if (!player || player === leaver) continue;
+          player.latePlayUntil = Date.now() + LATE_PLAY_GRACE_MS;
+          send(player, 'peer_left', payload);
+        }
+        sendSpectators(room, 'peer_left', payload);
+      } else {
+        if (room.p2) opponentOf(room, leaver).latePlayUntil = Date.now() + LATE_PLAY_GRACE_MS;
+        relay(room, leaver, 'peer_left', payload);
+      }
     }
-    for (const player of [room.p1, room.p2]) {
+    for (const slot of SLOTS) {
+      const player = room[slot];
       if (!player) continue;
       clearTimeout(player.reconnectTimer);
       player.reconnectTimer = null;
       player.room = null;
       player.playerToken = null;
+      player.slot = null;
     }
     for (const spectator of room.spectators) spectator.room = null;
     room.spectators.clear();
@@ -285,39 +468,58 @@ export function createGameServer(options = {}) {
       player.room = null;
       return notifyCount(room);
     }
-    if (disconnected && room.p2 && !room.match.winner) {
+    const active = isDoubles(room) ? room.started : room.p2;
+    if (disconnected && active && !room.match.winner) {
       player.ws = null;
+      const slot = seatOf(room, player);
       player.reconnectTimer = setTimeout(() => {
         destroyRoom(room, player, 'disconnect_timeout');
       }, reconnectGraceMs);
-      return relay(room, player, 'peer_reconnecting', { roomId: room.id, graceMs: reconnectGraceMs });
+      return relay(room, player, 'peer_reconnecting', isDoubles(room)
+        ? { roomId: room.id, slot, side: slotSide(slot), graceMs: reconnectGraceMs }
+        : { roomId: room.id, graceMs: reconnectGraceMs });
     }
     destroyRoom(room, player);
   }
 
   function reconnect(room, connection, token) {
-    const seat = [room.p1, room.p2].find(p => p?.reconnectTimer && p.playerToken === token);
-    if (!seat) return fail(connection, 'BAD_TOKEN', '重连凭证无效或席位未断线');
+    const slot = SLOTS.find(s => room[s]?.reconnectTimer && room[s].playerToken === token);
+    if (!slot) return fail(connection, 'BAD_TOKEN', '重连凭证无效或席位未断线');
+    const seat = room[slot];
     clearTimeout(seat.reconnectTimer);
     seat.reconnectTimer = null;
     // Keep the same player object for any pending point claim.
     seat.ws = connection.ws;
     seat.ws.player = seat;
     send(seat, 'match_reconnected', playerSnapshot(room, seat));
-    relay(room, seat, 'peer_reconnected', { roomId: room.id });
+    relay(room, seat, 'peer_reconnected', isDoubles(room)
+      ? { roomId: room.id, slot, side: slotSide(slot) }
+      : { roomId: room.id });
   }
 
-  function quickMatch(player) {
+  function quickMatch(player, options = {}) {
     if (queue.has(player)) return;
+    player.queueOptions = options;
     for (const peer of queue) {
+      const peerOptions = peer.queueOptions ?? {};
+      if ((peerOptions.matchFormat === 'doubles') !== (options.matchFormat === 'doubles')) continue;
       cancel(peer);
-      if (peer.ws.readyState === WebSocket.OPEN) return createRoom(peer, player);
+      if (peer.ws.readyState === WebSocket.OPEN) {
+        return createRoom(peer, player, { ...peerOptions, p2Options: options });
+      }
     }
     queue.add(player);
     player.timer = setTimeout(() => {
       cancel(player);
       const name = pick(AI_NAMES);
-      send(player, 'match_ai', { nickname: name, opponent: name, opponentName: name, difficulty: pick(DIFFICULTIES) });
+      const payload = { nickname: name, opponent: name, opponentName: name, difficulty: pick(DIFFICULTIES) };
+      if (options.matchFormat === 'doubles') {
+        const partner = pick(AI_NAMES.filter(item => item !== name));
+        payload.matchFormat = 'doubles';
+        payload.partnerName = partner;
+        payload.partnerCharacterId = options.partnerCharacterId ?? null;
+      }
+      send(player, 'match_ai', payload);
     }, timeout);
   }
 
@@ -339,9 +541,10 @@ export function createGameServer(options = {}) {
       case 'quick_match': {
         if (room) return fail(player, 'IN_ROOM', '请先离开当前房间');
         player.name = nickname(msg.nickname ?? msg.name);
-        if (msg.type === 'quick_match') return quickMatch(player);
+        const options = matchOptions(msg);
+        if (msg.type === 'quick_match') return quickMatch(player, options);
         cancel(player);
-        if (msg.type === 'create_room') return createRoom(player);
+        if (msg.type === 'create_room') return createRoom(player, null, options);
         const id = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
         const target = rooms.get(id);
         if (!target) return fail(player, 'NO_ROOM', '房间不存在');
@@ -353,36 +556,65 @@ export function createGameServer(options = {}) {
           send(player, 'spectate_joined', spectatorSnapshot(target));
           return notifyCount(target);
         }
+        if (isDoubles(target)) {
+          const slot = nextDoublesSlot(target);
+          if (!slot) return fail(player, 'ROOM_FULL', '房间已满');
+          seatPlayer(target, slot, player, options);
+          const shouldStart = !target.started && (slot === 'p2' || (target.teamMode === 'coop' && slot === 'p3'));
+          broadcastRoomJoined(target, player);
+          if (shouldStart) return beginMatch(target);
+          return;
+        }
         if (target.p2) return fail(player, 'ROOM_FULL', '房间已满');
         seatPlayer(target, 'p2', player);
         return beginMatch(target);
       }
     }
     if (room?.spectators.has(player)) return fail(player, 'SPECTATOR_ONLY', '观战者不能操作对局');
-    if (!room?.p2) return fail(player, 'NO_MATCH', '尚未开始对战');
-    const peer = opponentOf(room, player);
-    const role = player === room.p1 ? 'p1' : 'p2';
-    const side = role === 'p1' ? 'near' : 'far';
+    const active = Boolean(room) && (isDoubles(room) ? room.started : room.p2);
+    if (!active) return fail(player, 'NO_MATCH', '尚未开始对战');
+    const slot = seatOf(room, player);
+    const role = slot;
+    const side = slotSide(role);
     if (msg.type === 'emote') {
       if (!EMOTES.has(msg.emote)) return;
-      return relay(room, player, 'emote', { emote: msg.emote, side, fromName: player.name });
+      return relay(room, player, 'emote', isDoubles(room)
+        ? { emote: msg.emote, side, slot, fromName: player.name }
+        : { emote: msg.emote, side, fromName: player.name });
     }
     if (msg.type === 'rematch') {
       if (!room.match.winner || room.rematch.has(player)) return;
       room.rematch.add(player);
-      if (room.rematch.size === 2) return beginMatch(room);
-      return send(peer, 'rematch_requested', { roomId: room.id, by: role });
+      if (room.rematch.size === SLOTS.filter(s => room[s]).length) return beginMatch(room);
+      for (const peer of othersOf(room, player)) {
+        send(peer, 'rematch_requested', isDoubles(room)
+          ? { roomId: room.id, by: role, from: side }
+          : { roomId: room.id, by: role });
+      }
+      return;
     }
-    if (peer.reconnectTimer || room.match.winner || (msg.rallyId != null && msg.rallyId !== room.rallyId)) return;
+    const peerReconnecting = isDoubles(room)
+      ? othersOf(room, player).some(peer => peer.reconnectTimer)
+      : opponentOf(room, player).reconnectTimer;
+    if (peerReconnecting || room.match.winner || (msg.rallyId != null && msg.rallyId !== room.rallyId)) return;
     switch (msg.type) {
       case 'pos': {
         if (!validPos(msg)) return fail(player, 'BAD_POS', '无效坐标');
         const { x, z, vx = 0, vz = 0 } = msg;
-        const position = { x, z, vx, vz, ...timestamps(msg) };
-        send(peer, 'peer_pos', position);
+        const position = {
+          x, z, vx, vz, ...forwardedFields(msg),
+          ...(isDoubles(room) ? { slot } : {}), ...timestamps(msg),
+        };
+        // Spectators see wire coordinates from p1's view; peer_pos already carries side.
+        if (isDoubles(room)) {
+          for (const peer of othersOf(room, player)) send(peer, 'peer_pos', position);
+          return sendSpectators(room, 'peer_pos', { ...position, side });
+        }
+        send(opponentOf(room, player), 'peer_pos', position);
         return sendSpectators(room, 'peer_pos', { ...position, side });
       }
-      case 'hit': {
+      case 'hit':
+      case 'shot': {
         if (!validHit(msg)) return fail(player, 'BAD_HIT', '无效击球');
         if ((msg.isServe || msg.shotType === 'serve') && (room.lastHitter || room.match.server !== side)) {
           return fail(player, 'BAD_SERVE', '当前没有发球权');
@@ -390,11 +622,23 @@ export function createGameServer(options = {}) {
         clearClaim(room);
         room.match.phase = 'rally';
         room.lastHitter = side;
-        const shot = { ...msg, side, rallyId: room.rallyId, ...timestamps(msg) };
-        delete shot.playerToken;
+        room.lastShotType = msg.shotType;
+        const shot = {
+          ...forwardedFields(msg), side, ...(isDoubles(room) ? { slot } : {}),
+          rallyId: room.rallyId, ...timestamps(msg),
+        };
+        if (isDoubles(room)) room.currentHit = shot;
         return relay(room, player, 'peer_hit', shot);
       }
-      case 'point_claim': return claimPoint(room, player, msg);
+      case 'state': {
+        if (!validState(msg)) return fail(player, 'BAD_STATE', '无效状态');
+        const state = {
+          ...forwardedFields(msg, true), side, ...(isDoubles(room) ? { slot } : {}), ...timestamps(msg),
+        };
+        return relay(room, player, 'peer_state', state);
+      }
+      case 'point_claim':
+      case 'point_result': return claimPoint(room, player, msg);
       default: fail(player, 'UNKNOWN_TYPE', '未知消息类型');
     }
   }

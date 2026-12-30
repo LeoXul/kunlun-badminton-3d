@@ -2380,7 +2380,7 @@ button { cursor: pointer; }
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
 }
 
-/* -------- 390px 窄屏顶栏昵称与按钮间距：避免「羽刃玩家」省略号截断 -------- */
+/* -------- 390px 窄屏顶栏昵称与按钮间距：避免「昆仑球手」省略号截断 -------- */
 @media (max-width: 420px) {
   .hud { padding: 4px 5px; gap: 2px 3px; }
   .hud-score,
@@ -2943,5 +2943,360 @@ body.is-wide-portrait .touch-layer .onehand-zone .onehand-hint {
     width: 430px;
     max-width: 100%;
     zoom: var(--portrait-scale, 1.85);
+  }
+}
+
+/* ==================================================================
+   v3.0 《昆仑羽刃》：赛制切换 / 7 人四维选人 / 双打搭档 / 低体力警示
+   / 搓网与假动作按键（100% 兼容 390×844 与 980×1900 桌面模式触控）
+   ================================================================== */
+
+/* -------- 单打 1v1 / 双打 2v2 分段切换 -------- */
+#match-format-switch,
+.match-format-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: rgba(3, 15, 28, 0.72);
+  border: 1px solid rgba(94, 201, 224, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.match-format-switch .format-btn {
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 6px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  transition: transform 0.12s ease, color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.match-format-switch .format-btn:active { transform: scale(0.97); }
+#format-singles-btn.is-selected,
+.match-format-switch .format-btn.is-selected {
+  color: #05241a;
+  background: linear-gradient(120deg, var(--emerald-400), var(--emerald-500));
+  border-color: rgba(255, 255, 255, 0.32);
+  box-shadow: 0 4px 14px rgba(18, 217, 138, 0.3);
+}
+#format-doubles-btn.is-selected {
+  color: #2c1802;
+  background: linear-gradient(120deg, var(--amber-400), var(--amber-500));
+  border-color: rgba(255, 255, 255, 0.36);
+  box-shadow: 0 4px 14px rgba(255, 184, 48, 0.32);
+}
+
+/* -------- 7 位选手：徐磊置顶主力高亮 / 林丹左手标签 -------- */
+.loadout-grid-characters .loadout-card { padding: 11px 2px 6px; }
+.loadout-card.is-featured {
+  border-color: rgba(255, 184, 48, 0.5);
+  background: linear-gradient(180deg, rgba(255, 184, 48, 0.16), rgba(18, 55, 85, 0.5));
+}
+.loadout-card.is-featured.is-selected {
+  border-color: var(--emerald-400);
+  background: linear-gradient(180deg, rgba(18, 217, 138, 0.26), rgba(255, 184, 48, 0.14));
+  box-shadow: 0 0 14px rgba(18, 217, 138, 0.3);
+}
+.loadout-card[data-character="xulei"] .loadout-badge { color: #fde68a; border-color: rgba(245, 158, 11, 0.6); }
+.loadout-card[data-character="lindan"] .loadout-badge { color: #fca5a5; border-color: rgba(239, 68, 68, 0.6); }
+.loadout-card[data-character="leechongwei"] .loadout-badge { color: #fef08a; border-color: rgba(250, 204, 21, 0.55); }
+.loadout-flag {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 8px;
+  font-weight: 900;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.loadout-flag-featured {
+  color: #2b1802;
+  background: linear-gradient(120deg, #ffe08a, #ffb830);
+  box-shadow: 0 1px 6px rgba(255, 184, 48, 0.5);
+}
+.loadout-flag-left {
+  color: #063547;
+  background: linear-gradient(120deg, #a5f3fc, #4be8ff);
+  box-shadow: 0 1px 6px rgba(75, 232, 255, 0.45);
+}
+
+/* -------- 四维属性条（力量 / 速度 / 耐力 / 技巧） -------- */
+.character-stats {
+  margin: 2px 0 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: rgba(3, 15, 28, 0.6);
+  border: 1px solid rgba(94, 201, 224, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.character-stats-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+.character-stats-identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+#character-stats-name { font-size: 14px; font-weight: 900; line-height: 1.1; white-space: nowrap; }
+.hand-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #9de3cf;
+  background: rgba(18, 217, 138, 0.14);
+  border: 1px solid rgba(61, 240, 166, 0.36);
+  white-space: nowrap;
+}
+.hand-badge.is-left-handed {
+  color: #b9f2ff;
+  background: rgba(75, 232, 255, 0.15);
+  border-color: rgba(75, 232, 255, 0.5);
+}
+.character-stats-title {
+  font-size: 10px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.attr-list {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 10px;
+}
+.attr-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.attr-label { flex: none; font-size: 10px; font-weight: 700; color: var(--text-dim); }
+.attr-track {
+  flex: 1 1 auto;
+  min-width: 18px;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(120, 178, 210, 0.22);
+}
+.attr-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--emerald-700), var(--emerald-400));
+  transition: width 0.2s ease;
+}
+.attr-row[data-value="95"] .attr-fill,
+.attr-row[data-value="98"] .attr-fill,
+.attr-row[data-value="96"] .attr-fill,
+.attr-row[data-value="94"] .attr-fill {
+  background: linear-gradient(90deg, #e29517, var(--amber-400));
+}
+.attr-val {
+  flex: none;
+  min-width: 2.4ch;
+  text-align: right;
+  font-size: 10.5px;
+  font-weight: 900;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+/* -------- 双打搭档选择器（仅双打模式显示） -------- */
+.teammate-selector {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(255, 184, 48, 0.09), rgba(3, 15, 28, 0.62));
+  border: 1px solid rgba(255, 184, 48, 0.28);
+}
+.teammate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.teammate-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--amber-400);
+}
+.teammate-summary { font-size: 11.5px; font-weight: 900; color: var(--text-main); white-space: nowrap; }
+.teammate-grid { display: flex; flex-wrap: wrap; gap: 5px; }
+.teammate-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(120, 178, 210, 0.26);
+  background: rgba(18, 55, 85, 0.5);
+  color: var(--text-main);
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  transition: transform 0.1s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.teammate-chip:active { transform: scale(0.95); }
+.teammate-chip strong { font-weight: 800; }
+.teammate-chip small {
+  padding: 0 3px;
+  border-radius: 3px;
+  font-size: 8.5px;
+  font-weight: 800;
+  color: #b9f2ff;
+  background: rgba(75, 232, 255, 0.2);
+}
+.teammate-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 9px;
+  background: rgba(3, 15, 28, 0.62);
+  border: 1px solid rgba(120, 178, 210, 0.3);
+}
+.teammate-chip.is-selected {
+  border-color: var(--amber-400);
+  background: rgba(255, 184, 48, 0.2);
+  color: #fff3c4;
+  box-shadow: 0 0 10px rgba(255, 184, 48, 0.25);
+}
+
+/* -------- 低体力警示（<25% 红橙脉冲） -------- */
+#hud-stamina-fill.is-low-stamina,
+#hud-stamina-far-fill.is-low-stamina,
+.hud-bar-stamina .hud-bar-fill.is-low-stamina {
+  background: linear-gradient(90deg, #ff5722, #ff8c24 55%, #ff3b30);
+  box-shadow: 0 0 10px rgba(255, 87, 34, 0.92), 0 0 18px rgba(255, 59, 48, 0.58);
+  animation: stamina-low-stamina-pulse 0.55s ease-in-out infinite alternate;
+}
+.hud-bar.is-low-stamina .hud-bar-tag {
+  color: #ff9c74;
+  animation: stamina-low-stamina-pulse 0.55s ease-in-out infinite alternate;
+}
+@keyframes stamina-low-stamina-pulse {
+  from { opacity: 0.6; filter: brightness(0.95); }
+  to   { opacity: 1; filter: brightness(1.42); }
+}
+
+/* -------- 击球反馈：搓网 / 假动作 / 正反手标签 -------- */
+#hit-feedback,
+.hit-feedback {
+  max-width: calc(100vw - 32px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#hit-feedback.quality-feint,
+.hit-feedback.quality-feint {
+  padding: 5px 16px;
+  color: #f3dcff;
+  background: linear-gradient(115deg, rgba(179, 136, 255, 0.34), rgba(75, 232, 255, 0.22) 62%, rgba(99, 102, 241, 0.28));
+  border: 1px solid rgba(214, 180, 255, 0.9);
+  text-shadow: 0 0 12px rgba(179, 136, 255, 0.96), 0 0 24px rgba(75, 232, 255, 0.72), 0 2px 8px #000;
+  box-shadow: 0 0 22px rgba(179, 136, 255, 0.5);
+}
+#hit-feedback.quality-feint.is-visible,
+.hit-feedback.quality-feint.is-visible {
+  animation: hit-feint-flicker 0.42s cubic-bezier(0.18, 1.36, 0.36, 1) forwards;
+}
+@keyframes hit-feint-flicker {
+  0%   { opacity: 0; transform: translate3d(-14px, 6px, 0) scale(0.72) skewX(10deg); }
+  45%  { opacity: 1; transform: translate3d(6px, -4px, 0) scale(1.14) skewX(-6deg); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1) skewX(0deg); }
+}
+#hit-feedback.quality-net,
+.hit-feedback.quality-net {
+  padding: 5px 14px;
+  color: #dcfcff;
+  background: linear-gradient(115deg, rgba(56, 189, 248, 0.28), rgba(16, 185, 129, 0.18));
+  border: 1px solid rgba(165, 243, 252, 0.78);
+  text-shadow: 0 0 10px rgba(165, 243, 252, 0.9), 0 2px 8px #000;
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.36);
+}
+#hit-feedback.quality-net.is-visible,
+.hit-feedback.quality-net.is-visible {
+  animation: hit-pop-clean 0.3s cubic-bezier(0.2, 1.3, 0.4, 1) forwards;
+}
+#hit-feedback.is-backhand,
+.hit-feedback.is-backhand,
+#hit-feedback.is-forehand,
+.hit-feedback.is-forehand,
+#hit-feedback.is-feint-label,
+.hit-feedback.is-feint-label {
+  font-size: clamp(13px, 3.8vw, 20px);
+}
+
+/* -------- 搓网 (net) / 假动作 (feint) 紧凑按键 --------
+   与 controls.js 注入的 .touch-layer 规则同构：底部横排药丸，按 --ctrl-scale 缩放，
+   390×844 手机竖屏与 980×1900 桌面模式竖屏均不溢出、不与主按键/摇杆重叠。 */
+.touch-layer .shot-btn:is([data-shot="net"], [data-shot="feint"]) {
+  --unit: var(--ctrl-scale, 1);
+  --edge: calc(14px * var(--unit));
+  display: flex;
+  flex-direction: row;
+  right: var(--edge);
+  bottom: calc(var(--safe-bottom, 0px) + 264px * var(--unit));
+  width: calc(72px * var(--unit));
+  height: calc(46px * var(--unit));
+  padding: 0;
+  border-radius: calc(17px * var(--unit));
+  border: 1.5px solid rgba(75, 232, 255, 0.66);
+  gap: 0;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.touch-layer .shot-btn[data-shot="net"] {
+  --edge: calc(94px * var(--unit));
+  background: radial-gradient(circle at 35% 28%, rgba(29, 108, 138, 0.92), rgba(7, 35, 56, 0.94));
+  color: #d8faff;
+}
+.touch-layer .shot-btn[data-shot="feint"] {
+  background: radial-gradient(circle at 35% 28%, rgba(90, 62, 145, 0.92), rgba(28, 20, 56, 0.94));
+  color: #f0dcff;
+}
+.touch-layer .shot-btn:is([data-shot="net"], [data-shot="feint"]) .shot-label {
+  font-size: calc(11.5px * var(--unit));
+  line-height: 1.05;
+}
+/* 假动作冷却 / 禁用态（controls.js 设置 disabled / is-cooldown） */
+.touch-layer .shot-btn[data-shot="feint"]:disabled,
+.touch-layer .shot-btn[data-shot="feint"].is-cooldown,
+.touch-layer .shot-btn[data-shot="feint"].is-disabled {
+  opacity: 0.62;
+  filter: saturate(0.45);
+}
+.touch-layer.controls-left-handed .shot-btn:is([data-shot="net"], [data-shot="feint"]) {
+  right: auto;
+  left: var(--edge);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #hud-stamina-fill.is-low-stamina,
+  #hud-stamina-far-fill.is-low-stamina,
+  .hud-bar-stamina .hud-bar-fill.is-low-stamina,
+  .hud-bar.is-low-stamina .hud-bar-tag,
+  #hit-feedback.quality-feint.is-visible,
+  .hit-feedback.quality-feint.is-visible {
+    animation: none;
   }
 }

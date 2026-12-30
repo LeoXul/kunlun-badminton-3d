@@ -4,8 +4,10 @@ import {
   COURT, PHYSICS, SHOT_TYPES, getNetHeightAt, createShuttleState, createPlayerState,
   createMatchState, resetForServe, isInBounds, stepShuttle, predictLandingPoint,
   computeShotVelocity, evaluateHitWindow, executeHit, resolvePoint, applySoftMoveAssist, updatePlayerMovement,
+  detectStrokeHand, getStaminaSpeedFactor, resetForServeDoubles, triggerSplitStep,
   applyLoadoutToPlayer, updatePlayerStamina, canTriggerBurst, addBladeEnergy,
 } from '../shared/physics.js';
+import { CHARACTERS, getCombinedLoadoutStats, loadProfile, setLoadout } from '../src/profile.js';
 import { AI_PRESETS, createAIController } from '../src/ai.js';
 
 function close(a, b, tolerance = 1e-9) {
@@ -181,8 +183,8 @@ test('11 分制，10 平后须领先 2 分，14 平后第 15 分直接获胜', (
   }
 });
 
-test('双向五种球路、完美重杀和弹反均过网落在单打区，预测误差 < 0.08 m', t => {
-  assert.deepEqual(SHOT_TYPES, ['clear', 'drive', 'drop', 'smash', 'serve']);
+test('双向七种球路、完美重杀和弹反均过网落在单打区，预测误差 < 0.08 m', t => {
+  assert.deepEqual(SHOT_TYPES, ['clear', 'drive', 'drop', 'smash', 'net', 'feint', 'serve']);
   const profiles = [...SHOT_TYPES.map(type => [type, 0.7]), ['smash', 1], ['drive', 1.2]];
   let count = 0, maxError = 0;
   for (const sign of [-1, 1])
@@ -423,7 +425,7 @@ test('移动消耗和慢移恢复按秒结算，低体力平滑减速，移动�
   assert.equal(p.stamina, 0);
   updatePlayerStamina(p, 0, 0, 1);
   close(p.stamina, 0.24);
-  for (const [stamina, fatigue] of [[1, 1], [0.25, 1], [0.125, 0.89], [0, 0.78]]) {
+  for (const [stamina, fatigue] of [[1, 1], [0.6, 1], [0.3, 0.84], [0, 0.68]]) {
     p.stamina = stamina;
     updatePlayerMovement(p, 1, 1, 0.05);
     close(Math.hypot(p.vx, p.vz), PHYSICS.PLAYER_SPEED * 1.06 * fatigue);
@@ -759,4 +761,88 @@ test('接杀特训约 85% 向下重杀、15% 平抽，可切回标准模式', t 
   ai.setOptions({ mode: 'training_smash' });
   ai.setOptions({ seed });
   assert.deepEqual(returnClears(ai, 12), shots.slice(0, 12));
+});
+
+test('档案默认搭档、七人装备与左右手镜像', () => {
+  assert.equal(CHARACTERS.length, 7);
+  assert.equal(loadProfile().characterId, 'xulei');
+  assert.equal(loadProfile().teammateId, 'lindan');
+  assert.equal(setLoadout('linfeng', 'heavy', 'bailu').teammateId, 'bailu');
+  for (const c of CHARACTERS) {
+    const stats = getCombinedLoadoutStats(c.id, 'heavy');
+    assert.ok(Object.keys(c.stats).every(key => Number.isFinite(stats[key])));
+    for (const side of ['near', 'far']) {
+      const p = createPlayerState(side, stats);
+      const x = (side === 'near' ? 1 : -1) * (c.id === 'lindan' ? -1 : 1);
+      assert.equal(detectStrokeHand(p, { x }), 'forehand');
+      assert.equal(detectStrokeHand(p, { x: -x }), 'backhand');
+    }
+  }
+});
+
+test('假动作停顿、变向、冷却及预测一致性', () => {
+  const p = createPlayerState('near');
+  const s = incomingAt(p);
+  assert.ok(executeHit(s, p, 'feint', 0.7).ok);
+  close(p.stamina, 0.86);
+  close(p.feintCooldown, 3.2);
+  assert.ok(s.isFeint && s.feintDeception >= 0.35 && s.feintDeception <= 0.95);
+  assert.equal(executeHit(incomingAt(p), p, 'feint').ok, false);
+  const prediction = predictLandingPoint(s);
+  stepShuttle(s, 0.05);
+  assert.ok(s.vel.x < 0);
+  close(s.pos.z, p.z);
+  stepShuttle(s, 0.05);
+  assert.ok(s.vel.x > 0);
+  stepShuttle(s, 8);
+  close(s.pos.z, prediction.z);
+  close(s.pos.x, prediction.x);
+  updatePlayerMovement(p, 0, 0, 3.2);
+  close(p.feintCooldown, 0);
+});
+
+test('反手搓网带旋、跨步回位与低体力起跳', () => {
+  const p = createPlayerState('near', getCombinedLoadoutStats('lindan', 'carbon'));
+  p.z = 2.4;
+  const s = incomingAt(p, 1.5);
+  s.pos.x = 0.6;
+  assert.ok(executeHit(s, p, 'net').ok);
+  assert.equal(s.lastHitMeta.strokeHand, 'backhand');
+  assert.ok(s.netSpin);
+  const prediction = predictLandingPoint(s);
+  assert.ok(prediction.z >= -2 && prediction.z <= -0.8);
+  stepShuttle(s, 4);
+  close(s.pos.x, prediction.x);
+  assert.equal(p.footworkState, 'lunge');
+  updatePlayerMovement(p, 0, 0, 0.3);
+  assert.equal(p.footworkState, 'recover');
+  updatePlayerMovement(p, 1, 0, 0.2);
+  assert.equal(p.footworkState, 'chasse');
+  triggerSplitStep(p);
+  close(p.footworkTimer, 0.22);
+  p.z = 4;
+  p.stamina = 1;
+  const full = executeHit(incomingAt(p, 2.5), p, 'smash');
+  p.stamina = 0.2;
+  const tired = executeHit(incomingAt(p, 2.5), p, 'smash');
+  assert.ok(tired.speed < full.speed && p.isExhausted);
+  assert.equal(p.footworkState, 'jump_back');
+  close(p.jumpHeightScale, getStaminaSpeedFactor(20));
+});
+
+test('双打发球站位、垫步、长短线和回合边线判分', () => {
+  const m = createMatchState({ matchFormat: 'doubles' });
+  const players = ['near_1', 'near_2', 'far_1', 'far_2'].map(slot => createPlayerState(slot.split('_')[0], { slot }));
+  const s = createShuttleState();
+  resetForServeDoubles(m, players, s);
+  assert.equal(new Set(players.map(p => p.z)).size, 4);
+  assert.equal(executeHit(s, players[1], 'serve', 0, 0, m).ok, false);
+  assert.ok(executeHit(s, players[0], 'serve', -0.5, 0, m).ok);
+  assert.ok(players.slice(2).every(p => p.footworkState === 'split'));
+  for (const z of [1.98, 5.94]) assert.ok(isInBounds(3.05, -z, 'far', 'doubles', true));
+  assert.ok(!isInBounds(3, -1.97, 'far', 'doubles', true));
+  const result = { landPos: { x: 3, z: -6 } };
+  assert.equal(resolvePoint(m, result, s).reason, 'out');
+  s.shotType = 'clear';
+  assert.equal(resolvePoint(createMatchState({ matchFormat: 'doubles' }), result, s).reason, 'in');
 });

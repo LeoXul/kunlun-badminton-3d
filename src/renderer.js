@@ -2,6 +2,7 @@ import * as THREE from '../vendor/three.module.js';
 import { buildCourtScene, buildShuttleMesh, COURT_DIMENSIONS } from './court_mesh.js';
 import { buildPlayerMesh } from './player_mesh.js';
 import { createVfxSystem } from './vfx.js';
+import { getCharacterById } from './profile.js';
 
 // Approximate 5600 K after broadcast white balance. The reflection capture and
 // the live spots share the same four banks on the two sideline gantries.
@@ -398,26 +399,27 @@ export function createRenderer(canvas) {
   setTheme('open');
 
   // 2. Players
-  const playerColors = {
-    near: { primary: 0x0ea5e9, accent: 0xf8fafc },
-    far: { primary: 0xe11d48, accent: 0xf8fafc },
+  let doubles = false;
+  function createSlot(side, partner = false) {
+    const near = side === 'near';
+    const config = {
+      side, primaryColor: near ? 0x0ea5e9 : 0xe11d48, accentColor: 0xf8fafc,
+      handedness: 'right', characterId: null, number: partner ? (near ? '8' : '10') : undefined,
+    };
+    const mesh = buildPlayerMesh(THREE, config);
+    mesh.group.position.set(partner ? (near ? 1.5 : -1.5) : 0, 0, near ? 4.8 : -4.8);
+    mesh.group.visible = !partner;
+    scene.add(mesh.group);
+    return { mesh, config, body: mesh.group.getObjectByName('Pelvis'),
+      remaining: 0, dir: new THREE.Vector3(), footwork: null };
+  }
+  const players = {
+    near: createSlot('near'), far: createSlot('far'),
+    nearPartner: createSlot('near', true), farPartner: createSlot('far', true),
   };
-
-  let nearPlayerMesh = buildPlayerMesh(THREE, {
-    side: 'near',
-    primaryColor: playerColors.near.primary,
-    accentColor: playerColors.near.accent,
-  });
-  nearPlayerMesh.group.position.set(0, 0, 4.8);
-  scene.add(nearPlayerMesh.group);
-
-  let farPlayerMesh = buildPlayerMesh(THREE, {
-    side: 'far',
-    primaryColor: playerColors.far.primary,
-    accentColor: playerColors.far.accent,
-  });
-  farPlayerMesh.group.position.set(0, 0, -4.8);
-  scene.add(farPlayerMesh.group);
+  const slots = new Map(Object.entries(players));
+  slots.set('near_1', players.near).set('near_2', players.nearPartner);
+  slots.set('far_1', players.far).set('far_2', players.farPartner);
 
   function disposeObjectResources(root) {
     if (!root) return;
@@ -449,39 +451,41 @@ export function createRenderer(canvas) {
   }
 
   function setPlayerColors(side, primaryColor, accentColor) {
-    const key = side === 'far' ? 'far' : 'near';
-    const current = playerColors[key];
+    const slot = slots.get(side) ?? players.near;
+    const current = slot.config;
+    let { characterId, handedness } = current;
     let rawPrimary = primaryColor;
     let rawAccent = accentColor;
     if (primaryColor && typeof primaryColor === 'object' && !primaryColor.isColor) {
-      rawPrimary = primaryColor.primaryColor ?? primaryColor.primary;
-      rawAccent = primaryColor.accentColor ?? primaryColor.accent ?? accentColor;
+      const character = primaryColor.characterId ? getCharacterById(primaryColor.characterId) : null;
+      characterId = primaryColor.characterId ?? characterId;
+      handedness = primaryColor.handedness ?? character?.handedness ?? handedness;
+      rawPrimary = primaryColor.primaryColor ?? primaryColor.primary ?? character?.primaryColor;
+      rawAccent = primaryColor.accentColor ?? primaryColor.accent ?? accentColor ?? character?.accentColor;
     }
-    const nextPrimary = resolveColorHex(rawPrimary, current.primary);
-    const nextAccent = resolveColorHex(rawAccent, current.accent);
-    if (nextPrimary === current.primary && nextAccent === current.accent) return;
+    const nextPrimary = resolveColorHex(rawPrimary, current.primaryColor);
+    const nextAccent = resolveColorHex(rawAccent, current.accentColor);
+    if (nextPrimary === current.primaryColor && nextAccent === current.accentColor &&
+        characterId === current.characterId && handedness === current.handedness) return;
 
-    current.primary = nextPrimary;
-    current.accent = nextAccent;
-
-    const oldMesh = key === 'far' ? farPlayerMesh : nearPlayerMesh;
-    const prevPos = oldMesh.group.position.clone();
-    const prevVisible = oldMesh.group.visible;
-
-    scene.remove(oldMesh.group);
-    disposeObjectResources(oldMesh.group);
-
-    const rebuilt = buildPlayerMesh(THREE, {
-      side: key,
-      primaryColor: nextPrimary,
-      accentColor: nextAccent,
-    });
-    rebuilt.group.position.copy(prevPos);
-    rebuilt.group.visible = prevVisible;
+    const config = { ...current, primaryColor: nextPrimary, accentColor: nextAccent, characterId, handedness };
+    const rebuilt = buildPlayerMesh(THREE, config);
+    const old = slot.mesh.group;
+    rebuilt.group.position.copy(old.position);
+    rebuilt.group.visible = old.visible;
+    scene.remove(old);
+    disposeObjectResources(old);
     scene.add(rebuilt.group);
+    slot.mesh = rebuilt;
+    slot.body = rebuilt.group.getObjectByName('Pelvis');
+    slot.config = config;
+    slot.remaining = 0;
+  }
 
-    if (key === 'far') farPlayerMesh = rebuilt;
-    else nearPlayerMesh = rebuilt;
+  function setPlayersConfig(config = {}) {
+    for (const [key, options] of Object.entries(config)) {
+      if (options && slots.has(key)) setPlayerColors(key, options);
+    }
   }
 
   // 3. Shuttlecock + Ground Shadow
@@ -759,7 +763,7 @@ export function createRenderer(canvas) {
       position: replayCam.pos.clone(),
       lookAt: replayCam.lookAt.clone(),
       fov: replayCam.fov,
-      target: cameraProfile(camState.cameraMode, camState.aspect),
+      target: matchCameraProfile(),
     };
   }
 
@@ -767,6 +771,28 @@ export function createRenderer(canvas) {
   let transition = null;
   function getCameraMode() {
     return camState.cameraMode;
+  }
+
+  function matchCameraProfile() {
+    const profile = cameraProfile(camState.cameraMode, camState.aspect);
+    // Dolly along the viewing axis, preserving the portrait touch target.
+    if (doubles) profile.position.lerp(profile.lookAt, -0.12);
+    return profile;
+  }
+
+  function setMatchFormat(format) {
+    const next = format === 'doubles';
+    if (next !== doubles) {
+      doubles = next;
+      for (const slot of [players.nearPartner, players.farPartner]) {
+        slot.mesh.group.visible = doubles;
+        slot.remaining = 0;
+        slot.footwork = null;
+      }
+      courtScene.setMatchFormat?.(format);
+      applyCameraProfile(camState.width, camState.height);
+    }
+    return doubles ? 'doubles' : 'singles';
   }
 
   function setCameraMode(mode) {
@@ -779,7 +805,7 @@ export function createRenderer(canvas) {
           position: camState.basePos.clone(),
           lookAt: camState.baseLookAt.clone(),
           fov: camState.fov,
-          target: cameraProfile(next, camState.aspect),
+          target: matchCameraProfile(),
         };
       }
     }
@@ -839,9 +865,8 @@ export function createRenderer(canvas) {
     return limit;
   }
 
-  function playerTan(player) {
+  function playerTan({ mesh: player, body = player.group }) {
     // The pelvis subtree contains the entire animated body and racket, without VFX.
-    const body = player.group.getObjectByName('Pelvis') || player.group;
     body.updateWorldMatrix(true, false);
     subjectBounds.setFromObject(body);
     const { x, z } = player.group.position;
@@ -857,7 +882,8 @@ export function createRenderer(canvas) {
       fov = THREE.MathUtils.clamp(replayCam.fov, 24, 58);
     } else {
       let minTan = Math.max(requiredTan(courtBounds), requiredTan(netBounds),
-        playerTan(nearPlayerMesh), playerTan(farPlayerMesh));
+        playerTan(players.near), playerTan(players.far));
+      if (doubles) minTan = Math.max(minTan, playerTan(players.nearPartner), playerTan(players.farPartner));
       if (shuttleMesh.group.visible) {
         const pos = shuttleMesh.group.position;
         subjectBounds.set(pos, pos).expandByScalar(0.12);
@@ -888,7 +914,7 @@ export function createRenderer(canvas) {
     camState.aspect = w / h;
     camState.mode = camState.aspect < 0.85 ? 'portrait' : 'landscape';
     if (camState.mode === 'portrait') camState.trackX = 0;
-    const profile = cameraProfile(camState.cameraMode, camState.aspect);
+    const profile = matchCameraProfile();
     if (transition) {
       transition.target = profile;
       advanceCamera(0);
@@ -911,11 +937,20 @@ export function createRenderer(canvas) {
   }
 
   // 与球员动画共用动作时钟，鱼跃在伸展末端触地，跳杀在抛物线终点落地。
-  const landings = {
-    near: { remaining: 0, dir: new THREE.Vector3() },
-    far: { remaining: 0, dir: new THREE.Vector3() },
-  };
-  function updateLandingDust(slot, mesh, player, dt) {
+  const stepDir = new THREE.Vector3();
+  const racketPos = new THREE.Vector3();
+  function updateSlot(slot, player, dt) {
+    const { mesh } = slot;
+    // Pass the full simulation state without copying or mutating it.
+    mesh.update(dt, player ?? null);
+    const step = player?.footworkState;
+    if (step !== slot.footwork) {
+      slot.footwork = step;
+      if (step === 'lunge' || step === 'split' || step === 'jump_back') {
+        stepDir.set(player.footworkDirX || player.vx || 0, 0, player.footworkDirZ || player.vz || 0);
+        vfx.spawnFootworkDust?.(mesh.group.position, stepDir, step);
+      }
+    }
     if (slot.remaining <= 0) return;
     slot.remaining -= dt;
     if (slot.remaining > 0) return;
@@ -923,14 +958,31 @@ export function createRenderer(canvas) {
     vfx.spawnDiveDust(mesh.group.position, slot.dir);
   }
 
-  function triggerPlayerSwing(side, shotType = 'clear', quality = 'good', poseHint) {
-    const player = side === 'far' ? farPlayerMesh : nearPlayerMesh;
+  function updatePlayers(near, far, dt, extraPlayers = null) {
+    updateSlot(players.near, near, dt);
+    updateSlot(players.far, far, dt);
+    if (!doubles) return;
+    updateSlot(players.nearPartner, extraPlayers?.nearPartner ?? extraPlayers?.near_2, dt);
+    updateSlot(players.farPartner, extraPlayers?.farPartner ?? extraPlayers?.far_2, dt);
+  }
+
+  function triggerSwing(sideOrSlot, shotType, strokeHand = 'forehand', quality = 'good', poseHint) {
+    triggerPlayerSwing(sideOrSlot, shotType, quality, poseHint, strokeHand);
+  }
+
+  function triggerPlayerSwing(side, shotType = 'clear', quality = 'good', poseHint, strokeHand = 'forehand') {
+    const slot = slots.get(side) ?? players.near;
+    const player = slot.mesh;
+    if (!player.group.visible) return;
     const isBurst = quality === 'burst' || shotType === 'burst';
     const animShot = isBurst || shotType === 'jump_smash' ? 'smash' : shotType;
     const animQuality = isBurst ? 'perfect' : quality;
     const animPose = poseHint ?? (isBurst ? 'jump_smash' : shotType === 'dive_save' ? 'dive_save' : undefined);
-    player.triggerSwing(animShot, animQuality, animPose);
-    const slot = side === 'far' ? landings.far : landings.near;
+    player.triggerSwing(animShot, animQuality, animPose, strokeHand);
+    if (shotType === 'feint') {
+      const head = player.group.getObjectByName('RacketHead') ?? player.group;
+      vfx.spawnFeintVFX?.(head.getWorldPosition(racketPos), strokeHand);
+    }
     const dive = animPose === 'dive_save' || animQuality === 'parry';
     const jump = animPose === 'jump_smash' || animShot === 'smash' || animQuality === 'perfect';
     slot.remaining = dive ? 0.65 * 0.38 : jump && animPose !== 'net_kill' ? 0.64 * 0.75 : 0;
@@ -974,7 +1026,7 @@ export function createRenderer(canvas) {
 
   function triggerDiveDust(pos, dir) {
     if (disposed || !pos) return;
-    const slot = pos.z < 0 ? landings.far : landings.near;
+    const slot = pos.z < 0 ? players.far : players.near;
     if (slot.remaining > 0) {
       // main 在挥拍时提前通知，保留方向，触地时再读取脚下的实际位置。
       if (dir) slot.dir.set(dir.x || 0, 0, dir.z || 0);
@@ -1347,10 +1399,8 @@ export function createRenderer(canvas) {
     courtScene.update(actionDt);
 
     // Update players
-    nearPlayerMesh.update(actionDt, nearPlayer || null);
-    farPlayerMesh.update(actionDt, farPlayer || null);
-    updateLandingDust(landings.near, nearPlayerMesh, nearPlayer, actionDt);
-    updateLandingDust(landings.far, farPlayerMesh, farPlayer, actionDt);
+    const extra = frameState.extraPlayers ?? frameState;
+    updatePlayers(nearPlayer, farPlayer, actionDt, extra);
 
     // Update shuttlecock & its ground shadow
     if (shuttle && shuttle.pos) {
@@ -1398,10 +1448,9 @@ export function createRenderer(canvas) {
   function projectPlayerHead(side) {
     const width = Math.max(1, Number(canvas?.clientWidth) || camState.width || 390);
     const height = Math.max(1, Number(canvas?.clientHeight) || camState.height || 844);
-    const playerMesh =
-      side === 'far' ? farPlayerMesh : side === 'near' ? nearPlayerMesh : null;
+    const playerMesh = slots.get(side)?.mesh;
 
-    if (!playerMesh || !playerMesh.group) {
+    if (!playerMesh?.group.visible) {
       return { x: width * 0.5, y: height * 0.5, visible: false };
     }
 
@@ -1492,6 +1541,11 @@ export function createRenderer(canvas) {
     resize,
     render,
     setPlayerColors,
+    setPlayersConfig,
+    setMatchFormat,
+    updatePlayers,
+    triggerSwing,
+    spawnFeintVFX: vfx.spawnFeintVFX,
     setTheme,
     getTheme,
     projectPlayerHead,

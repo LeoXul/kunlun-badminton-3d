@@ -72,6 +72,10 @@ function copyFrame(out, src) {
   out.t = src.t;
   copyPlayer(out.near, src.near, -1);
   copyPlayer(out.far, src.far, 1);
+  for (const key of ['nearPartner', 'farPartner']) {
+    if (src[key]) copyPlayer(out[key] ??= {}, src[key], key === 'nearPartner' ? -1 : 1);
+    else out[key] = null;
+  }
   const s = src.shuttle, dest = out.shuttle;
   dest.x = s.x;
   dest.y = s.y;
@@ -129,6 +133,9 @@ function sample(out, a, b, t) {
   out.t = t;
   interpolatePlayer(out.near, a.near, b.near, u);
   interpolatePlayer(out.far, a.far, b.far, u);
+  for (const key of ['nearPartner', 'farPartner']) {
+    if (a[key] && b[key]) interpolatePlayer(out[key], a[key], b[key], u);
+  }
   out.shuttle.x = lerp(a.shuttle.x, b.shuttle.x, u);
   out.shuttle.y = lerp(a.shuttle.y, b.shuttle.y, u);
   out.shuttle.z = lerp(a.shuttle.z, b.shuttle.z, u);

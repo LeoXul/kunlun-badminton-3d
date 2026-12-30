@@ -1,13 +1,35 @@
 // 生涯档案、选手/球拍数据与扩展模式常量（纯离线 localStorage）
 const STORAGE_KEY = 'shuttle_blade_profile_v1';
-const STAT_KEYS = ['moveSpeedScale', 'powerScale', 'netControlScale', 'staminaDrainScale'];
+const STAT_KEYS = ['moveSpeedScale', 'powerScale', 'netControlScale', 'staminaDrainScale', 'techniqueScale', 'deceptionScale', 'backhandScale'];
 
 export const CHARACTERS = [
-  { id: 'linfeng', name: '林风', title: '均衡全能', desc: '攻守均衡，节奏稳定', primaryColor: 0x2563eb, accentColor: 0x38bdf8, badge: '风', stats: { moveSpeedScale: 1.02, powerScale: 1.02, netControlScale: 1.02, staminaDrainScale: 0.96 } },
-  { id: 'leizhen', name: '雷震', title: '重炮杀球', desc: '重杀威力更猛', primaryColor: 0xdc2626, accentColor: 0xfbbf24, badge: '雷', stats: { moveSpeedScale: 0.98, powerScale: 1.06, netControlScale: 0.98, staminaDrainScale: 1.02 } },
-  { id: 'qingyu',  name: '轻羽', title: '极速跑位', desc: '步法敏捷，体力耐打', primaryColor: 0x059669, accentColor: 0x34d399, badge: '羽', stats: { moveSpeedScale: 1.06, powerScale: 0.98, netControlScale: 1.00, staminaDrainScale: 0.92 } },
-  { id: 'bailu',   name: '白鹭', title: '控网大师', desc: '网前劈吊犀利刁钻', primaryColor: 0x7c3aed, accentColor: 0xe879f9, badge: '鹭', stats: { moveSpeedScale: 1.01, powerScale: 0.98, netControlScale: 1.06, staminaDrainScale: 0.96 } }
-];
+  { id: 'xulei', name: '徐磊', featured: true, title: '全能战神', desc: '攻守一体，技巧拉满，爆发与变速兼备', primaryColor: 0x0f172a, accentColor: 0xf59e0b, badge: '磊',
+    handedness: 'right', attrs: { power: 91, speed: 90, stamina: 90, technique: 94 } },
+  { id: 'lindan', name: '林丹', title: '超级丹 · 左手', desc: '左手持拍，极致力控变速与拉吊突击', primaryColor: 0xb91c1c, accentColor: 0x111827, badge: '丹',
+    handedness: 'left', attrs: { power: 95, speed: 89, stamina: 92, technique: 96 } },
+  { id: 'leechongwei', name: '李宗伟', title: '大马拿督', desc: '极致步伐速度，暴力起跳杀与灵动网前', primaryColor: 0x18181b, accentColor: 0xfacc15, badge: '伟',
+    handedness: 'right', attrs: { power: 92, speed: 98, stamina: 91, technique: 93 } },
+  { id: 'linfeng', name: '林风', title: '均衡全能', desc: '攻守均衡，节奏稳定', primaryColor: 0x2563eb, accentColor: 0x38bdf8, badge: '风',
+    handedness: 'right', attrs: { power: 82, speed: 84, stamina: 86, technique: 83 } },
+  { id: 'leizhen', name: '雷震', title: '重炮杀球', desc: '重杀威力更猛', primaryColor: 0xdc2626, accentColor: 0xfbbf24, badge: '雷',
+    handedness: 'right', attrs: { power: 94, speed: 78, stamina: 80, technique: 76 } },
+  { id: 'qingyu',  name: '轻羽', title: '极速跑位', desc: '步法敏捷，体力耐打', primaryColor: 0x059669, accentColor: 0x34d399, badge: '羽',
+    handedness: 'right', attrs: { power: 76, speed: 93, stamina: 95, technique: 82 } },
+  { id: 'bailu',   name: '白鹭', title: '控网大师', desc: '网前劈吊犀利刁钻', primaryColor: 0x7c3aed, accentColor: 0xe879f9, badge: '鹭',
+    handedness: 'right', attrs: { power: 75, speed: 83, stamina: 84, technique: 93 } },
+].map(character => {
+  const { power, speed, stamina, technique } = character.attrs;
+  const scale = value => 1 + (value - 80) * 0.004;
+  return { ...character, stats: {
+    moveSpeedScale: scale(speed),
+    powerScale: scale(power),
+    staminaDrainScale: 1 - (stamina - 80) * 0.005,
+    netControlScale: scale(technique),
+    techniqueScale: scale(technique),
+    deceptionScale: scale(0.8 * technique + 0.2 * speed),
+    backhandScale: scale(0.85 * technique + 0.15 * power),
+  } };
+});
 
 export const RACKETS = [
   { id: 'carbon', name: '碳素标准拍', desc: '均衡顺手', accentColor: 0x38bdf8, stats: { moveSpeedScale: 1.00, powerScale: 1.00, netControlScale: 1.00, staminaDrainScale: 1.00 } },
@@ -43,7 +65,8 @@ function normalizeDateKey(value) {
 
 function createDefaultProfile() {
   return {
-    characterId: 'linfeng',
+    characterId: 'xulei',
+    teammateId: 'lindan',
     racketId: 'carbon',
     rankPoints: 0,
     wins: 0,
@@ -62,7 +85,8 @@ function createDefaultProfile() {
 function normalizeProfile(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   return {
-    characterId: CHARACTERS.some((c) => c.id === source.characterId) ? source.characterId : 'linfeng',
+    characterId: CHARACTERS.some((c) => c.id === source.characterId) ? source.characterId : 'xulei',
+    teammateId: CHARACTERS.some(c => c.id === source.teammateId) ? source.teammateId : 'lindan',
     racketId: RACKETS.some((r) => r.id === source.racketId) ? source.racketId : 'carbon',
     rankPoints: toNonNegativeInt(source.rankPoints),
     wins: toNonNegativeInt(source.wins),
@@ -142,17 +166,13 @@ export function getRacketById(id) {
 }
 
 export function getCombinedLoadoutStats(characterId, racketId) {
-  try {
-    const c = getCharacterById(characterId).stats;
-    const r = getRacketById(racketId).stats;
-    const combined = {};
-    for (const key of STAT_KEYS) {
-      combined[key] = Number((c[key] * r[key]).toFixed(4));
-    }
-    return combined;
-  } catch {
-    return { ...CHARACTERS[0].stats };
+  const character = getCharacterById(characterId);
+  const racket = getRacketById(racketId);
+  const combined = {};
+  for (const key of STAT_KEYS) {
+    combined[key] = Number((character.stats[key] * (racket.stats[key] ?? 1)).toFixed(4));
   }
+  return { ...combined, attrs: { ...character.attrs }, handedness: character.handedness, character };
 }
 
 export function loadProfile() {
@@ -173,10 +193,11 @@ export function saveProfile(profile) {
   }
 }
 
-export function setLoadout(characterId, racketId) {
+export function setLoadout(characterId, racketId, teammateId) {
   try {
     const profile = loadProfile();
     if (CHARACTERS.some((item) => item.id === characterId)) profile.characterId = characterId;
+    if (CHARACTERS.some(c => c.id === teammateId)) profile.teammateId = teammateId;
     if (RACKETS.some((item) => item.id === racketId)) profile.racketId = racketId;
     return saveProfile(profile);
   } catch {

@@ -7,7 +7,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>羽刃：极速对决</title>
+  <meta name="apple-mobile-web-app-title" content="昆仑羽刃">
+  <title>昆仑羽刃 — 3D 羽毛球竞技</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%F0%9F%8F%B8%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -122,12 +123,17 @@
       <div class="home-glow" aria-hidden="true"></div>
       <div class="home-inner">
         <div class="brand">
-          <div class="brand-kicker">SHUTTLE BLADE 3D · 极速竞技</div>
-          <h1 class="brand-title">羽刃<span>：极速对决</span></h1>
-          <p class="brand-sub">精准落点 · 黄金重杀 · 极限弹反</p>
+          <div class="brand-kicker">KUNLUN BLADE 3D · 极速竞技</div>
+          <h1 class="brand-title">昆仑羽刃</h1>
+          <p class="brand-sub">3D 极速羽球竞技</p>
         </div>
 
         <div class="panel">
+          <div id="match-format-switch" class="match-format-switch" role="radiogroup" aria-label="比赛赛制">
+            <button id="format-singles-btn" class="format-btn is-selected" type="button" data-format="singles" role="radio" aria-checked="true">单打 1v1</button>
+            <button id="format-doubles-btn" class="format-btn" type="button" data-format="doubles" role="radio" aria-checked="false">双打 2v2</button>
+          </div>
+
           <div id="profile-banner" class="profile-banner">
             <div class="profile-banner-head">
               <span class="profile-banner-kicker">生涯段位</span>
@@ -142,14 +148,25 @@
           </div>
 
           <label class="field-label" for="nickname-input">选手昵称</label>
-          <input id="nickname-input" class="text-input" type="text" maxlength="12" placeholder="输入你的昵称" autocomplete="off" value="羽刃玩家">
+          <input id="nickname-input" class="text-input" type="text" maxlength="12" placeholder="输入你的昵称" autocomplete="off" value="昆仑球手">
 
           <div class="section-head section-head-loadout">
             <span class="section-title">选手与球拍</span>
-            <span class="section-tag">属性叠加</span>
+            <span class="section-tag">四维属性</span>
           </div>
-          <div id="character-grid" class="loadout-grid" role="radiogroup" aria-label="选择选手">
-            <button class="loadout-card is-selected" type="button" data-character="linfeng" role="radio" aria-checked="true">
+          <div id="character-grid" class="loadout-grid loadout-grid-characters" role="radiogroup" aria-label="选择选手">
+            <button class="loadout-card is-selected is-featured" type="button" data-character="xulei" role="radio" aria-checked="true">
+              <span class="loadout-flag loadout-flag-featured">主力</span>
+              <span class="loadout-badge">磊</span><strong>徐磊</strong><small>全能战神</small>
+            </button>
+            <button class="loadout-card" type="button" data-character="lindan" role="radio" aria-checked="false">
+              <span class="loadout-flag loadout-flag-left">左手</span>
+              <span class="loadout-badge">丹</span><strong>林丹</strong><small>超级丹</small>
+            </button>
+            <button class="loadout-card" type="button" data-character="leechongwei" role="radio" aria-checked="false">
+              <span class="loadout-badge">伟</span><strong>李宗伟</strong><small>大马拿督</small>
+            </button>
+            <button class="loadout-card" type="button" data-character="linfeng" role="radio" aria-checked="false">
               <span class="loadout-badge">风</span><strong>林风</strong><small>均衡全能</small>
             </button>
             <button class="loadout-card" type="button" data-character="leizhen" role="radio" aria-checked="false">
@@ -162,6 +179,47 @@
               <span class="loadout-badge">鹭</span><strong>白鹭</strong><small>控网大师</small>
             </button>
           </div>
+
+          <div id="character-stats" class="character-stats" data-character="xulei" aria-live="polite">
+            <div class="character-stats-head">
+              <div class="character-stats-identity">
+                <strong id="character-stats-name">徐磊</strong>
+                <span id="character-stats-hand" class="hand-badge">右手持拍</span>
+              </div>
+              <span id="character-stats-title" class="character-stats-title">全能战神</span>
+            </div>
+            <div class="attr-list">
+              <div class="attr-row" data-attr="power">
+                <span class="attr-label">力量</span>
+                <div class="attr-track"><div id="attr-power-fill" class="attr-fill" style="width:91%"></div></div>
+                <strong id="attr-power-val" class="attr-val">91</strong>
+              </div>
+              <div class="attr-row" data-attr="speed">
+                <span class="attr-label">速度</span>
+                <div class="attr-track"><div id="attr-speed-fill" class="attr-fill" style="width:90%"></div></div>
+                <strong id="attr-speed-val" class="attr-val">90</strong>
+              </div>
+              <div class="attr-row" data-attr="stamina">
+                <span class="attr-label">耐力</span>
+                <div class="attr-track"><div id="attr-stamina-fill" class="attr-fill" style="width:90%"></div></div>
+                <strong id="attr-stamina-val" class="attr-val">90</strong>
+              </div>
+              <div class="attr-row" data-attr="technique">
+                <span class="attr-label">技巧</span>
+                <div class="attr-track"><div id="attr-technique-fill" class="attr-fill" style="width:94%"></div></div>
+                <strong id="attr-technique-val" class="attr-val">94</strong>
+              </div>
+            </div>
+          </div>
+
+          <div id="teammate-selector" class="teammate-selector" hidden>
+            <div class="teammate-head">
+              <span class="teammate-label">双打搭档</span>
+              <strong id="teammate-summary" class="teammate-summary">徐磊 + 林丹</strong>
+            </div>
+            <div id="teammate-grid" class="teammate-grid" role="radiogroup" aria-label="选择双打搭档"></div>
+          </div>
+
           <div id="racket-grid" class="loadout-grid" role="radiogroup" aria-label="选择球拍">
             <button class="loadout-card is-selected" type="button" data-racket="carbon" role="radio" aria-checked="true">
               <span class="loadout-badge">01</span><strong>碳素标准拍</strong><small>均衡顺手</small>

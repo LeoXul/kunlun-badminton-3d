@@ -285,7 +285,7 @@ function makeBarrierBannerTexture(THREE) {
   const canvas = createProceduralCanvas(2048, 112);
   if (!canvas) return null;
   const ctx = canvas.getContext('2d');
-  const labels = ['SHUTTLE BLADE', 'BWF WORLD TOUR', 'BADMINTON OPEN'];
+  const labels = ['昆仑羽刃', 'BWF WORLD TOUR', 'BADMINTON OPEN'];
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'center';
   for (let i = 0; i < labels.length; i++) {
@@ -735,7 +735,7 @@ function drawScoreboardCanvas(ctx, width, height, nearScore, farScore, rallyCoun
     ? 'TOKYO NIGHT  •  ARIAKE ARENA'
     : isCampus
       ? 'CAMPUS GYMNASIUM  •  COLLEGIATE OPEN'
-      : 'SHUTTLE BLADE  •  CHAMPIONSHIP ARENA';
+      : '昆仑羽刃  •  CHAMPIONSHIP ARENA';
   ctx.fillText(headerTitle, width * 0.5, 31);
 
   // Left & Right team accent sidebars
@@ -1031,6 +1031,18 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     roughness: 0.4,
     metalness: 0.02,
   });
+  const doublesPaint = lineMat.clone();
+  let matchFormat = 'singles';
+  function setMatchFormat(format) {
+    matchFormat = format === 'doubles' ? 'doubles' : 'singles';
+    doublesPaint.copy(lineMat);
+    if (matchFormat === 'doubles') {
+      doublesPaint.emissive.multiplyScalar(lineMat.emissiveIntensity)
+        .add(new THREE.Color(0x649887));
+      doublesPaint.emissiveIntensity = 1;
+    }
+  }
+
   const LW = 0.04; // The outer edge of each 40 mm boundary is in play.
   const LY = 0.0045;
 
@@ -1057,7 +1069,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     addLineX(sign * (C.HALF_LENGTH - inset), C.DOUBLES_WIDTH);
     addLineX(sign * (C.LONG_SERVICE_DOUBLES - inset), C.DOUBLES_WIDTH - 2 * LW, 0, innerLineMat);
     addLineX(sign * (C.SHORT_SERVICE_LINE + inset), C.DOUBLES_WIDTH - 2 * LW, 0, innerLineMat);
-    addLineZ(sign * (C.HALF_DOUBLES_WIDTH - inset), C.LENGTH - 2 * LW);
+    addLineZ(sign * (C.HALF_DOUBLES_WIDTH - inset), C.LENGTH - 2 * LW, 0, doublesPaint);
     addLineZ(sign * (C.HALF_SINGLES_WIDTH - inset), C.LENGTH - 2 * LW);
     addLineZ(0, centerSegLen, sign * centerSegMid, innerLineMat);
   }
@@ -2542,6 +2554,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
       sbTex.needsUpdate = true;
     }
 
+    setMatchFormat(matchFormat);
     return currentTheme;
   }
 
@@ -2741,6 +2754,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     triggerNetShake,
     triggerAudienceCheer,
     setScoreboard,
+    setMatchFormat,
     setTheme,
     getTheme,
     update,

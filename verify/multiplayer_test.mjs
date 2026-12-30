@@ -458,6 +458,53 @@ async function checkQueue(a, b, c) {
   console.log('✓ 取消排队、超时 AI 补位、真人速配和断线清理');
 }
 
+async function checkDoubles() {
+  const oldSocket = globalThis.WebSocket;
+  const oldLocation = globalThis.location;
+  globalThis.WebSocket = TestSocket;
+  globalThis.location = new URL(origin);
+  const room = Promise.withResolvers();
+  const seats = Array.from({ length: 4 }, () => {
+    const start = Promise.withResolvers();
+    const hit = Promise.withResolvers();
+    const score = Promise.withResolvers();
+    const net = createNetClient({
+      onRoomCreated: room.resolve, onMatchStart: start.resolve,
+      onPeerHit: hit.resolve, onScoreUpdate: score.resolve,
+    });
+    return { net, start, hit, score };
+  });
+  try {
+    const options = { matchFormat: 'doubles', characterId: 'xulei', partnerCharacterId: 'lindan' };
+    await seats[0].net.createRoom(options);
+    const { roomId } = await within(room.promise, '双打建房');
+    await seats[1].net.joinRoom(roomId, options);
+    await within(seats[1].start.promise, '双打开局');
+    seats[0].net.sendHit({ shotType: 'serve', pos: { x: 0.8, y: 1, z: 3 }, vel: { vx: -2, vy: 4, vz: -9 } });
+    assert.equal((await within(seats[1].hit.promise, '双打发球')).vel.vz, 9);
+    for (const i of [2, 3]) {
+      await seats[i].net.joinRoom(roomId, options);
+      const msg = await within(seats[i].start.promise, '接管双打搭档');
+      assert.equal(msg.role, 'p' + (i + 1));
+      assert.equal(msg.players.length, i + 1);
+      assert.equal(msg.currentHit.vel.vz, i === 3 ? 9 : -9);
+      assert.equal(msg.server, i === 3 ? 'far' : 'near');
+    }
+    // 落点在双打底线内，但超过双打发球长线。
+    seats[3].net.sendPointClaim({ landingResult: { landPos: { x: 1, z: 6.2 } } });
+    for (const [i, seat] of seats.entries()) {
+      const msg = await within(seat.score.promise, '双打发球判界');
+      assert.equal(msg.scorer, i % 2 ? 'near' : 'far');
+    }
+    console.log('✓ 双打四席、回合中接管、第四席镜像和发球长线判分');
+  } finally {
+    for (const { net } of seats) net.disconnect();
+    globalThis.WebSocket = oldSocket;
+    if (oldLocation === undefined) delete globalThis.location;
+    else globalThis.location = oldLocation;
+  }
+}
+
 async function checkNet(a) {
   // Exercise the browser module against the same real server with ws as its transport.
   const oldLocation = globalThis.location;
@@ -550,6 +597,7 @@ try {
   await checkReconnect(a, c);
   await checkQueue(a, b, c);
   await checkNet(a);
+  await checkDoubles();
   await Promise.all([a.close(), c.close()]);
 } finally {
   for (const ws of sockets) ws.terminate();

@@ -1,3 +1,4 @@
+import { CHARACTERS } from './profile.js';
 const PI = Math.PI;
 const TAU = PI * 2;
 const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
@@ -407,7 +408,7 @@ function createHairTexture(T, hairColor) {
  * Pro competition quick-dry jersey albedo (1024x512) + breathable mesh bump map (256x256).
  * UV convention (frontCenter = false): u = 0.5 is BACK center (+Z), u = 0 / 1 is FRONT center (-Z).
  */
-function createJerseyTextures(T, primary, accent, shortsColor, numberText) {
+function createJerseyTextures(T, primary, accent, shortsColor, numberText, characterId, reuseBump = false) {
   const darkPanel = primary.clone().lerp(shortsColor, 0.62);
   const deepTone = shadeColor(T, primary, 0x0b1220, 0.34);
   const lightTone = shadeColor(T, primary, 0xffffff, 0.16);
@@ -533,6 +534,20 @@ function createJerseyTextures(T, primary, accent, shortsColor, numberText) {
     ctx.fillStyle = rgbStr(trimCol, 0.78);
     ctx.fillRect(454, 108, 116, 6);
 
+    const name = { xulei: 'XU LEI', lindan: 'LIN DAN', leechongwei: 'LEE CHONG WEI' }[characterId];
+    if (name) {
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 32px Arial, sans-serif';
+      ctx.fillStyle = '#f5f4eb';
+      ctx.fillText(name, 512, 94, 260);
+      // Narrow woven national colours on the opposite chest.
+      const stripes = characterId === 'leechongwei'
+        ? ['#143578', '#ffffff', '#cf2334'] : ['#df1828', '#ffd351', '#df1828'];
+      stripes.forEach((color, i) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(892, 136 + 9 * i, 52, 9);
+      });
+    }
     const numStr = String(numberText ?? '7').slice(0, 3);
     const fontSize = numStr.length >= 2 ? 190 : 226;
     ctx.font = `900 ${fontSize}px "Arial Narrow", "Helvetica Neue", Arial, sans-serif`;
@@ -553,7 +568,7 @@ function createJerseyTextures(T, primary, accent, shortsColor, numberText) {
     ctx.fillRect(0, 0, w, 36);
   });
 
-  const bumpMap = createCanvasTexture(T, 256, 256, (ctx, w, h) => {
+  const bumpMap = reuseBump ? null : createCanvasTexture(T, 256, 256, (ctx, w, h) => {
     ctx.fillStyle = '#808080';
     ctx.fillRect(0, 0, w, h);
     for (let y = 0; y < h; y += 4) {
@@ -604,7 +619,7 @@ function createShortsTexture(T, shortsColor, accent, primary) {
   });
 }
 
-function createTerryTexture(T, baseColor, stripeColor) {
+function createTerryTexture(T, baseColor, stripeColor, reuseBump = false) {
   const map = createCanvasTexture(T, 256, 128, (ctx, w, h) => {
     ctx.fillStyle = rgbStr(baseColor);
     ctx.fillRect(0, 0, w, h);
@@ -620,7 +635,7 @@ function createTerryTexture(T, baseColor, stripeColor) {
       ctx.fillRect(0, h * 0.43, w, h * 0.14);
     }
   }, { wrapS: true });
-  const bumpMap = createCanvasTexture(T, 128, 64, (ctx, w, h) => {
+  const bumpMap = reuseBump ? null : createCanvasTexture(T, 128, 64, (ctx, w, h) => {
     ctx.fillStyle = '#808080';
     ctx.fillRect(0, 0, w, h);
     for (let y = 0; y < h; y += 2) {
@@ -2027,24 +2042,26 @@ function makeTrail(T, group, racket) {
  * Local -Z faces the net and +X is the player's anatomical right.
  *
  * @param {object} THREE
- * @param {object} options - { side, primaryColor, accentColor, skinTone?, hairStyle?, number?, handedness?, palette? }
- * @returns {{ group, triggerSwing(shotType, quality, poseHint), update(dt, playerState) }}
+ * @param {object} options - { side, primaryColor, accentColor, characterId?, skinTone?, hairStyle?, number?, handedness?, palette? }
+ * @returns {{ group, triggerSwing(shotType, quality, poseHint, strokeHand), setAppearance(options), update(dt, playerState) }}
  */
 export function buildPlayerMesh(THREE, options = {}) {
   const T = THREE;
   const near = options.side !== 'far';
   const facing = near ? 1 : -1;
-  const domSign = options.handedness === 'left' ? -1 : 1;
+  let characterId = options.characterId;
+  const character = CHARACTERS.find(c => c.id === characterId);
+  let domSign = (options.handedness ?? character?.handedness) === 'left' ? -1 : 1;
   const palette = options.palette ?? {};
 
-  const primary = resolveColor(T, options.primaryColor ?? palette.primary, near ? 0x0ea5e9 : 0xe11d48);
-  const accent = resolveColor(T, options.accentColor ?? palette.accent, 0xf8fafc);
-  const shortsColor = resolveColor(T, palette.shorts, near ? 0x132036 : 0x261524);
+  const primary = resolveColor(T, options.primaryColor ?? palette.primary ?? character?.primaryColor, near ? 0x0ea5e9 : 0xe11d48);
+  const accent = resolveColor(T, options.accentColor ?? palette.accent ?? character?.accentColor, 0xf8fafc);
+  const shortsColor = resolveColor(T, palette.shorts, character ? 0x101521 : near ? 0x132036 : 0x261524);
   const skinColor = resolveSkinColor(T, options.skinTone ?? palette.skin, near ? 0xd9a17c : 0xe3b18e);
   const hairColor = resolveColor(T, palette.hair, near ? 0x191a21 : 0x241918);
   const shoePrimary = resolveColor(T, palette.shoes, primary.getHex());
   const numberText = options.number ?? (near ? '7' : '9');
-  const hairStyle = options.hairStyle ?? (near ? 'short' : 'ponytail');
+  const hairStyle = options.hairStyle ?? (near || character ? 'short' : 'ponytail');
 
   // --- Materials (Physically-based matte athletic fabrics & natural skin, ZERO plastic shine) ---
   function fabricMat(color, opts = {}) {
@@ -2068,7 +2085,7 @@ export function buildPlayerMesh(THREE, options = {}) {
   const skinTex = createSkinMicroTexture(T, skinColor);
   const faceTex = createFaceSkinTexture(T, skinColor, hairColor);
   const hairTex = createHairTexture(T, hairColor);
-  const jerseyTextures = createJerseyTextures(T, primary, accent, shortsColor, numberText);
+  const jerseyTextures = createJerseyTextures(T, primary, accent, shortsColor, numberText, characterId);
   const shortsTex = createShortsTexture(T, shortsColor, accent, primary);
   const terryTextures = createTerryTexture(T, accent, primary);
   const sockTex = createSockTexture(T, primary, accent);
@@ -2499,18 +2516,16 @@ export function buildPlayerMesh(THREE, options = {}) {
     // Smooth wrist carpal joint bridge
     addMesh(wrist, new T.SphereGeometry(0.024, 12, 10), skinMat).scale.set(1.08, 0.9, 0.85);
 
-    if (!isDominant) {
-      const offHand = buildHandGroup(T, skinMat, sign, false);
-      wrist.add(offHand);
-    }
-
-    return { shoulder, elbow, wrist, sign };
+    const openHand = buildHandGroup(T, skinMat, sign, false);
+    openHand.visible = !isDominant;
+    wrist.add(openHand);
+    return { shoulder, elbow, wrist, sign, openHand, wbMesh };
   }
 
   const rightArm = makeArm(1, 'Right', domSign > 0);
   const leftArm = makeArm(-1, 'Left', domSign < 0);
-  const domArm = domSign > 0 ? rightArm : leftArm;
-  const offArm = domSign > 0 ? leftArm : rightArm;
+  let domArm = domSign > 0 ? rightArm : leftArm;
+  let offArm = domSign > 0 ? leftArm : rightArm;
 
   // --- Realistic Carbon-Fiber Badminton Racket (mounted on dominant wrist with sculpted gripping hand) ---
   const racket = joint(domArm.wrist, 'Racket', 0, -0.012, 0);
@@ -2610,12 +2625,17 @@ export function buildPlayerMesh(THREE, options = {}) {
   }
 
   // Absolute facing-space arm targeting keeps wrist snap crisp and independent of torso twist.
+  const orientationTwist = new T.Quaternion();
   function aimArm(arm, upperPitch, upperOut, forePitch, foreOut) {
     orientation.setFromEuler(angles.set(upperPitch, 0, upperOut, 'YXZ'));
     arm.shoulder.quaternion.copy(torso.quaternion).invert().multiply(orientation);
     arm.elbow.quaternion.copy(orientation).invert();
     orientation.setFromEuler(angles.set(forePitch, 0, foreOut, 'YXZ'));
     arm.elbow.quaternion.multiply(orientation);
+    if (arm === domArm) {
+      arm.elbow.rotateY(pose.twist);
+      orientation.multiply(orientationTwist.setFromAxisAngle(down, -pose.twist));
+    }
     arm.wrist.quaternion.copy(orientation).invert();
   }
 
@@ -2630,13 +2650,73 @@ export function buildPlayerMesh(THREE, options = {}) {
   let elapsed = 0;
   let perfect = false;
   let diveSide = domSign;
+  let backhand = false;
+  let shuffle = 0, stumble = 0;
+  let lastStep, stepAge = 0, stride = 0, fatigue = 0;
   let tailSwingX = 0;
   let tailSwingZ = 0;
 
   const pose = {};
   const start = {};
 
-  function triggerSwing(shotType = 'clear', quality = 'good', poseHint) {
+  const initialSign = domSign;
+  function switchHand(sign) {
+    if (sign === domSign) return;
+    domSign = sign;
+    [domArm, offArm] = [offArm, domArm];
+    domArm.openHand.visible = false;
+    offArm.openHand.visible = true;
+    [domArm.wbMesh.geometry, offArm.wbMesh.geometry] = [offArm.wbMesh.geometry, domArm.wbMesh.geometry];
+    domArm.wbMesh.material = terryMat;
+    offArm.wbMesh.material = primaryTrimMat;
+    domArm.wrist.add(racket);
+    gripHand.scale.x = sign * initialSign;
+    for (const key of ['yaw', 'roll', 'out', 'reach', 'tilt', 'turn', 'spread', 'leftReach']) {
+      if (key in start) start[key] *= -1;
+    }
+    trail.reset();
+  }
+
+  function setAppearance(next = {}) {
+    const id = next.characterId === undefined ? characterId : next.characterId;
+    const preset = CHARACTERS.find(c => c.id === id);
+    const hand = next.handedness ?? (next.characterId !== undefined ? preset?.handedness : undefined);
+    if (hand) switchHand(hand === 'left' ? -1 : 1);
+    const base = resolveColor(T, next.primaryColor ?? (id !== characterId ? preset?.primaryColor : null), primary.getHex());
+    const edge = resolveColor(T, next.accentColor ?? (id !== characterId ? preset?.accentColor : null), accent.getHex());
+    if (id !== characterId || !base.equals(primary) || !edge.equals(accent)) {
+      characterId = id;
+      primary.copy(base);
+      accent.copy(edge);
+      if (palette.shorts == null) shortsColor.setHex(preset ? 0x101521 : near ? 0x132036 : 0x261524);
+      if (palette.shoes == null) shoePrimary.copy(primary);
+      // The weave bump maps are colour-independent and shared by several garments.
+      const jersey = createJerseyTextures(T, primary, accent, shortsColor, numberText, id, true);
+      const band = createTerryTexture(T, accent, primary, true);
+      function repaint(mat, map, color) {
+        mat.map?.dispose();
+        mat.map = map;
+        mat.color.set(map ? 0xffffff : color);
+        mat.sheenColor?.copy(color).lerp(new T.Color(0xffffff), 0.35);
+        mat.needsUpdate = true;
+      }
+      repaint(jerseyMat, jersey.map, primary);
+      repaint(shortsMat, createShortsTexture(T, shortsColor, accent, primary), shortsColor);
+      repaint(terryMat, band.map, accent);
+      repaint(sockMat, createSockTexture(T, primary, accent), new T.Color(0xeef2f6));
+      repaint(shoeUpperMat, createShoeUpperTexture(T, shoePrimary, accent, shortsColor), shoePrimary);
+      repaint(carbonMat, createCarbonTexture(T, primary, accent), new T.Color(0x1a2230));
+      repaint(trimMat, null, accent);
+      repaint(primaryTrimMat, null, primary);
+      repaint(sleeveMat, null, primary.clone().lerp(shortsColor, 0.48));
+      repaint(shortsInnerMat, null, shadeColor(T, shortsColor, 0x05070c, 0.55));
+      racketAccentMat.color.copy(primary);
+    }
+    animate(0, 0, 0, 1, { footworkState: lastStep });
+  }
+
+  function triggerSwing(shotType = 'clear', quality = 'good', poseHint, strokeHand = 'forehand') {
+    backhand = strokeHand === 'backhand';
     const rawHint = typeof poseHint === 'string'
       ? poseHint
       : (typeof poseHint?.pose === 'string' ? poseHint.pose : '');
@@ -2646,7 +2726,7 @@ export function buildPlayerMesh(THREE, options = {}) {
     const isBurst = shot === 'burst' || quality === 'burst' || hint === 'burst';
     const isDive = !isBurst && (hint === 'dive_save' || hint === 'dive' || shot === 'dive_save' || shot === 'dive' || quality === 'parry');
     const isNetKill = !isBurst && !isDive && (hint === 'net_kill' || shot === 'net_kill');
-    const isJumpSmash = !isBurst && !isDive && !isNetKill && (hint === 'jump_smash' || shot === 'jump_smash' || shot === 'smash' || quality === 'perfect');
+    const isJumpSmash = !isBurst && !isDive && !isNetKill && (hint === 'jump_smash' || shot === 'jump_smash' || shot === 'smash');
 
     perfect = quality === 'perfect' || isBurst;
     action = isBurst ? 'burst'
@@ -2659,6 +2739,7 @@ export function buildPlayerMesh(THREE, options = {}) {
       : action === 'dive_save' ? 0.76
       : action === 'jump_smash' ? 0.68
       : action === 'net_kill' ? 0.36
+      : action === 'feint' ? 0.48
       : action === 'drive' ? 0.32
       : action === 'serve' ? 0.40
       : action === 'clear' ? 0.44
@@ -2675,7 +2756,7 @@ export function buildPlayerMesh(THREE, options = {}) {
     trail.reset(quality, action);
   }
 
-  function animate(dt, vx, vz) {
+  function animate(dt, vx, vz, jumpScale, state) {
     time += dt;
     const response = 1 - Math.exp(-16 * dt);
     lateral = mix(lateral, (vx * facing) / 5.4, response);
@@ -2699,6 +2780,7 @@ export function buildPlayerMesh(THREE, options = {}) {
     p.diveFwd = 0;
     p.lunge = 0;
     p.scissor = 0;
+    p.twist = 0;
 
     // Dominant (racket) arm ready pose
     p.upper = 0.44 + 0.26 * sway;
@@ -2724,7 +2806,7 @@ export function buildPlayerMesh(THREE, options = {}) {
       const isJumpSmash = action === 'jump_smash';
       const isNetKill = action === 'net_kill';
       const isDive = action === 'dive_save';
-      const isClear = action === 'clear';
+      const isClear = action === 'clear' || action === 'drop';
       const isServe = action === 'serve';
 
       const recover = smooth(
@@ -2763,7 +2845,7 @@ export function buildPlayerMesh(THREE, options = {}) {
         const landPeak = isBurst ? 0.81 : 0.78;
         const land = smooth(landStart, landPeak, t) * (1 - smooth(landPeak, 1.0, t));
 
-        p.jump = mix(start.jump ?? 0, arc * peakJump, smooth(0, 0.11, t));
+        p.jump = mix(start.jump ?? 0, arc * peakJump * jumpScale, smooth(0, 0.11, t));
         p.height = mix(start.height ?? p.height, p.height, load)
           - (isBurst ? 0.155 : 0.135) * crouch
           - (isBurst ? 0.185 : 0.165) * land;
@@ -2860,17 +2942,17 @@ export function buildPlayerMesh(THREE, options = {}) {
         const arc = 4 * flight * (1 - flight);
         const crouch = smooth(0, 0.10, t) * (1 - smooth(0.10, 0.24, t));
         const land = smooth(0.68, 0.78, t) * (1 - smooth(0.78, 1, t));
-        p.jump = mix(start.jump ?? 0, arc * 0.11, smooth(0, 0.12, t));
+        p.jump = mix(start.jump ?? 0, arc * (action === 'drop' ? 0.035 : 0.11), smooth(0, 0.12, t));
         p.height = mix(start.height ?? p.height, p.height, load) - (0.042 * crouch + 0.056 * land);
         channel('dive', 0);
         channel('pitch', 0.32, -0.30);
         channel('yaw', -d * 0.72, d * 0.82);
         channel('roll', d * 0.20, -d * 0.14);
-        channel('upper', 2.76, 1.18, smooth(0.36, 0.64, t));
+        channel('upper', 2.76, 1.18, smooth(0.26, 0.56, t));
         channel('out', d * 0.72, -d * 0.22);
-        channel('fore', 3.84, 1.24, smooth(0.28, 0.62, t));
+        channel('fore', 3.84, 1.24, smooth(0.34, 0.62, t));
         channel('reach', d * 0.12, -d * 0.40);
-        channel('racket', 4.40, 1.56, snap);
+        channel('racket', 4.40, action === 'drop' ? 2.12 : 1.56, snap);
         channel('tilt', d * 0.40, -d * 0.48, snap);
         channel('turn', -d * 0.22, d * 0.24);
         channel('left', 2.12, -0.46);
@@ -2897,6 +2979,22 @@ export function buildPlayerMesh(THREE, options = {}) {
         channel('balance', 1.56, 0.95);
         channel('leftReach', d * 0.36, d * 0.05);
         light = smooth(0.21, 0.39, t) * (1 - smooth(0.55, 0.73, t));
+      } else if (action === 'net' || action === 'feint') {
+        // Same preparation, but delay the wrist flick for a disguised return.
+        const feint = action === 'feint';
+        const flick = feint ? smooth(0.25, 0.315, elapsed) : snap;
+        const check = feint ? Math.sin(TAU * clamp((elapsed - 0.11) / 0.14)) : 0;
+        channel('height', 0.79, 0.805, flick);
+        channel('pitch', -0.32, -0.26);
+        channel('yaw', -d * 0.32, d * 0.23, flick);
+        channel('upper', 1.12, 1.42, flick);
+        channel('out', d * 0.42, d * 0.12);
+        channel('fore', 1.52, 1.68, flick);
+        channel('reach', d * 0.36, -d * 0.12, flick);
+        channel('racket', 1.48 + 0.21 * check, feint ? 2.16 : 1.75, flick);
+        channel('tilt', d * (0.34 + 0.24 * check), -d * (feint ? 0.82 : 0.12), flick);
+        channel('turn', -d * 0.26, d * 0.46, flick);
+        light = flick * (1 - recover);
       } else {
         const drive = action === 'drive';
         channel('jump', 0);
@@ -2919,8 +3017,55 @@ export function buildPlayerMesh(THREE, options = {}) {
         light = smooth(0.21, 0.39, t) * (1 - smooth(0.55, 0.73, t));
       }
 
+      const blend = load * (1 - recover);
+      const soft = action === 'net' || action === 'feint' || isServe;
+      const release = action === 'feint' ? smooth(0.25, 0.315, elapsed) : snap;
+      if (backhand && !isDive) {
+        // Turn the racket shoulder forward first, then unfold the forearm across the body.
+        const lead = action === 'feint' ? release : smooth(0.22, 0.49, t);
+        p.yaw = mix(p.yaw, d * (soft ? 1.1 : 1.95) * (1 - 0.86 * lead), blend);
+        p.upper = mix(p.upper, isClear || isJumpSmash ? 2.18 : 1.36, blend * (1 - lead));
+        p.out = mix(p.out, d * (-0.36 + 0.78 * lead), blend);
+        p.reach = mix(p.reach, d * (-0.91 + 1.23 * release), blend);
+        p.tilt *= 1 - 2 * blend;
+        p.turn = mix(p.turn, d * (0.68 - 1.32 * release), blend);
+      }
+      if (!isDive) p.twist = d * (backhand ? -1 : 1) * (soft ? 0.32 : 0.92)
+        * (2 * release - 1) * blend;
       if (t >= 1) action = '';
     }
+
+    const stepState = state?.footworkState;
+    if (lastStep !== stepState) {
+      lastStep = stepState;
+      stepAge = 0;
+    }
+    stepAge += dt;
+    stride = mix(stride, stepState === 'lunge' ? 1 : 0, response);
+    fatigue = mix(fatigue, state?.isExhausted ? 1 : 0, response);
+    shuffle = mix(shuffle, stepState === 'chasse' ? 1 : 0, response);
+    stumble = mix(stumble, clamp((state?.staggerTimer || 0) * 8), response);
+    const shufflePhase = time * 17;
+    const split = stepState === 'split' ? Math.sin(PI * clamp(stepAge / 0.23)) : 0;
+    const landing = stepState === 'split' ? Math.sin(PI * clamp((stepAge - 0.17) / 0.18)) : 0;
+    if (!p.dive && !p.jump && !p.lunge) {
+      p.lunge = stride;
+      p.height = mix(p.height, 0.662, stride) - 0.075 * landing - 0.035 * shuffle;
+      p.pitch -= 0.26 * stride;
+      p.jump = 0.075 * split;
+    }
+    // Use the higher flight arc when a retreat overlaps an overhead stroke.
+    if (stepState === 'jump_back' && !p.dive && action !== 'jump_smash' && action !== 'burst') {
+      const u = clamp(stepAge / 0.46);
+      const arc = 4 * u * (1 - u);
+      p.scissor = (2 * smooth(0.27, 0.72, u) - 1) * arc;
+      p.jump = Math.max(p.jump, 0.29 * arc * jumpScale);
+      p.yaw += d * 0.94 * p.scissor * (action ? 0.35 : 1);
+    }
+    p.roll += 0.22 * Math.sin(time * 21) * stumble;
+    p.pitch -= 0.13 * stumble + fatigue * (0.12 + 0.035 * breath);
+    p.height -= fatigue * (0.032 - 0.012 * breath) * (1 - stride);
+    rightArm.shoulder.position.y = leftArm.shoulder.position.y = 0.432 - fatigue * (0.02 - 0.008 * breath);
 
     const diveAmt = Math.abs(p.dive);
     const lungeAmt = clamp(p.lunge);
@@ -2930,10 +3075,10 @@ export function buildPlayerMesh(THREE, options = {}) {
     pelvis.position.set(
       p.dive * 0.54 + d * 0.04 * lungeAmt + 0.036 * sway * gait,
       p.height + p.jump,
-      -p.diveFwd
+      -Math.max(p.diveFwd, 0.275 * lungeAmt)
     );
     torso.rotation.set(p.pitch, p.yaw, p.roll, 'ZXY');
-    shirt.scale.z = 1 + 0.022 * breath;
+    shirt.scale.z = 1 + (0.022 + 0.046 * fatigue) * breath;
     head.rotation.set(
       clamp(-0.68 * p.pitch, -0.52, 0.90),
       clamp(-0.72 * p.yaw, -0.88, 0.88),
@@ -2954,20 +3099,21 @@ export function buildPlayerMesh(THREE, options = {}) {
     for (const leg of legs) {
       const s = leg.sign;
       const isDomLeg = s * d > 0;
-      const lift = Math.max(0, s * beat) * speed * gait;
+      const lift = mix(Math.max(0, s * beat) * speed,
+        Math.max(0, s * Math.cos(shufflePhase)) * 0.63, shuffle) * gait;
 
       // Base athletic gait & jump-smash mid-air tucked scissor-kick targets
       const tuckLift = air * (isDomLeg ? 0.16 : 0.10) + air * Math.abs(p.scissor) * 0.04;
       const scissorZ = p.scissor * (isDomLeg ? -0.24 : 0.24);
-      let tx = s * (0.228 + 0.050 * speed * gait) + s * 0.185 * step * lateral * gait;
+      let tx = s * (0.228 + 0.050 * speed * gait + 0.11 * split + 0.065 * landing + shuffle * 0.113 * Math.sin(shufflePhase)) + s * 0.185 * step * lateral * gait;
       let ty = ankleHeight + lift * 0.145 + p.jump + tuckLift;
-      let tz = s * (0.062 - 0.315 * step * forward * gait) + air * 0.16 + scissorZ;
+      let tz = s * (d * 0.062 - 0.315 * step * forward * gait) + air * 0.16 + scissorZ;
 
       // Net-kill explosive front-court lunge (dominant shoe planted far forward, rear toe dragging behind)
       if (lungeAmt > 0.001) {
         const lungeX = isDomLeg ? d * 0.24 : -d * 0.25;
-        const lungeY = ankleHeight + (isDomLeg ? 0 : 0.025);
-        const lungeZ = isDomLeg ? -0.66 : 0.22;
+        const lungeY = ankleHeight + (isDomLeg ? 0 : 0.065);
+        const lungeZ = isDomLeg ? -0.66 : 0.41;
         tx = mix(tx, lungeX, lungeAmt);
         ty = mix(ty, lungeY, lungeAmt);
         tz = mix(tz, lungeZ, lungeAmt);
@@ -2997,9 +3143,10 @@ export function buildPlayerMesh(THREE, options = {}) {
   function update(dt = 0, playerState = null) {
     const delta = Number.isFinite(dt) ? Math.max(0, dt) : 0;
     const state = playerState;
+    if (state?.handedness) switchHand(state.handedness === 'left' ? -1 : 1);
     const timer = Number(state?.swingTimer) || 0;
     if (!action && timer > lastTimer + 0.04) {
-      triggerSwing(state.swingType ?? 'clear', state.quality, state.poseHint);
+      triggerSwing(state.shotType ?? state.swingType ?? 'clear', state.quality, state.poseHint, state.strokeHand);
     }
     lastTimer = timer;
     const vx = Number.isFinite(state?.vx) ? state.vx : 0;
@@ -3013,7 +3160,7 @@ export function buildPlayerMesh(THREE, options = {}) {
     const steps = action ? Math.max(1, Math.ceil(Math.min(delta, 1) * 120)) : 1;
     for (let i = 1; i <= steps; i++) {
       group.position.set(mix(x, tx, i / steps), 0, mix(z, tz, i / steps));
-      animate(delta / steps, vx / norm, vz / norm);
+      animate(delta / steps, vx / norm, vz / norm, state?.jumpHeightScale ?? 1, state);
     }
     const rawStamina = Number(state?.stamina);
     const staminaVal = Number.isFinite(rawStamina)
@@ -3031,5 +3178,5 @@ export function buildPlayerMesh(THREE, options = {}) {
   }
 
   update();
-  return { group, triggerSwing, update };
+  return { group, triggerSwing, update, setAppearance };
 }

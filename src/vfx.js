@@ -298,6 +298,13 @@ export function createVfxSystem(THREE, scene) {
     if (ringTextures[key]) textures.push(ringTextures[key]);
   }
 
+  const netRibbon = {
+    ...RIBBON_STYLES[STYLE_NORMAL],
+    head: new THREE.Color(0xf4fffc), mid: new THREE.Color(0x9deede),
+    tail: new THREE.Color(0x76b9dc), width: 0.42, points: 11,
+    outerAlpha: 0.18, coreAlpha: 0.34,
+  };
+
   function classify(quality, shotType) {
     if (quality === 'burst' || shotType === 'burst') return STYLE_BURST;
     if (quality === 'parry') return STYLE_PARRY;
@@ -894,6 +901,43 @@ export function createVfxSystem(THREE, scene) {
     }
   }
 
+  // 与鱼跃共用固定容量的批次，不为每次落脚创建材质或临时向量。
+  function spawnFootworkDust(pos, kind = 'lunge', step) {
+    if (disposed || !pos) return;
+    const dir = typeof kind === 'object' ? kind : null;
+    if (dir) kind = step;
+    const length = dir ? Math.hypot(dir.x, dir.z) : 0;
+    const dx = length ? dir.x / length : 0, dz = length ? dir.z / length : 0;
+    const split = kind === 'split', landing = kind === 'landing' || kind === 'land' || kind === 'jump_back';
+    const count = split ? 6 : landing ? 12 : 8;
+    for (let i = 0; i < count; i++) {
+      const p = dust[dustCursor];
+      dustCursor = (dustCursor + 1) % dust.length;
+      const a = i * 2.4 + Math.random() * 0.5;
+      const speed = (split ? 0.55 : 1.1) * (0.6 + Math.random());
+      p.age = 0;
+      p.life = (landing ? 0.28 : 0.18) + Math.random() * 0.1;
+      p.chip = i % 4 === 3;
+      p.size = p.chip ? 0.023 : (split ? 0.13 : 0.21) + Math.random() * 0.09;
+      p.x = pos.x + (split || landing ? (i % 2 ? 0.16 : -0.16) : 0);
+      p.z = pos.z + Math.sin(a) * 0.06;
+      p.vx = (Math.cos(a) - dx * 0.5) * speed;
+      p.vz = (Math.sin(a) - dz * 0.5) * speed;
+      p.vy = 0.28 + Math.random() * 0.38;
+    }
+  }
+
+  const feintTint = new THREE.Color();
+  function spawnFeintVFX(pos, color = 0xb7a2ff) {
+    if (disposed || !pos) return;
+    const tint = color === 'backhand' || color === 'left' ? 0x82eaff
+      : color === 'forehand' || color === 'right' ? 0xb7a2ff : feintTint.set(color).getHex();
+    const { x, y, z } = pos;
+    updateBillboardQuat(x, y, z);
+    spawnRing(x, y, z, tint, 0.14, 1.08, 0.19, 0, 0.52, false, 'hit');
+    spawnRing(x + 0.13, y, z, tint, 0.18, 0.82, 0.21, 0.045, 0.28, false, 'wave');
+  }
+
   function updateDust(dt) {
     for (let i = 0; i < dust.length; i++) {
       const p = dust[i];
@@ -1129,7 +1173,7 @@ export function createVfxSystem(THREE, scene) {
       : 0;
     const speed = Math.max(Number(shuttle.speed) || 0, velSpeed);
     const style = classify(shuttle.quality, shuttle.shotType);
-    const cfg = RIBBON_STYLES[style];
+    const cfg = shuttle.shotType === 'net' ? netRibbon : RIBBON_STYLES[style];
     const speedFactor = clamp((speed - 4.5) / 26, 0, 1);
     const hot = style === STYLE_SMASH || style === STYLE_PERFECT || style === STYLE_BURST;
 
@@ -1520,6 +1564,8 @@ export function createVfxSystem(THREE, scene) {
     spawnShockwave,
     spawnNetKillSlash,
     spawnDiveDust,
+    spawnFootworkDust,
+    spawnFeintVFX,
     spawnBurstActivation,
     updatePlayerAura,
     resetTrail,
