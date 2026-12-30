@@ -10,6 +10,7 @@ const HAPTICS = {
 
 const FLICK_WINDOW_MS = 140;
 const FLICK_SPEED = 0.3; // px/ms
+const DOUBLE_SMASH_MS = 280;
 
 const SHOT_BUTTONS = [
   { type: 'clear', label: '高远', key: 'J' },
@@ -22,7 +23,8 @@ const KEY_TO_SHOT = {
   KeyJ: 'clear',
   KeyK: 'drive',
   KeyL: 'drop',
-  Space: 'smash'
+  Space: 'smash',
+  KeyB: 'burst'
 };
 
 const MOVE_KEYS = {
@@ -95,6 +97,41 @@ export function createControls({ canvas, onShot, onServe, settings } = {}) {
     buttons.set(cfg.type, btn);
   }
 
+  const burstButton = document.createElement('button');
+  burstButton.type = 'button';
+  burstButton.className = 'shot-btn shot-btn-burst';
+  burstButton.dataset.shot = 'burst';
+  burstButton.hidden = true;
+  burstButton.innerHTML = '⚡羽刃必杀<small>B</small>';
+  root.appendChild(burstButton);
+  buttons.set('burst', burstButton);
+
+  // 四键最高沿为安全区上方 196px。窄屏给浮动摇杆留出半径，单手模式放在手势区上方。
+  const burstStyle = document.createElement('style');
+  burstStyle.textContent = `
+    .touch-layer .shot-btn-burst.is-burst-ready {
+      display: flex;
+      right: 12px;
+      bottom: calc(var(--safe-bottom, 0px) + 208px);
+      width: calc(50% - 86px);
+      min-width: 44px;
+      max-width: 104px;
+      height: 46px;
+      padding: 0;
+      border: 2px solid #fff4b0;
+      border-radius: 23px;
+      background: linear-gradient(165deg, #fff7bb, #ffca29 48%, #f5820b);
+      color: #422000;
+      font-size: 13px;
+      line-height: 1.1;
+      white-space: normal;
+      animation: gold-pulse 0.65s ease-in-out infinite alternate;
+    }
+    .touch-layer.controls-left-handed .shot-btn-burst { left: 12px; right: auto; }
+    .touch-layer.mode-onehand .shot-btn-burst { bottom: calc(50% + 8px); }
+  `;
+  root.appendChild(burstStyle);
+
   const smashButton = buttons.get('smash');
   const smashLabel = smashButton.querySelector('.shot-label');
   const timingTargets = [smashButton, ring];
@@ -103,6 +140,9 @@ export function createControls({ canvas, onShot, onServe, settings } = {}) {
   const config = { ...DEFAULT_SETTINGS };
   let visible = false;
   let phase = 'serve';
+  let burstReady = false;
+  let pendingSmash = null;
+  let smashTime = 0;
   let perfect = false;
   let parry = false;
   let joyPointerId = null;
@@ -141,7 +181,9 @@ export function createControls({ canvas, onShot, onServe, settings } = {}) {
     onehandZone.hidden = !single;
     pcHints.hidden = single;
     moveZone.hidden = swipeZone.hidden = joyBase.hidden = single;
-    for (const btn of buttons.values()) btn.hidden = single;
+    for (const btn of buttons.values()) {
+      if (btn !== burstButton) btn.hidden = single;
+    }
   }
 
   function triggerHaptic(kind) {
@@ -153,12 +195,36 @@ export function createControls({ canvas, onShot, onServe, settings } = {}) {
   // 由主循环确认命中后调用 triggerHaptic，避免提前输入或空挥时重复震动。
   function dispatchShot(shotType) {
     if (!visible) return;
+    cancelPendingSmash();
     if (phase === 'serve' && typeof onServe === 'function') {
       if (shotType) onServe(shotType);
       else onServe();
     } else if (shotType && typeof onShot === 'function') {
       onShot(shotType);
     }
+  }
+
+  function cancelPendingSmash() {
+    if (pendingSmash === null) return;
+    clearTimeout(pendingSmash);
+    pendingSmash = null;
+  }
+
+  // 仅满能时等待第二次按下，避免第一次普通重杀抢先消耗击球机会。
+  function pressShotButton(type, time) {
+    if (type !== 'smash' || !burstReady) {
+      dispatchShot(type);
+      return;
+    }
+    if (pendingSmash !== null) {
+      if (time - smashTime <= DOUBLE_SMASH_MS) {
+        dispatchShot('burst');
+        return;
+      }
+      dispatchShot('smash');
+    }
+    smashTime = time;
+    pendingSmash = setTimeout(() => dispatchShot('smash'), DOUBLE_SMASH_MS);
   }
 
   function resetJoystick() {
@@ -339,7 +405,7 @@ export function createControls({ canvas, onShot, onServe, settings } = {}) {
         activeButtonPointers.set(e.pointerId, type);
         btn.classList.add('is-pressed');
         try { btn.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-        dispatchShot(type);
+        pressShotButton(type, e.timeStamp);
       },
       up(e) {
         if (activeButtonPointers.get(e.pointerId) !== type) return;
@@ -363,7 +429,7 @@ export function createControls({ canvas, onShot, onServe, settings } = {}) {
       if (!visible || btn.hidden || e.detail > 0 || activeButtonPointers.size > 0) return;
       e.preventDefault();
       e.stopPropagation();
-      dispatchShot(type);
+      pressShotButton(type, e.timeStamp);
     };
     btn.addEventListener('click', onClick);
     buttonCleanup.push(() => {
@@ -389,6 +455,8 @@ export function createControls({ canvas, onShot, onServe, settings } = {}) {
       return;
     }
     const shot = KEY_TO_SHOT[e.code];
+    // B 键在对拉中直接请求必杀，能量不足时由比赛逻辑处理回退。
+    if (shot === 'burst' && phase !== 'rally') return;
     if (shot) {
       e.preventDefault();
       dispatchShot(shot);
@@ -405,6 +473,7 @@ export function createControls({ canvas, onShot, onServe, settings } = {}) {
   }
 
   function resetPointers() {
+    cancelPendingSmash();
     activeButtonPointers.clear();
     for (const btn of buttons.values()) btn.classList.remove('is-pressed');
     swipePointerId = null;
@@ -451,8 +520,15 @@ export function createControls({ canvas, onShot, onServe, settings } = {}) {
       if (mag > 1) { x /= mag; z /= mag; }
       return { x, z };
     },
-    updateHitWindowUI(hitWindow, currentPhase, myServe) {
+    updateHitWindowUI(hitWindow, currentPhase, myServe, extra = {}) {
       phase = currentPhase || 'rally';
+      const ready = currentPhase === 'rally' && extra?.energy >= 100;
+      if (ready !== burstReady) {
+        burstReady = ready;
+        burstButton.hidden = !ready;
+        burstButton.classList.toggle('is-burst-ready', ready);
+        if (!ready) cancelPendingSmash();
+      }
       perfect = !!(hitWindow && hitWindow.isPerfectWindow);
       parry = !!(hitWindow && hitWindow.isParryWindow);
       const canHit = !!(hitWindow && hitWindow.canHit);

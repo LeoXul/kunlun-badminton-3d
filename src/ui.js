@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 
 const ICON_SOUND = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg>';
 const ICON_MUTE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><line x1="16" y1="9" x2="21" y2="15"></line><line x1="21" y1="9" x2="16" y2="15"></line></svg>';
-const HIT_FEEDBACK_QUALITIES = new Set(['perfect', 'parry', 'good', 'late', 'serve']);
+const HIT_FEEDBACK_QUALITIES = new Set(['burst', 'perfect', 'parry', 'good', 'late', 'serve']);
 
 function resolveHitQuality(label, quality) {
   if (typeof quality === 'string') {
@@ -11,6 +11,7 @@ function resolveHitQuality(label, quality) {
     if (HIT_FEEDBACK_QUALITIES.has(q)) return q;
   }
   const upper = String(label || '').toUpperCase();
+  if (upper.includes('BURST') || upper.includes('必杀') || upper.includes('奥义') || upper.includes('羽刃')) return 'burst';
   if (upper.includes('PARRY') || upper.includes('弹反')) return 'parry';
   if (upper.includes('PERFECT') || upper.includes('完美')) return 'perfect';
   if (upper.includes('SERVE') || upper.includes('发球')) return 'serve';
@@ -43,8 +44,19 @@ export function createUI(handlers = {}) {
   const hitFeedback = $('hit-feedback');
 
   const nicknameInput = $('nickname-input');
+  const profileBanner = $('profile-banner');
+  const profileRankName = $('profile-rank-name');
+  const profileWins = $('profile-wins');
+  const profileStreak = $('profile-streak');
+  const profilePerfects = $('profile-perfects');
+  const profileLongestRally = $('profile-longest-rally');
+  const characterGrid = $('character-grid');
+  const racketGrid = $('racket-grid');
   const diffCards = Array.from(document.querySelectorAll('.diff-card'));
   const startSingleBtn = $('start-single-btn');
+  const startTournamentBtn = $('start-tournament-btn');
+  const startTrainingBtn = $('start-training-btn');
+  const startDailyBtn = $('start-daily-btn');
   const createRoomBtn = $('create-room-btn');
   const quickMatchBtn = $('quick-match-btn');
   const joinRoomBtn = $('join-room-btn');
@@ -71,6 +83,11 @@ export function createUI(handlers = {}) {
   const hudNameFar = $('hud-name-far');
   const hudRally = $('hud-rally');
   const hudPing = $('hud-ping');
+  const hudBars = $('hud-bars');
+  const hudStaminaFill = $('hud-stamina-fill');
+  const hudEnergyFill = $('hud-energy-fill');
+  const hudEnergyLabel = $('hud-energy-label');
+  const hudModeBadge = $('hud-mode-badge');
   const hudSettingsBtn = $('hud-settings-btn');
   const homeSettingsBtn = $('home-settings-btn');
   const closeSettingsBtn = $('close-settings-btn');
@@ -92,10 +109,16 @@ export function createUI(handlers = {}) {
   const statPerfects = $('stat-perfects');
   const statParries = $('stat-parries');
   const statLongest = $('stat-longest');
+  const resultExtra = $('result-extra');
+  const nextRoundBtn = $('next-round-btn');
   const rematchBtn = $('rematch-btn');
   const backHomeBtn = $('back-home-btn');
 
   let selectedDifficulty = 'club';
+  let selectedCharacter = (characterGrid?.querySelector('[data-character].is-selected')?.dataset.character)
+    || (characterGrid?.querySelector('[data-character]')?.dataset.character) || 'linfeng';
+  let selectedRacket = (racketGrid?.querySelector('[data-racket].is-selected')?.dataset.racket)
+    || (racketGrid?.querySelector('[data-racket]')?.dataset.racket) || 'carbon';
   let urlRoom = '';
   let announceTimer = null;
   let hitFeedbackTimer = null;
@@ -153,11 +176,102 @@ export function createUI(handlers = {}) {
     hitFeedback.className = `hit-feedback quality-${q}`;
     void hitFeedback.offsetWidth;
     hitFeedback.classList.add('is-visible');
-    const duration = q === 'perfect' || q === 'parry' ? 960 : 720;
+    const duration = q === 'burst' ? 1200 : (q === 'perfect' || q === 'parry' ? 960 : 720);
     hitFeedbackTimer = setTimeout(() => {
       hitFeedback.classList.remove('is-visible');
       hitFeedbackTimer = null;
     }, duration);
+  }
+
+  function renderProfile(profile = {}, rankInfo = null) {
+    const p = profile && typeof profile === 'object' ? profile : {};
+    const r = rankInfo && typeof rankInfo === 'object' ? rankInfo : (p.rankInfo || null);
+    if (profileBanner) profileBanner.hidden = false;
+    if (profileRankName) {
+      const rankLabel = typeof rankInfo === 'string'
+        ? rankInfo
+        : (r?.name || r?.label || r?.title || p.rankName || '青铜');
+      profileRankName.textContent = String(rankLabel);
+      if (r && typeof r.color === 'string' && r.color.trim()) {
+        profileRankName.style.color = r.color;
+        profileRankName.style.borderColor = r.color;
+      } else {
+        profileRankName.style.color = '';
+        profileRankName.style.borderColor = '';
+      }
+    }
+    if (profileWins) profileWins.textContent = String(p.wins ?? p.totalWins ?? 0);
+    if (profileStreak) profileStreak.textContent = String(p.currentStreak ?? p.winStreak ?? p.streak ?? p.bestStreak ?? 0);
+    if (profilePerfects) profilePerfects.textContent = String(p.totalPerfects ?? p.perfects ?? 0);
+    if (profileLongestRally) profileLongestRally.textContent = String(p.longestRally ?? p.bestRally ?? 0);
+  }
+
+  function setLoadoutUI(characterId, racketId) {
+    let charId = characterId;
+    let rackId = racketId;
+    if (characterId && typeof characterId === 'object') {
+      charId = characterId.characterId;
+      rackId = characterId.racketId;
+    }
+    if (charId) {
+      selectedCharacter = String(charId);
+      const cards = characterGrid
+        ? characterGrid.querySelectorAll('[data-character]')
+        : document.querySelectorAll('[data-character]');
+      for (const card of cards) {
+        const active = card.dataset.character === selectedCharacter;
+        card.classList.toggle('is-selected', active);
+        card.classList.toggle('is-active', active);
+        card.setAttribute('aria-checked', active ? 'true' : 'false');
+        card.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
+    }
+    if (rackId) {
+      selectedRacket = String(rackId);
+      const cards = racketGrid
+        ? racketGrid.querySelectorAll('[data-racket]')
+        : document.querySelectorAll('[data-racket]');
+      for (const card of cards) {
+        const active = card.dataset.racket === selectedRacket;
+        card.classList.toggle('is-selected', active);
+        card.classList.toggle('is-active', active);
+        card.setAttribute('aria-checked', active ? 'true' : 'false');
+        card.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
+    }
+  }
+
+  function updateBars(stamina, energy, modeLabel) {
+    if (hudStaminaFill && stamina !== undefined) {
+      const raw = Number(stamina);
+      if (Number.isFinite(raw)) {
+        const pct = Math.max(0, Math.min(100, raw <= 1 ? raw * 100 : raw));
+        hudStaminaFill.style.width = `${pct.toFixed(1)}%`;
+        hudStaminaFill.classList.toggle('is-low', pct < 28);
+      }
+    }
+    if (energy !== undefined) {
+      const raw = Number(energy);
+      if (Number.isFinite(raw)) {
+        const pct = Math.max(0, Math.min(100, raw));
+        const ready = pct >= 99.5;
+        if (hudEnergyFill) {
+          hudEnergyFill.style.width = `${pct.toFixed(1)}%`;
+          hudEnergyFill.classList.toggle('is-full', ready);
+          hudEnergyFill.classList.toggle('is-ready', ready);
+        }
+        if (hudEnergyLabel) {
+          hudEnergyLabel.textContent = ready ? '就绪!' : `${Math.round(pct)}%`;
+          hudEnergyLabel.classList.toggle('is-full', ready);
+          hudEnergyLabel.classList.toggle('is-ready', ready);
+        }
+      }
+    }
+    if (hudModeBadge && modeLabel !== undefined) {
+      const label = String(modeLabel || '').trim();
+      hudModeBadge.hidden = !label;
+      if (label) hudModeBadge.textContent = label;
+    }
   }
 
   function openSettings() {
@@ -230,15 +344,17 @@ export function createUI(handlers = {}) {
     if (homeScreen) homeScreen.hidden = false;
   }
 
-  function showMatch({ nearName, farName, isOnline = false } = {}) {
+  function showMatch({ nearName, farName, isOnline = false, modeLabel } = {}) {
     if (homeScreen) homeScreen.hidden = true;
     if (resultScreen) resultScreen.hidden = true;
     if (waitingModal) waitingModal.hidden = true;
     if (settingsModal) settingsModal.hidden = true;
     if (hud) hud.hidden = false;
+    if (hudBars) hudBars.hidden = false;
     if (hudNameNear) hudNameNear.textContent = nearName || '我方';
     if (hudNameFar) hudNameFar.textContent = farName || '对手';
     if (hudPing) hudPing.hidden = !isOnline;
+    if (modeLabel !== undefined) updateBars(undefined, undefined, modeLabel);
   }
 
   function showWaiting({ roomId = '', inviteUrl = '', mode = 'room', status = '' } = {}) {
@@ -298,7 +414,15 @@ export function createUI(handlers = {}) {
     hudMuteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
   }
 
-  function showResult({ won = true, score = { near: 0, far: 0 }, stats = {} } = {}) {
+  function showResult({
+    won = true,
+    score = { near: 0, far: 0 },
+    stats = {},
+    extraHtml = '',
+    extraText = '',
+    showNextRound = false,
+    nextRoundLabel = ''
+  } = {}) {
     if (waitingModal) waitingModal.hidden = true;
     if (settingsModal) settingsModal.hidden = true;
     if (hud) hud.hidden = true;
@@ -315,9 +439,46 @@ export function createUI(handlers = {}) {
     if (statPerfects) statPerfects.textContent = String(stats.nearPerfects ?? stats.perfects ?? 0);
     if (statParries) statParries.textContent = String(stats.nearParries ?? stats.parries ?? 0);
     if (statLongest) statLongest.textContent = String(stats.longestRally ?? 0);
+    if (resultExtra) {
+      if (extraHtml) {
+        resultExtra.innerHTML = String(extraHtml);
+        resultExtra.hidden = false;
+      } else if (extraText) {
+        resultExtra.textContent = String(extraText);
+        resultExtra.hidden = false;
+      } else {
+        resultExtra.textContent = '';
+        resultExtra.hidden = true;
+      }
+    }
+    if (nextRoundBtn) {
+      nextRoundBtn.hidden = !showNextRound;
+      if (nextRoundLabel) nextRoundBtn.textContent = String(nextRoundLabel);
+    }
   }
 
   // 事件绑定
+  if (characterGrid) {
+    characterGrid.addEventListener('click', (e) => {
+      const card = e.target && e.target.closest ? e.target.closest('[data-character]') : null;
+      if (!card || !characterGrid.contains(card)) return;
+      const charId = card.dataset.character;
+      if (!charId) return;
+      setLoadoutUI(charId, selectedRacket);
+      handlers.onLoadoutChange?.(selectedCharacter, selectedRacket);
+    });
+  }
+  if (racketGrid) {
+    racketGrid.addEventListener('click', (e) => {
+      const card = e.target && e.target.closest ? e.target.closest('[data-racket]') : null;
+      if (!card || !racketGrid.contains(card)) return;
+      const rackId = card.dataset.racket;
+      if (!rackId) return;
+      setLoadoutUI(selectedCharacter, rackId);
+      handlers.onLoadoutChange?.(selectedCharacter, selectedRacket);
+    });
+  }
+
   for (const card of diffCards) {
     card.addEventListener('click', () => {
       setDifficulty(card.dataset.difficulty);
@@ -328,6 +489,19 @@ export function createUI(handlers = {}) {
 
   if (startSingleBtn) startSingleBtn.addEventListener('click', () => {
     if (typeof handlers.onStartSingle === 'function') handlers.onStartSingle(selectedDifficulty);
+  });
+  if (startTournamentBtn) startTournamentBtn.addEventListener('click', () => {
+    handlers.onStartTournament?.();
+  });
+  if (startTrainingBtn) startTrainingBtn.addEventListener('click', () => {
+    handlers.onStartTraining?.();
+  });
+  if (startDailyBtn) startDailyBtn.addEventListener('click', () => {
+    handlers.onStartDaily?.();
+  });
+  if (nextRoundBtn) nextRoundBtn.addEventListener('click', () => {
+    if (typeof handlers.onNextTournamentRound === 'function') handlers.onNextTournamentRound();
+    else handlers.onNextRound?.();
   });
   if (createRoomBtn) createRoomBtn.addEventListener('click', () => {
     if (typeof handlers.onNicknameChange === 'function') handlers.onNicknameChange(getNickname());
@@ -458,6 +632,10 @@ export function createUI(handlers = {}) {
     hideWaiting,
     showResult,
     updateHUD,
+    updateBars,
+    renderProfile,
+    setLoadoutUI,
+    getLoadout: () => ({ characterId: selectedCharacter, racketId: selectedRacket }),
     setLatency,
     setMuted,
     announce,

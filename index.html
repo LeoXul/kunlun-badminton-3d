@@ -36,6 +36,18 @@
         <button id="hud-settings-btn" class="hud-icon-btn" type="button" aria-label="操控设置" title="操控设置">⚙</button>
         <button id="hud-exit-btn" class="hud-icon-btn" type="button" aria-label="退出比赛" title="退出比赛">✕</button>
       </div>
+      <div id="hud-bars" class="hud-bars">
+        <div class="hud-bar hud-bar-stamina" title="体力">
+          <span class="hud-bar-tag">体力</span>
+          <div class="hud-bar-track"><div id="hud-stamina-fill" class="hud-bar-fill" style="width:100%"></div></div>
+        </div>
+        <div class="hud-bar hud-bar-energy" title="羽刃必杀能量">
+          <span class="hud-bar-tag">羽刃</span>
+          <div class="hud-bar-track"><div id="hud-energy-fill" class="hud-bar-fill" style="width:0%"></div></div>
+          <span id="hud-energy-label" class="hud-bar-label">0%</span>
+        </div>
+        <span id="hud-mode-badge" class="hud-chip hud-mode-badge" hidden></span>
+      </div>
     </header>
 
     <!-- 中央轻量浮字播报 -->
@@ -53,8 +65,54 @@
         </div>
 
         <div class="panel">
+          <div id="profile-banner" class="profile-banner">
+            <div class="profile-banner-head">
+              <span class="profile-banner-kicker">生涯段位</span>
+              <strong id="profile-rank-name" class="profile-rank-name">青铜</strong>
+            </div>
+            <div class="profile-banner-stats">
+              <span><em>胜场</em><strong id="profile-wins">0</strong></span>
+              <span><em>连胜</em><strong id="profile-streak">0</strong></span>
+              <span><em>完美</em><strong id="profile-perfects">0</strong></span>
+              <span><em>最长多拍</em><strong id="profile-longest-rally">0</strong></span>
+            </div>
+          </div>
+
           <label class="field-label" for="nickname-input">选手昵称</label>
           <input id="nickname-input" class="text-input" type="text" maxlength="12" placeholder="输入你的昵称" autocomplete="off" value="羽刃玩家">
+
+          <div class="section-head section-head-loadout">
+            <span class="section-title">选手与球拍</span>
+            <span class="section-tag">属性叠加</span>
+          </div>
+          <div id="character-grid" class="loadout-grid" role="radiogroup" aria-label="选择选手">
+            <button class="loadout-card is-selected" type="button" data-character="linfeng" role="radio" aria-checked="true">
+              <span class="loadout-badge">风</span><strong>林风</strong><small>均衡全能</small>
+            </button>
+            <button class="loadout-card" type="button" data-character="leizhen" role="radio" aria-checked="false">
+              <span class="loadout-badge">雷</span><strong>雷震</strong><small>重炮杀球</small>
+            </button>
+            <button class="loadout-card" type="button" data-character="qingyu" role="radio" aria-checked="false">
+              <span class="loadout-badge">羽</span><strong>轻羽</strong><small>极速跑位</small>
+            </button>
+            <button class="loadout-card" type="button" data-character="bailu" role="radio" aria-checked="false">
+              <span class="loadout-badge">鹭</span><strong>白鹭</strong><small>控网大师</small>
+            </button>
+          </div>
+          <div id="racket-grid" class="loadout-grid" role="radiogroup" aria-label="选择球拍">
+            <button class="loadout-card is-selected" type="button" data-racket="carbon" role="radio" aria-checked="true">
+              <span class="loadout-badge">01</span><strong>碳素标准拍</strong><small>均衡顺手</small>
+            </button>
+            <button class="loadout-card" type="button" data-racket="heavy" role="radio" aria-checked="false">
+              <span class="loadout-badge">02</span><strong>重头进攻拍</strong><small>扣杀加力</small>
+            </button>
+            <button class="loadout-card" type="button" data-racket="aero" role="radio" aria-checked="false">
+              <span class="loadout-badge">03</span><strong>破风速挥拍</strong><small>灵动省力</small>
+            </button>
+            <button class="loadout-card" type="button" data-racket="flex" role="radio" aria-checked="false">
+              <span class="loadout-badge">04</span><strong>柔韧控网拍</strong><small>网前细腻</small>
+            </button>
+          </div>
 
           <div class="section-head">
             <span class="section-title">单机挑战</span>
@@ -75,6 +133,11 @@
             </button>
           </div>
           <button id="start-single-btn" class="btn btn-primary btn-block" type="button">开始对决</button>
+          <div id="mode-actions" class="mode-actions">
+            <button id="start-tournament-btn" class="btn btn-outline" type="button">🏆 锦标赛</button>
+            <button id="start-training-btn" class="btn btn-outline" type="button">🛡 接杀特训</button>
+            <button id="start-daily-btn" class="btn btn-outline" type="button">📅 每日挑战</button>
+          </div>
 
           <div class="section-head section-head-online">
             <span class="section-title">联机竞技</span>
@@ -170,7 +233,9 @@
           <div class="stat-item"><strong id="stat-parries">0</strong><span>极限弹反</span></div>
           <div class="stat-item"><strong id="stat-longest">0</strong><span>最长多拍</span></div>
         </div>
+        <div id="result-extra" class="result-extra" hidden></div>
         <div class="result-actions">
+          <button id="next-round-btn" class="btn btn-primary" type="button" hidden>晋级下一轮</button>
           <button id="rematch-btn" class="btn btn-primary" type="button">再来一局</button>
           <button id="back-home-btn" class="btn btn-ghost" type="button">返回首页</button>
         </div>

@@ -87,6 +87,53 @@ async function checkLayout(page, { width, height }, mobile) {
 
 const state = page => page.evaluate(() => window.__game.getState());
 
+async function checkCareerModes(page, click) {
+  const profile = () => page.evaluate(() => window.__game.getProfile());
+  await page.locator('#profile-banner').waitFor({ state: 'visible' });
+  const original = await profile();
+  await click('[data-character="leizhen"]');
+  assert.equal((await profile()).characterId, 'leizhen');
+  const baseSpeed = (await state(page)).nearPlayer.moveSpeedScale;
+  await click('[data-racket="aero"]');
+  const selected = await profile();
+  assert.deepEqual(selected, { ...original, characterId: 'leizhen', racketId: 'aero' });
+  const speed = (await state(page)).nearPlayer.moveSpeedScale;
+  assert(speed > baseSpeed, '破风速挥拍未立即应用');
+  const saved = await page.evaluate(async () => (await import('/src/profile.js')).loadProfile());
+  assert.deepEqual(saved, selected, '选配未持久化');
+
+  for (const mode of ['training', 'tournament', 'daily']) {
+    await click(`#start-${mode}-btn`);
+    await page.locator('#hud').waitFor();
+    await page.locator('#hud-mode-badge').waitFor();
+    await checkCanvas(page);
+    const s = await state(page);
+    assert.equal(s.mode, mode);
+    assert.equal(s.nearPlayer.moveSpeedScale, speed);
+    assert.equal(s.difficulty, mode === 'tournament' ? 'club' : 'provincial');
+    if (mode === 'training') {
+      assert.equal(s.server, 'far');
+      await page.waitForFunction(() => {
+        const { phase, shuttle } = window.__game.getState();
+        return phase === 'rally' && shuttle.inFlight && shuttle.lastHitter === 'far';
+      });
+    } else {
+      assert.equal(s.phase, 'serve');
+      if (mode === 'tournament') assert.equal(s.tournamentRound, 0);
+      else assert.match(s.dailyDateKey, /^\d{4}-\d{2}-\d{2}$/);
+    }
+    await click('#hud-exit-btn');
+    await page.locator('#home-screen').waitFor();
+    assert.equal((await state(page)).mode, 'idle');
+    assert.deepEqual(await profile(), selected, '中途退出不应结算');
+    assert.deepEqual(errors, []);
+  }
+  await click(`[data-character="${original.characterId}"]`);
+  await click(`[data-racket="${original.racketId}"]`);
+  assert.deepEqual(await profile(), original);
+  console.log('✓ 生涯档案、雷震与破风速挥拍、接杀特训、锦标赛、每日挑战');
+}
+
 async function checkMobileSettings(page) {
   const modal = page.locator('#settings-modal');
   const controlMode = () => page.evaluate(() => window.__game.getSettings().controlMode);
@@ -234,6 +281,7 @@ async function run(origin, name, viewport) {
       await page.getByRole('button', { name: text, exact: true }).waitFor();
     }
     const click = selector => mobile ? page.locator(selector).tap() : page.locator(selector).click();
+    await checkCareerModes(page, click);
     await click('[data-difficulty="club"]');
     await click('#start-single-btn');
     await page.locator('#hud').waitFor();

@@ -1,4 +1,4 @@
-// 《羽刃：极速对决》v1.1 3D 击球特效与尾迹系统
+// 《羽刃：极速对决》v1.3 3D 击球特效与尾迹系统
 // 纯 Three.js 程序化生成，零外网资源；所有几何体、材质、纹理与粒子在初始化时
 // 一次性预分配，update / spawn 路径不创建新对象，不触发 GC。
 
@@ -11,6 +11,26 @@ const STYLE_NORMAL = 0;
 const STYLE_SMASH = 1;
 const STYLE_PERFECT = 2;
 const STYLE_PARRY = 3;
+const STYLE_BURST = 4;
+
+const STRONG_SPARKS = { count: 34, speedMin: 3.2, speedMax: 9.5, spread: 0.62 };
+const HIT_SPARKS = {
+  [STYLE_NORMAL]: { count: 10, speedMin: 1.4, speedMax: 4.2, spread: 0.36 },
+  [STYLE_SMASH]: { count: 22, speedMin: 2.6, speedMax: 7.4, spread: 0.5 },
+  [STYLE_PERFECT]: STRONG_SPARKS,
+  [STYLE_PARRY]: STRONG_SPARKS,
+  [STYLE_BURST]: { count: STRONG_SPARKS.count * 2, speedMin: 7, speedMax: 18, spread: 0.8 },
+};
+
+const SMASH_IMPACT = {
+  scale: 4.2, duration: 0.34, dustCount: 28, dustMin: 1.8, dustMax: 5.2, peak: 18, flash: 0.22,
+};
+const STRONG_IMPACT = {
+  scale: 5.4, duration: 0.42, dustCount: 42, dustMin: 1.8, dustMax: 6.8, peak: 26, flash: 0.28,
+};
+const BURST_IMPACT = {
+  scale: 9.6, duration: 0.56, dustCount: 64, dustMin: 4, dustMax: 12, peak: 72, flash: 0.2,
+};
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -111,6 +131,19 @@ export function createVfxSystem(THREE, scene) {
       haloInner: 0xa855f7,
       haloGlow: 0x67e8f9,
     },
+    {
+      head: new THREE.Color(0xffe455),
+      mid: new THREE.Color(0xffb000),
+      tail: new THREE.Color(0xff4208),
+      width: 2.48,
+      outerOpacity: 1,
+      coreOpacity: 1,
+      jitter: 0.024,
+      points: TRAIL_MAX_POINTS,
+      haloOuter: 0xffb000,
+      haloInner: 0xffed83,
+      haloGlow: 0xffc428,
+    },
   ];
 
   const BURST_PALETTES = [
@@ -118,6 +151,7 @@ export function createVfxSystem(THREE, scene) {
     [new THREE.Color(0xfff7ed), new THREE.Color(0xfdba74), new THREE.Color(0xfb923c), new THREE.Color(0xea580c)],
     [new THREE.Color(0xfffbeb), new THREE.Color(0xfde047), new THREE.Color(0xfbbf24), new THREE.Color(0xf97316)],
     [new THREE.Color(0xe0faff), new THREE.Color(0x22d3ee), new THREE.Color(0xa855f7), new THREE.Color(0xc084fc)],
+    [new THREE.Color(0xffec7a), new THREE.Color(0xffbe00), new THREE.Color(0xff6400), new THREE.Color(0xff2410)],
   ];
 
   const DUST_PALETTES = [
@@ -125,12 +159,14 @@ export function createVfxSystem(THREE, scene) {
     [new THREE.Color(0xffedd5), new THREE.Color(0xfdba74), new THREE.Color(0xf8fafc)],
     [new THREE.Color(0xfef08a), new THREE.Color(0xfbbf24), new THREE.Color(0xfff7ed)],
     [new THREE.Color(0x67e8f9), new THREE.Color(0xc084fc), new THREE.Color(0xe0faff)],
+    [new THREE.Color(0xfff3a3), new THREE.Color(0xffc300), new THREE.Color(0xff6200)],
   ];
 
   const glowTexture = createGlowTexture(THREE);
   if (glowTexture) textures.push(glowTexture);
 
   function classify(quality, shotType) {
+    if (quality === 'burst') return STYLE_BURST;
     if (quality === 'parry') return STYLE_PARRY;
     if (quality === 'perfect') return STYLE_PERFECT;
     if (quality === 'smash') return STYLE_SMASH;
@@ -352,6 +388,7 @@ export function createVfxSystem(THREE, scene) {
   // 冲击波池（横躺地面环 + 击球点面向相机的爆裂环）
   // ---------------------------------------------------------------------------
   const shockwaveGeo = ownGeo(new THREE.RingGeometry(0.28, 0.42, 40));
+  const burstWaveGeo = ownGeo(new THREE.RingGeometry(0.385, 0.42, 80));
   const shockwaves = [];
   for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
     const mat = ownMat(new THREE.MeshBasicMaterial({
@@ -386,7 +423,7 @@ export function createVfxSystem(THREE, scene) {
     return shockwaves[0];
   }
 
-  function spawnRing(x, y, z, colorHex, startScale, endScale, duration, delay, opacity, horizontal) {
+  function spawnRing(x, y, z, colorHex, startScale, endScale, duration, delay, opacity, horizontal, geo = shockwaveGeo) {
     const sw = acquireShockwave();
     sw.active = true;
     sw.age = -delay;
@@ -396,7 +433,9 @@ export function createVfxSystem(THREE, scene) {
     sw.endScale = endScale;
     sw.baseOpacity = opacity;
     sw.horizontal = horizontal;
+    sw.mesh.geometry = geo;
     sw.mat.color.setHex(colorHex);
+    sw.mat.opacity = opacity;
     sw.mesh.position.set(x, y, z);
     sw.mesh.scale.setScalar(startScale);
     sw.mesh.visible = delay <= 0;
@@ -478,11 +517,9 @@ export function createVfxSystem(THREE, scene) {
     getCameraPos();
     updateBillboardQuat(x, y, z);
 
-    const strong = style === STYLE_PERFECT || style === STYLE_PARRY;
-    const count = strong ? 34 : style === STYLE_SMASH ? 22 : 10;
-    const speedMin = strong ? 3.2 : style === STYLE_SMASH ? 2.6 : 1.4;
-    const speedMax = strong ? 9.5 : style === STYLE_SMASH ? 7.4 : 4.2;
-    const spread = strong ? 0.62 : style === STYLE_SMASH ? 0.5 : 0.36;
+    const burst = style === STYLE_BURST;
+    const strong = burst || style === STYLE_PERFECT || style === STYLE_PARRY;
+    const { count, speedMin, speedMax, spread } = HIT_SPARKS[style];
 
     for (let i = 0; i < count; i++) {
       const speed = speedMin + Math.random() * (speedMax - speedMin);
@@ -510,7 +547,10 @@ export function createVfxSystem(THREE, scene) {
       );
     }
 
-    // 面向相机的短促爆裂环
+    // 必杀的薄气浪率先冲出，在内层亮环消失前扫过外围。
+    if (burst) {
+      spawnRing(x, y, z, cfg.haloOuter, 0.6, 5.6, 0.19, 0, 1, false, burstWaveGeo);
+    }
     spawnRing(
       x, y, z,
       cfg.haloInner,
@@ -522,12 +562,12 @@ export function createVfxSystem(THREE, scene) {
       false
     );
     if (strong) {
-      spawnFlashLight(x, y, z, cfg.haloGlow, 16, 0.16);
+      spawnFlashLight(x, y, z, cfg.haloGlow, burst ? 38 : 16, 0.16);
     }
   }
 
   // ---------------------------------------------------------------------------
-  // 重杀落地冲击波：1~2 道地面扩散环 + 放射状尘埃火花 + 点光闪耀
+  // 重杀落地冲击波：双层地面扩散环 + 放射状尘埃火花 + 点光闪耀
   // ---------------------------------------------------------------------------
   function spawnShockwave(pos, quality) {
     if (disposed || !pos) return;
@@ -536,29 +576,14 @@ export function createVfxSystem(THREE, scene) {
     const style = classify(quality, 'smash');
     const cfg = RIBBON_STYLES[style];
     const dustPalette = DUST_PALETTES[style];
-    const strong = style === STYLE_PERFECT || style === STYLE_PARRY || style === STYLE_SMASH;
-    const superStrong = style === STYLE_PERFECT || style === STYLE_PARRY;
+    const burst = style === STYLE_BURST;
+    // classify 使用重杀作为默认球路，普通重杀、完美/弹反、必杀分别使用三档参数。
+    const impact = burst ? BURST_IMPACT : style === STYLE_SMASH ? SMASH_IMPACT : STRONG_IMPACT;
+    const { scale, duration, dustCount, dustMin, dustMax } = impact;
+    spawnRing(x, 0.03, z, cfg.haloOuter, 0.35, scale, duration, 0, 0.96, true,
+      burst ? burstWaveGeo : shockwaveGeo);
+    spawnRing(x, 0.035, z, cfg.haloInner, 0.22, scale * 0.72, duration * 0.86, 0.06, burst ? 1 : 0.84, true);
 
-    const maxRadius = superStrong ? 5.4 : strong ? 4.2 : 2.3;
-    const duration = superStrong ? 0.42 : strong ? 0.34 : 0.26;
-    spawnRing(x, 0.03, z, cfg.haloOuter, 0.35, maxRadius, duration, 0, strong ? 0.96 : 0.62, true);
-
-    if (strong) {
-      spawnRing(
-        x, 0.035, z,
-        cfg.haloInner,
-        0.22,
-        maxRadius * 0.72,
-        duration * 0.86,
-        0.06,
-        0.84,
-        true
-      );
-    }
-
-    const dustCount = superStrong ? 42 : strong ? 28 : 12;
-    const dustMin = strong ? 1.8 : 0.9;
-    const dustMax = superStrong ? 6.8 : strong ? 5.2 : 2.8;
     for (let i = 0; i < dustCount; i++) {
       const a = (i / dustCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
       const speed = dustMin + Math.random() * (dustMax - dustMin);
@@ -568,7 +593,7 @@ export function createVfxSystem(THREE, scene) {
         0.05 + Math.random() * 0.06,
         z + Math.sin(a) * 0.12,
         Math.cos(a) * speed,
-        0.45 + Math.random() * (strong ? 2.4 : 1.2),
+        0.45 + Math.random() * 2.4,
         Math.sin(a) * speed,
         color,
         0.3 + Math.random() * 0.36,
@@ -577,12 +602,7 @@ export function createVfxSystem(THREE, scene) {
       );
     }
 
-    spawnFlashLight(
-      x, 0.45, z,
-      cfg.haloGlow,
-      superStrong ? 26 : strong ? 18 : 7,
-      superStrong ? 0.28 : strong ? 0.22 : 0.14
-    );
+    spawnFlashLight(x, 0.45, z, cfg.haloGlow, impact.peak, impact.flash);
   }
 
   // ---------------------------------------------------------------------------
@@ -599,6 +619,7 @@ export function createVfxSystem(THREE, scene) {
     const speed = Math.max(Number(shuttle.speed) || 0, velSpeed);
     const style = classify(shuttle.quality, shuttle.shotType);
     const cfg = RIBBON_STYLES[style];
+    const burst = style === STYLE_BURST;
 
     // 发球重置 / 联机瞬移检测：出现明显跳变时清空尾迹，杜绝跨场拉丝
     if (hasLastTrailPos) {
@@ -710,7 +731,7 @@ export function createVfxSystem(THREE, scene) {
       if (t < 0.45) tmpColor.copy(cfg.head).lerp(cfg.mid, t / 0.45);
       else tmpColor.copy(cfg.mid).lerp(cfg.tail, (t - 0.45) / 0.55);
 
-      const bright = (0.55 + 0.75 * sf) * Math.pow(1 - t, 1.45);
+      const bright = (0.55 + 0.75 * sf) * Math.pow(1 - t, burst ? 0.95 : 1.45);
       const r = tmpColor.r * bright;
       const g = tmpColor.g * bright;
       const b = tmpColor.b * bright;
@@ -718,9 +739,9 @@ export function createVfxSystem(THREE, scene) {
       oCol[v0] = r; oCol[v0 + 1] = g; oCol[v0 + 2] = b;
       oCol[v1] = r; oCol[v1 + 1] = g; oCol[v1 + 2] = b;
       // 核心更白更亮，末端仍平滑淡出
-      const cr = (r + 0.28 * bright) * 1.1;
-      const cg = (g + 0.28 * bright) * 1.1;
-      const cb = (b + 0.28 * bright) * 1.1;
+      const cr = burst ? 1.65 * bright : (r + 0.28 * bright) * 1.1;
+      const cg = burst ? cr : (g + 0.28 * bright) * 1.1;
+      const cb = burst ? cr : (b + 0.28 * bright) * 1.1;
       cCol[v0] = cr; cCol[v0 + 1] = cg; cCol[v0 + 2] = cb;
       cCol[v1] = cr; cCol[v1 + 1] = cg; cCol[v1 + 2] = cb;
     }

@@ -150,21 +150,91 @@ export function createRenderer(canvas) {
   scene.add(courtScene.group);
 
   // 2. Players
-  const nearPlayerMesh = buildPlayerMesh(THREE, {
+  const playerColors = {
+    near: { primary: 0x0ea5e9, accent: 0xf8fafc },
+    far: { primary: 0xe11d48, accent: 0xf8fafc },
+  };
+
+  let nearPlayerMesh = buildPlayerMesh(THREE, {
     side: 'near',
-    primaryColor: 0x0ea5e9,
-    accentColor: 0xf8fafc,
+    primaryColor: playerColors.near.primary,
+    accentColor: playerColors.near.accent,
   });
   nearPlayerMesh.group.position.set(0, 0, 4.8);
   scene.add(nearPlayerMesh.group);
 
-  const farPlayerMesh = buildPlayerMesh(THREE, {
+  let farPlayerMesh = buildPlayerMesh(THREE, {
     side: 'far',
-    primaryColor: 0xe11d48,
-    accentColor: 0xf8fafc,
+    primaryColor: playerColors.far.primary,
+    accentColor: playerColors.far.accent,
   });
   farPlayerMesh.group.position.set(0, 0, -4.8);
   scene.add(farPlayerMesh.group);
+
+  function disposeObjectResources(root) {
+    if (!root) return;
+    const resources = new Set();
+    root.traverse((obj) => {
+      if (obj.isInstancedMesh) resources.add(obj);
+      if (obj.shadow) resources.add(obj.shadow);
+      if (obj.geometry) resources.add(obj.geometry);
+      if (!obj.material) return;
+      const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const material of materials) {
+        if (!material || resources.has(material)) continue;
+        resources.add(material);
+        for (const value of Object.values(material)) {
+          if (value?.isTexture) resources.add(value);
+        }
+      }
+    });
+    for (const resource of resources) resource.dispose();
+  }
+
+  function resolveColorHex(value, fallback) {
+    if (value == null) return fallback;
+    try {
+      return new THREE.Color(value).getHex();
+    } catch {
+      return fallback;
+    }
+  }
+
+  function setPlayerColors(side, primaryColor, accentColor) {
+    const key = side === 'far' ? 'far' : 'near';
+    const current = playerColors[key];
+    let rawPrimary = primaryColor;
+    let rawAccent = accentColor;
+    if (primaryColor && typeof primaryColor === 'object' && !primaryColor.isColor) {
+      rawPrimary = primaryColor.primaryColor ?? primaryColor.primary;
+      rawAccent = primaryColor.accentColor ?? primaryColor.accent ?? accentColor;
+    }
+    const nextPrimary = resolveColorHex(rawPrimary, current.primary);
+    const nextAccent = resolveColorHex(rawAccent, current.accent);
+    if (nextPrimary === current.primary && nextAccent === current.accent) return;
+
+    current.primary = nextPrimary;
+    current.accent = nextAccent;
+
+    const oldMesh = key === 'far' ? farPlayerMesh : nearPlayerMesh;
+    const prevPos = oldMesh.group.position.clone();
+    const prevVisible = oldMesh.group.visible;
+
+    scene.remove(oldMesh.group);
+    disposeObjectResources(oldMesh.group);
+
+    const rebuilt = buildPlayerMesh(THREE, {
+      side: key,
+      primaryColor: nextPrimary,
+      accentColor: nextAccent,
+    });
+    rebuilt.group.position.copy(prevPos);
+    rebuilt.group.visible = prevVisible;
+    scene.add(rebuilt.group);
+
+    if (key === 'far') farPlayerMesh = rebuilt;
+    else nearPlayerMesh = rebuilt;
+  }
 
   // 3. Shuttlecock + Ground Shadow
   const shuttleMesh = buildShuttleMesh(THREE);
@@ -281,6 +351,10 @@ export function createRenderer(canvas) {
     fov: 51,
     zoomDegrees: 0,
     targetZoomDegrees: 0,
+    pulseZoom: 0,
+    pulsePeak: 0,
+    pulseElapsed: 0,
+    pulseDuration: 0.36,
     basePos: new THREE.Vector3(0, 11.4, 17.3),
     baseLookAt: new THREE.Vector3(0, -0.1, 0.9),
     currentPos: new THREE.Vector3(0, 11.4, 17.3),
@@ -333,7 +407,7 @@ export function createRenderer(canvas) {
       camState.baseLookAt.set(0, 0.65, 0.1);
     }
 
-    camera.fov = camState.fov - camState.zoomDegrees;
+    camera.fov = camState.fov - camState.zoomDegrees - camState.pulseZoom;
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
 
@@ -355,7 +429,11 @@ export function createRenderer(canvas) {
 
   function triggerPlayerSwing(side, shotType = 'clear', quality = 'good', poseHint) {
     const player = side === 'far' ? farPlayerMesh : nearPlayerMesh;
-    player.triggerSwing(shotType, quality, poseHint);
+    const isBurst = quality === 'burst' || shotType === 'burst';
+    const animShot = isBurst ? 'smash' : shotType;
+    const animQuality = isBurst ? 'perfect' : quality;
+    const animPose = poseHint ?? (isBurst ? 'jump_smash' : undefined);
+    player.triggerSwing(animShot, animQuality, animPose);
   }
 
   function triggerAudienceCheer(intensity = 1) {
@@ -366,8 +444,15 @@ export function createRenderer(canvas) {
     camState.targetZoomDegrees = factor < 0.8 ? 3.5 : 0;
   }
 
+  function triggerCameraPulse(peakDegrees = 4.8, duration = 0.38) {
+    const peak = Math.max(0.5, Math.min(8, Number(peakDegrees) || 4.8));
+    camState.pulsePeak = Math.max(camState.pulsePeak * 0.65, peak);
+    camState.pulseDuration = Math.max(0.14, Number(duration) || 0.38);
+    camState.pulseElapsed = 0;
+  }
+
   function triggerShake(intensity = 0.18, duration = 0.22) {
-    const clamped = Math.max(0.02, Math.min(1.2, Number(intensity) || 0.18));
+    const clamped = Math.max(0.02, Math.min(1.5, Number(intensity) || 0.18));
     if (clamped >= shakeState.intensity * 0.6) {
       shakeState.intensity = clamped;
       shakeState.duration = Math.max(0.08, Number(duration) || 0.22);
@@ -382,9 +467,14 @@ export function createRenderer(canvas) {
 
   function triggerHitEffect(pos, shotType = 'clear', quality = 'good') {
     if (!pos) return;
-    vfx.spawnHitBurst(pos, shotType, quality);
+    const isBurst = quality === 'burst' || shotType === 'burst';
+    vfx.spawnHitBurst(pos, shotType, isBurst ? 'burst' : quality);
 
-    if (quality === 'parry' || quality >= 1.15) {
+    if (isBurst) {
+      triggerShake(1.25, 0.36);
+      triggerCameraPulse(5.2, 0.42);
+      triggerAudienceCheer(1.35);
+    } else if (quality === 'parry' || quality >= 1.15) {
       triggerShake(0.32, 0.26);
     } else if (quality === 'perfect' || (shotType === 'smash' && quality >= 0.98)) {
       triggerShake(0.28, 0.24);
@@ -395,8 +485,14 @@ export function createRenderer(canvas) {
 
   function triggerSmashImpact(pos, quality = 'good') {
     if (!pos) return;
+    const isBurst = quality === 'burst';
     vfx.spawnShockwave(pos, quality);
-    triggerShake(0.9, 0.3);
+    if (isBurst) {
+      triggerShake(1.4, 0.42);
+      triggerCameraPulse(6.0, 0.46);
+    } else {
+      triggerShake(0.9, 0.3);
+    }
   }
 
   function updateLandingIndicator(shuttle, landing, hitWindow) {
@@ -476,13 +572,33 @@ export function createRenderer(canvas) {
   }
 
   function updateCamera(frameState, dt) {
-    // Ease the lens offset separately so resizing preserves the current zoom.
+    // Ease the lens offset and burst impact pulse separately so resizing preserves zoom.
+    let fovDirty = false;
     const delta = camState.targetZoomDegrees - camState.zoomDegrees;
     if (delta !== 0) {
       const response = delta > 0 ? 16 : 10;
       const alpha = Math.abs(delta) < 0.001 ? 1 : 1 - Math.exp(-dt * response);
       camState.zoomDegrees += delta * alpha;
-      camera.fov = camState.fov - camState.zoomDegrees;
+      fovDirty = true;
+    }
+    if (camState.pulsePeak > 0.001) {
+      camState.pulseElapsed += dt;
+      const p = camState.pulseElapsed / camState.pulseDuration;
+      if (p >= 1) {
+        camState.pulsePeak = 0;
+        camState.pulseZoom = 0;
+      } else {
+        const attack = 0.18;
+        const env = p < attack
+          ? p / attack
+          : Math.pow(1 - (p - attack) / (1 - attack), 2.1);
+        const modeScale = camState.mode === 'portrait' ? 0.62 : 1;
+        camState.pulseZoom = camState.pulsePeak * env * modeScale;
+      }
+      fovDirty = true;
+    }
+    if (fovDirty) {
+      camera.fov = camState.fov - camState.zoomDegrees - camState.pulseZoom;
       camera.updateProjectionMatrix();
     }
 
@@ -669,6 +785,7 @@ export function createRenderer(canvas) {
   return {
     resize,
     render,
+    setPlayerColors,
     triggerPlayerSwing,
     triggerHitEffect,
     triggerSmashImpact,

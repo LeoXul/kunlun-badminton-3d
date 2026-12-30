@@ -10,6 +10,9 @@ import {
   executeHit,
   resolvePoint,
   applySoftMoveAssist,
+  applyLoadoutToPlayer,
+  updatePlayerStamina,
+  canTriggerBurst,
   updatePlayerMovement
 } from '../shared/physics.js';
 import { AI_PRESETS, createAIController } from './ai.js';
@@ -19,14 +22,24 @@ import { createAudio } from './audio.js';
 import { createNetClient, getRoomFromUrl, buildRoomInviteUrl } from './net.js';
 import { createUI } from './ui.js';
 import { loadSettings, saveSettings } from './settings.js';
+import {
+  TOURNAMENT_ROUNDS, getRankForPoints, getDailySeed, getCharacterById, getRacketById,
+  getCombinedLoadoutStats, loadProfile, setLoadout, recordMatchResult
+} from './profile.js';
 
 let settings = loadSettings();
+let profile = loadProfile();
 
 const canvas = document.getElementById('game-canvas');
 const renderer = createRenderer(canvas);
 const audio = createAudio();
 const ui = createUI({
   onSettingsChange: updateSettings,
+  onLoadoutChange: selectLoadout,
+  onStartTournament: startTournament,
+  onStartTraining: startTraining,
+  onStartDaily: startDailyChallenge,
+  onNextTournamentRound: nextTournamentRound,
   onStartSingle: (difficulty) => startSinglePlayer(difficulty),
   onCreateRoom: () => createOnlineRoom(),
   onJoinRoom: (roomId) => joinOnlineRoom(roomId),
@@ -44,7 +57,13 @@ const ui = createUI({
 });
 ui.setMuted(audio.isMuted());
 
-let mode = 'idle'; // 'idle' | 'single' | 'online'
+let mode = 'idle';
+let tournamentRound = null;
+let daily = null;
+let trainingDeadline = 0;
+let trainingStreak = 0;
+let bestTrainingStreak = 0;
+let resultRecorded = false;
 let difficulty = 'club';
 let nickname = ui.getNickname();
 let farName = '对手';
@@ -73,6 +92,37 @@ let hudThrottle = 0;
 let lastFrameTime = performance.now();
 let accumulator = 0;
 let stats = freshStats();
+
+function renderProfile() {
+  ui.renderProfile(profile, getRankForPoints(profile.rankPoints));
+  ui.setLoadoutUI(profile.characterId, profile.racketId);
+}
+
+function applyLoadout() {
+  const { characterId, racketId } = profile;
+  applyLoadoutToPlayer(nearPlayer, getCombinedLoadoutStats(characterId, racketId));
+  renderer.setPlayerColors('near', getCharacterById(characterId).primaryColor, getRacketById(racketId).accentColor);
+}
+
+function selectLoadout(characterId, racketId) {
+  profile = setLoadout(characterId, racketId);
+  renderProfile();
+  applyLoadout();
+  return { ...profile };
+}
+
+function resetRally() {
+  // 物理层换发保留装备和能量；特训无局间休息，体力也连续计算。
+  const nearStamina = nearPlayer.stamina;
+  const farStamina = farPlayer.stamina;
+  resetForServe(matchState, nearPlayer, farPlayer, shuttle);
+  if (mode === 'training') {
+    nearPlayer.stamina = nearStamina;
+    farPlayer.stamina = farStamina;
+  }
+  bufferedShot = null;
+  landing = null;
+}
 
 function freshStats() {
   return { smashes: 0, perfects: 0, parries: 0, longestRally: 0 };
@@ -190,6 +240,7 @@ function withNet(action, waitingInfo) {
 
 // 物理和旧版联机包使用数值质量，渲染层使用特效标签。
 function effectQuality(shotType, quality) {
+  if (shotType === 'burst') return 'burst';
   if (quality >= 1.15) return 'parry';
   if (shotType === 'smash' && quality >= 0.98) return 'perfect';
   return quality;
@@ -198,13 +249,19 @@ function effectQuality(shotType, quality) {
 function showHit(player, shotType, quality, pos) {
   const q = effectQuality(shotType, quality);
   const stretched = Math.hypot(pos.x - player.x, pos.z - player.z) > 1.05;
-  const poseHint = q === 'parry' || stretched ? 'dive_save'
+  const poseHint = q === 'burst' ? 'jump_smash' : q === 'parry' || stretched ? 'dive_save'
     : shotType === 'smash' || q === 'perfect' ? 'jump_smash' : undefined;
-  if (mode === 'single' && (q === 'perfect' || q === 'parry')) {
+  if (q === 'burst' || (aiController && (q === 'perfect' || q === 'parry'))) {
     slowMoStart = performance.now();
   }
   renderer.triggerPlayerSwing?.(player.side, shotType, q, poseHint);
   renderer.triggerHitEffect(pos, shotType, q);
+  if (q === 'burst') {
+    renderer.triggerShake(1.25, 0.35);
+    audio.playHit('smash', 'perfect');
+    ui.showHitFeedback?.('BLADE BURST!', 'burst');
+    controls.triggerHaptic?.('perfect');
+  }
 }
 
 function isMatchPoint() {
@@ -214,12 +271,13 @@ function isMatchPoint() {
 }
 
 function cheerPoint(wasMatchPoint) {
-  const big = shuttle.shotType === 'smash' || shuttle.quality === 'perfect' ||
+  const big = shuttle.shotType === 'smash' || shuttle.quality === 'burst' || shuttle.quality === 'perfect' ||
     wasMatchPoint || isMatchPoint() || matchState.phase === 'match_over';
   renderer.triggerAudienceCheer?.(big ? 1.2 : 0.7);
 }
 
 function applyAuthoritativeScore(data) {
+  if (mode !== 'online' || resultRecorded) return;
   const previousTotal = matchState.score.near + matchState.score.far;
   const wasMatchPoint = isMatchPoint();
   if (data.score) {
@@ -236,11 +294,8 @@ function applyAuthoritativeScore(data) {
     if (matchState.phase === 'point_over') scheduleNextServe();
   }
   if (matchState.phase === 'match_over') {
-    controls.setVisible(false);
     audio.playWhistle();
-    const won = matchState.winner === 'near';
-    if (won) audio.playCheer();
-    ui.showResult({ won, score: matchState.score, stats: getMatchStats() });
+    finishMatch();
   } else {
     ui.updateHUD({ score: matchState.score, server: matchState.server, rallyCount: matchState.rallyCount, pingMs });
   }
@@ -248,7 +303,7 @@ function applyAuthoritativeScore(data) {
 
 function applyRemoteHit(hit) {
   if (!hit || matchState.phase === 'match_over') return;
-  const shotType = hit.shotType || 'drive';
+  const shotType = hit.quality === 'burst' ? 'burst' : hit.shotType || 'drive';
   const quality = hit.quality ?? (hit.isParry ? 1.2 : hit.isPerfect ? 1 : 0.6);
   const q = hit.isParry ? 'parry' : hit.isPerfect ? 'perfect' : effectQuality(shotType, quality);
   const pos = hit.pos || null;
@@ -278,15 +333,21 @@ function applyRemoteHit(hit) {
   if (isParry) renderer.triggerShake(0.7, 0.25);
   else if (isPerfect) renderer.triggerShake(0.85, 0.3);
   lastHitstopMs = isParry ? 90 : isPerfect ? 75 : 0;
-  audio.playHit(shotType, isParry ? { parry: true, value: 1.2 } : isPerfect ? { perfect: true, value: quality } : quality);
+  if (shotType !== 'burst') audio.playHit(shotType, isParry ? { parry: true, value: 1.2 } : isPerfect ? { perfect: true, value: quality } : quality);
   if (isParry) ui.announce('极限弹反!', 'parry');
   else if (isPerfect) ui.announce('完美重杀!', 'perfect');
 }
 
-function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival = '对手', resetScore = true } = {}) {
+function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival = '对手', resetScore = true, round = null, challenge = null } = {}) {
   clearServeTimer();
   bufferedShot = null;
   mode = newMode;
+  tournamentRound = round;
+  daily = challenge;
+  resultRecorded = false;
+  trainingStreak = bestTrainingStreak = 0;
+  trainingDeadline = mode === 'training' ? performance.now() + 60000 : 0;
+  if (mode !== 'online') roomId = '';
   difficulty = normalizeDifficulty(diff);
   farName = rival;
   const base = resetScore ? createMatchState() : matchState;
@@ -294,7 +355,10 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   nearPlayer = createPlayerState('near');
   farPlayer = createPlayerState('far');
   shuttle = createShuttleState();
+  if (mode === 'training') matchState.server = 'far';
   resetForServe(matchState, nearPlayer, farPlayer, shuttle);
+  applyLoadout();
+  renderer.setPlayerColors('far', round?.opponentColor ?? 0xe11d48, 0xf8fafc);
   landing = null;
   hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
   stats = freshStats();
@@ -302,7 +366,9 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   slowMoStart = -Infinity;
   singleTimeMs = performance.now();
   lastHitstopMs = 0;
-  aiController = mode === 'single' ? createAIController(difficulty) : null;
+  aiController = mode === 'online' ? null : createAIController(difficulty, {
+    mode: mode === 'training' ? 'training_smash' : 'standard', seed: daily?.seed
+  });
 
   ui.showMatch({ nearName: nickname, farName, isOnline: mode === 'online' });
   ui.updateHUD({ score: matchState.score, server: matchState.server, rallyCount: 0, pingMs });
@@ -312,11 +378,72 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
 }
 
 function startSinglePlayer(diffId) {
-  roomId = '';
   startMatch({ mode: 'single', difficulty: diffId || ui.getDifficulty(), farName: 'AI 对手', resetScore: true });
   const label = AI_PRESETS[difficulty] ? AI_PRESETS[difficulty].name : 'AI';
   ui.announce(`${label} 开战`, 'serve');
   return getState();
+}
+
+function startTournamentRound(round) {
+  startMatch({ mode: 'tournament', difficulty: round.difficulty, farName: round.opponentName, round });
+  ui.announce(`锦标赛 · ${round.name}`, 'serve');
+  return getState();
+}
+
+function startTournament() {
+  return startTournamentRound(TOURNAMENT_ROUNDS[0]);
+}
+
+function nextTournamentRound() {
+  if (mode !== 'tournament' || !resultRecorded || matchState.winner !== 'near') return;
+  const next = TOURNAMENT_ROUNDS[tournamentRound.index + 1];
+  if (next) return startTournamentRound(next);
+}
+
+function startTraining() {
+  startMatch({ mode: 'training', difficulty: 'provincial', farName: '接杀教练' });
+  ui.announce('接杀特训 · 60 秒', 'serve');
+  return getState();
+}
+
+function startDailyChallenge() {
+  startMatch({ mode: 'daily', difficulty: 'provincial', farName: '每日挑战者', challenge: getDailySeed() });
+  ui.announce(`每日挑战 · ${daily.dateKey}`, 'serve');
+  return getState();
+}
+
+function modeBadge(now) {
+  if (mode === 'tournament') return `锦标赛·${tournamentRound.name}`;
+  if (mode === 'daily') return `每日挑战 · ${daily.dateKey}`;
+  if (mode === 'training') {
+    const seconds = Math.max(0, Math.ceil((trainingDeadline - now) / 1000));
+    return `接杀特训 ${seconds}s · ${trainingStreak} 连击`;
+  }
+  return '';
+}
+
+function finishMatch() {
+  if (resultRecorded) return;
+  resultRecorded = true;
+  clearServeTimer();
+  controls.setVisible(false);
+  const won = matchState.winner === 'near';
+  const tournamentWon = won && tournamentRound?.index === TOURNAMENT_ROUNDS.length - 1;
+  const showNextRound = mode === 'tournament' && won && !tournamentWon;
+  const summary = getMatchStats();
+  profile = recordMatchResult({
+    mode, won, perfects: summary.nearPerfects, parries: summary.nearParries,
+    longestRally: summary.longestRally, tournamentWon,
+    trainingStreak: bestTrainingStreak, dailyDateKey: daily?.dateKey
+  });
+  renderProfile();
+  if (won) audio.playCheer();
+  let extraText = `${getRankForPoints(profile.rankPoints).name} · ${profile.rankPoints} 分`;
+  if (tournamentWon) extraText = `🏆 锦标赛冠军 · ${extraText}`;
+  else if (showNextRound) extraText = `${tournamentRound.name} 胜利 · ${extraText}`;
+  else if (mode === 'daily') extraText = `${modeBadge()} ${won ? '已通关' : '未通关'} · ${extraText}`;
+  else if (mode === 'training') extraText = `接杀特训 · 最高连击 ${bestTrainingStreak} · 生涯最佳 ${profile.bestTrainingStreak}`;
+  ui.showResult({ won, score: matchState.score, stats: summary, extraText, showNextRound });
 }
 
 function createOnlineRoom() {
@@ -352,11 +479,16 @@ function backHome() {
   if (netClient) safeCall(() => netClient.leaveRoom());
   bufferedShot = null;
   mode = 'idle';
+  aiController = tournamentRound = daily = null;
+  slowMoStart = -Infinity;
   controls.setVisible(false);
   ui.showHome();
 }
 
 function rematch() {
+  if (mode === 'tournament') return startTournament();
+  if (mode === 'training') return startTraining();
+  if (mode === 'daily') return startDailyChallenge();
   if (mode === 'online' && netClient && netConnected) {
     startMatch({ mode: 'online', difficulty, farName, resetScore: true });
     safeCall(() => netClient.requestRematch());
@@ -409,14 +541,19 @@ function attemptPlayerShot(shotType, aimX, force = false) {
   }
   if (!force && shuttle.inFlight === false) return null;
 
-  const effectiveShot = shotType || hw.recommendedShot || 'drive';
+  const effectiveShot = shotType === 'burst' && !canTriggerBurst(nearPlayer)
+    ? 'smash' : shotType || hw.recommendedShot || 'drive';
   const beforeStats = { ...matchState.stats };
   const beforeRally = matchState.rallyCount;
   const res = executeHit(shuttle, nearPlayer, effectiveShot, aimX, performance.now(), matchState);
   if (!res || res.ok === false) return res || null;
 
   bufferedShot = null;
-  playerHitFeedback(res);
+  if (mode === 'training') {
+    trainingStreak++;
+    bestTrainingStreak = Math.max(bestTrainingStreak, trainingStreak);
+  }
+  if (res.shotType !== 'burst') playerHitFeedback(res);
   const q = res.quality ?? 0.5;
   const effect = effectQuality(res.shotType || effectiveShot, q);
   const isParry = effect === 'parry';
@@ -445,12 +582,14 @@ function attemptPlayerShot(shotType, aimX, force = false) {
   else if (isPerfect) renderer.triggerShake(0.95, 0.3);
   else if (effectiveShot === 'smash') renderer.triggerShake(0.35, 0.15);
 
-  audio.playHit(effectiveShot, isParry ? { parry: true, value: q } : isPerfect ? { perfect: true, value: q } : q);
+  if (res.shotType !== 'burst') audio.playHit(effectiveShot, isParry ? { parry: true, value: q } : isPerfect ? { perfect: true, value: q } : q);
   if (isParry) ui.announce('极限弹反!', 'parry');
   else if (isPerfect) ui.announce('完美重杀!', 'perfect');
 
   if (mode === 'online' && netClient) {
-    safeCall(() => netClient.sendHit({ ...res, shotType: effectiveShot, isPerfect, isParry }));
+    // 保持旧服务端五球种协议，必杀由 quality 和实际速度向量标识。
+    const wireShot = effectiveShot === 'burst' ? 'smash' : effectiveShot;
+    safeCall(() => netClient.sendHit({ ...res, shotType: wireShot, isPerfect, isParry }));
   }
   return res;
 }
@@ -473,15 +612,15 @@ function updateSettings(patch) {
 }
 
 applySettings();
+renderProfile();
+applyLoadout();
 
 function scheduleNextServe() {
   clearServeTimer();
   serveTimer = setTimeout(() => {
     serveTimer = null;
     if (mode === 'idle' || matchState.phase === 'match_over') return;
-    resetForServe(matchState, nearPlayer, farPlayer, shuttle);
-    matchState.phase = 'serve';
-    landing = null;
+    resetRally();
     audio.playWhistle();
     if (isMatchPoint()) ui.announce('赛点', 'warn', 1000);
     else if (matchState.server === 'near') ui.announce('我方发球', 'serve', 900);
@@ -491,10 +630,16 @@ function scheduleNextServe() {
 
 function handleLanded(result) {
   const q = effectQuality(shuttle.shotType, shuttle.quality);
-  if (result.landed && (shuttle.shotType === 'smash' || q === 'perfect' || q === 'parry')) {
-    renderer.triggerSmashImpact?.(result.landPos, shuttle.quality);
+  if (result.landed && (shuttle.shotType === 'smash' || q === 'perfect' || q === 'parry' || q === 'burst')) {
+    renderer.triggerSmashImpact?.(result.landPos, q);
   }
   if (matchState.phase === 'point_over' || matchState.phase === 'match_over') return;
+  if (mode === 'training') {
+    if (shuttle.lastHitter === 'far') trainingStreak = 0;
+    matchState.server = 'far';
+    resetRally();
+    return;
+  }
   const wasMatchPoint = isMatchPoint();
   const point = resolvePoint(matchState, result, shuttle);
   if (!point) return;
@@ -519,10 +664,7 @@ function handleLanded(result) {
     }));
     scheduleNextServe();
   } else if (point.matchOver) {
-    const won = point.winner === 'near';
-    if (won) audio.playCheer();
-    controls.setVisible(false);
-    ui.showResult({ won, score: matchState.score, stats: getMatchStats() });
+    finishMatch();
   } else {
     scheduleNextServe();
   }
@@ -534,10 +676,12 @@ function stepSimulation(dt, now) {
   if (settings.softAssist && matchState.phase === 'rally') {
     ({ moveX, moveZ } = applySoftMoveAssist(nearPlayer, move.x, move.z, shuttle, landing));
   }
+  updatePlayerStamina(nearPlayer, moveX, moveZ, dt);
   if (moveX !== 0 || moveZ !== 0) updatePlayerMovement(nearPlayer, moveX, moveZ, dt);
 
-  if (mode === 'single' && aiController) {
+  if (aiController) {
     const cmd = aiController.update(dt, farPlayer, nearPlayer, shuttle, matchState, now);
+    updatePlayerStamina(farPlayer, cmd?.moveX ?? 0, cmd?.moveZ ?? 0, dt);
     if (cmd) {
       if (cmd.moveX || cmd.moveZ) updatePlayerMovement(farPlayer, cmd.moveX, cmd.moveZ, dt);
       const aiServing = matchState.phase === 'serve' && matchState.server === 'far';
@@ -599,12 +743,20 @@ function frame(now) {
 
   // 真实时间保持 240ms，再用 120ms 平滑恢复；联机始终走原时钟。
   const recovery = clamp((now - slowMoStart - 240) / 120, 0, 1);
-  const timeScale = mode === 'single' ? 0.35 + 0.65 * recovery * recovery * (3 - 2 * recovery) : 1;
-  const simDt = dt * timeScale;
+  const timeScale = 0.35 + 0.65 * recovery * recovery * (3 - 2 * recovery);
+  const simDt = aiController ? dt * timeScale : dt;
   renderer.setSlowMoFactor?.(timeScale);
-  if (mode === 'single') singleTimeMs += simDt * 1000;
-  if (mode !== 'idle') {
-    stepSimulation(simDt, mode === 'single' ? singleTimeMs : now);
+  if (mode === 'training' && !resultRecorded && now >= trainingDeadline) {
+    matchState.phase = 'match_over';
+    matchState.winner = bestTrainingStreak > 0 ? 'near' : 'far';
+    matchState.score.near = bestTrainingStreak;
+    shuttle.inFlight = false;
+    audio.playWhistle();
+    finishMatch();
+  }
+  if (mode !== 'idle' && !resultRecorded) {
+    if (aiController) singleTimeMs += simDt * 1000;
+    stepSimulation(simDt, aiController ? singleTimeMs : now);
   }
 
   if (mode !== 'idle') {
@@ -620,7 +772,9 @@ function frame(now) {
       }
     }
     landing = shuttle.inFlight ? predictLandingPoint(shuttle) : null;
-    controls.updateHitWindowUI(hitWindow, matchState.phase, matchState.server === 'near');
+    const { energy, stamina } = nearPlayer;
+    ui.updateBars?.(stamina, energy, modeBadge(now));
+    controls.updateHitWindowUI(hitWindow, matchState.phase, matchState.server === 'near', { energy, stamina });
     if (now - hudThrottle >= 100) {
       hudThrottle = now;
       ui.updateHUD({
@@ -654,6 +808,10 @@ resize();
 function getState() {
   return {
     mode,
+    tournamentRound: tournamentRound?.index ?? null,
+    trainingStreak,
+    bestTrainingStreak,
+    dailyDateKey: daily?.dateKey ?? null,
     difficulty,
     nickname,
     farName,
@@ -704,6 +862,11 @@ function getMatchStats() {
 
 window.__game = {
   getState,
+  getProfile: () => ({ ...profile }),
+  selectLoadout,
+  startTournament,
+  startTraining,
+  startDailyChallenge,
   getSettings: () => ({ ...settings }),
   updateSettings,
   startSinglePlayer,

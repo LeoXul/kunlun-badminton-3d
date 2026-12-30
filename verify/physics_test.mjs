@@ -4,6 +4,7 @@ import {
   COURT, PHYSICS, SHOT_TYPES, getNetHeightAt, createShuttleState, createPlayerState,
   createMatchState, resetForServe, isInBounds, stepShuttle, predictLandingPoint,
   computeShotVelocity, evaluateHitWindow, executeHit, resolvePoint, applySoftMoveAssist, updatePlayerMovement,
+  applyLoadoutToPlayer, updatePlayerStamina, canTriggerBurst, addBladeEnergy,
 } from '../shared/physics.js';
 import { AI_PRESETS, createAIController } from '../src/ai.js';
 
@@ -384,4 +385,220 @@ test('AI 根据对手位置选落点，放过出界来球，死球时不击球',
   assert.ok(!ai.update(0.2, far, near, out, match, 3700).wantHit);
   match.phase = 'match_over';
   assert.ok(!ai.update(0.2, far, near, incoming, match, 3900).wantHit);
+});
+
+test('装备属性独立限幅，异常或缺失值回到基准，换发保留装备和能量', () => {
+  const { near, far, match, shuttle } = setup();
+  const scales = () => [near.moveSpeedScale, near.powerScale, near.netControlScale, near.staminaDrainScale];
+  assert.deepEqual(scales(), [1, 1, 1, 1]);
+  assert.equal(near.energy, 0);
+  assert.equal(near.stamina, 1);
+  applyLoadoutToPlayer(near, { moveSpeedScale: NaN, powerScale: Infinity, staminaDrainScale: '0.9' });
+  assert.deepEqual(scales(), [1, 1, 1, 1]);
+  for (const value of [-3, 7]) {
+    applyLoadoutToPlayer(near, {
+      moveSpeedScale: value, powerScale: value, netControlScale: value, staminaDrainScale: value,
+      side: 'far', energy: 100,
+    });
+    assert.deepEqual(scales(), value < 0 ? [0.94, 0.94, 0.94, 0.88] : [1.08, 1.08, 1.08, 1.10]);
+  }
+  assert.equal(near.side, 'near');
+  assert.equal(near.energy, 0);
+  addBladeEnergy(near, 76);
+  resetForServe(match, near, far, shuttle);
+  assert.deepEqual(scales(), [1.08, 1.08, 1.08, 1.10]);
+  assert.equal(near.energy, 76);
+});
+
+test('移动消耗和慢移恢复按秒结算，低体力平滑减速，移动本身不重复扣体力', () => {
+  const p = createPlayerState('near');
+  applyLoadoutToPlayer(p, { moveSpeedScale: 1.06, staminaDrainScale: 0.9 });
+  updatePlayerStamina(p, 0.3, 0.3, 2);
+  close(p.stamina, 1 - 0.085 * 0.9 * 2);
+  updatePlayerStamina(p, 0.35, 0, 0.5);
+  close(p.stamina, 1 - 0.085 * 0.9 * 2 + 0.12);
+  updatePlayerStamina(p, 0, 0, 1);
+  assert.equal(p.stamina, 1);
+  updatePlayerStamina(p, 1, 0, 20);
+  assert.equal(p.stamina, 0);
+  updatePlayerStamina(p, 0, 0, 1);
+  close(p.stamina, 0.24);
+  for (const [stamina, fatigue] of [[1, 1], [0.25, 1], [0.125, 0.89], [0, 0.78]]) {
+    p.stamina = stamina;
+    updatePlayerMovement(p, 1, 1, 0.05);
+    close(Math.hypot(p.vx, p.vz), PHYSICS.PLAYER_SPEED * 1.06 * fatigue);
+    close(p.stamina, stamina);
+  }
+});
+
+function incomingAt(player, y = 1.8, shotType = 'clear') {
+  return createShuttleState({
+    pos: { x: player.x, y, z: player.z }, vel: { y: -2 }, inFlight: true, shotType,
+    lastHitter: player.side === 'near' ? 'far' : 'near',
+  });
+}
+
+test('发球和挥空不扣资源，各球种按最终击球结算体力和能量，完美重杀和弹反单独奖励', () => {
+  const { near, shuttle, match } = setup();
+  near.staminaDrainScale = 1.1;
+  assert.ok(executeHit(shuttle, near, 'serve', 0, 0, match).ok);
+  assert.equal(near.energy, 0);
+  assert.equal(near.stamina, 1);
+  for (const [type, y, incoming, cost, gain] of [
+    ['clear', 1.8, 'drive', 0.045, 14], ['drive', 1.5, 'clear', 0.045, 14],
+    ['drop', 2.5, 'clear', 0.025, 14], ['smash', 1.9, 'clear', 0.16, 18],
+    ['smash', 2.5, 'clear', 0.16, 30], ['clear', 0.9, 'smash', 0.045, 34],
+  ]) {
+    near.energy = 0;
+    const before = near.stamina;
+    const s = incomingAt(near, y, incoming);
+    assert.ok(executeHit(s, near, type, 0, 10, match).ok);
+    assert.ok(!executeHit(s, near, type, 0, 20, match).ok);
+    close(near.stamina, before - cost * 1.1);
+    assert.equal(near.energy, gain);
+  }
+});
+
+test('未满能必杀降级，满能挥空不消耗，成功释放优先于弹反并清空能量', () => {
+  const player = createPlayerState('far');
+  assert.equal(canTriggerBurst(null), false);
+  addBladeEnergy(player, -50);
+  assert.equal(player.energy, 0);
+  addBladeEnergy(player, 99);
+  assert.equal(canTriggerBurst(player), false);
+  const fallback = executeHit(incomingAt(player), player, 'burst');
+  assert.ok(fallback.ok && fallback.shotType === 'smash' && fallback.quality !== 'burst');
+  close(player.stamina, 0.84);
+  assert.equal(player.energy, 100);
+  assert.ok(canTriggerBurst(player));
+  assert.ok(!executeHit(incomingAt(player, 3.2), player, 'burst').ok);
+  assert.equal(player.energy, 100);
+  const s = incomingAt(player, 1, 'smash');
+  const hit = executeHit(s, player, 'burst', -1);
+  assert.ok(hit.ok && hit.shotType === 'burst' && s.shotType === 'burst');
+  assert.equal(hit.timingLabel, 'BLADE BURST!');
+  assert.equal(hit.quality, 'burst');
+  assert.equal(s.quality, 'burst');
+  assert.equal(player.energy, 0);
+  close(player.stamina, 0.64);
+  addBladeEnergy(player, 150);
+  assert.equal(player.energy, 100);
+  player.stamina = 0.01;
+  assert.ok(executeHit(incomingAt(player, 2.5), player, 'burst').ok);
+  assert.equal(player.stamina, 0);
+  assert.equal(player.energy, 0);
+});
+
+test('力量提升高远、平抽和重杀球速，控网提升使劈吊更低更短', () => {
+  function play(type, scale, y = 1.9) {
+    const player = createPlayerState('near');
+    applyLoadoutToPlayer(player, { powerScale: scale, netControlScale: scale });
+    const s = incomingAt(player, y);
+    const hit = executeHit(s, player, type, 0.6);
+    const landing = predictLandingPoint(s);
+    assert.ok(hit.ok && landing.inBounds && landing.crossesNet);
+    return { speed: hit.speed, depth: -landing.z, apex: landing.apexY };
+  }
+  for (const [type, y] of [['clear', 1.9], ['drive', 1.9], ['smash', 1.9], ['smash', 2.6]]) {
+    const normal = play(type, 1, y).speed;
+    const weak = play(type, 0.94, y).speed, strong = play(type, 1.08, y).speed;
+    assert.ok(weak < normal && normal < strong);
+    assert.ok(weak >= 0.94 * normal && strong <= 1.08 * normal);
+  }
+  const low = play('drop', 0.94), high = play('drop', 1.08);
+  assert.ok(high.depth < low.depth && high.apex < low.apex);
+});
+
+test('必杀两种入口等价，向下加速压边线，极限装备与双向球路均过网落界内', t => {
+  const pos = { x: 0, y: 2.65, z: 4 };
+  const burst = shot('burst', pos, 1), perfect = shot('smash', pos, 1, 1);
+  assert.deepEqual(burst.vel, shot('smash', pos, 1, 'burst').vel);
+  assert.ok(burst.speed > perfect.speed && burst.vel.y < perfect.vel.y);
+  assert.ok(predictLandingPoint(burst).time < predictLandingPoint(perfect).time);
+  let count = 0, maxError = 0;
+  for (const side of ['near', 'far'])
+  for (const scale of [0.94, 1.08])
+  for (const x of [-2.59, 0, 2.59])
+  for (const z of [0.05, 0.5, 3.6, 6.7])
+  for (const y of [0.01, 1.1, 1.8, 2.65, 2.95])
+  for (const aim of [-1, 0, 1])
+  for (const type of ['clear', 'drive', 'drop', 'smash', 'burst']) {
+    const player = createPlayerState(side);
+    player.x = x;
+    player.z = side === 'near' ? z : -z;
+    player.energy = 100;
+    applyLoadoutToPlayer(player, { powerScale: scale, netControlScale: scale });
+    const s = incomingAt(player, y);
+    const hit = executeHit(s, player, type, aim);
+    const prediction = predictLandingPoint(s);
+    const result = stepShuttle(s, 8);
+    const other = side === 'near' ? 'far' : 'near';
+    assert.ok(hit.ok && prediction.crossesNet && prediction.inBounds && prediction.side === other
+      && result.landed && result.crossedNet && !result.hitNet && isInBounds(s.pos.x, s.pos.z, other),
+    JSON.stringify({ side, type, scale, x, y, z, aim, result }));
+    if (type === 'burst') {
+      assert.ok(Math.abs(s.pos.x) > 2.3);
+      if (aim) assert.equal(Math.sign(s.pos.x), aim);
+    }
+    maxError = Math.max(maxError, Math.hypot(s.pos.x - prediction.x, s.pos.z - prediction.z));
+    count++;
+  }
+  assert.ok(maxError < 0.08);
+  t.diagnostic(`${count} 组轨迹，最大落点误差 ${maxError.toFixed(6)} m`);
+});
+
+// 逐帧接一组高远球，记录跑位、击球时机、球种和瞄准方向。
+function returnClears(ai, count) {
+  const dt = 1 / 60;
+  const returns = [];
+  for (let i = 0; i < count; i++) {
+    const near = createPlayerState('near'), far = createPlayerState('far');
+    const match = createMatchState();
+    match.phase = 'rally';
+    const s = shot('clear', { x: 0, y: 2.65, z: 4 }, (i % 5 - 2) * 0.25);
+    s.hitTime = i + 1;
+    for (let frame = 0; s.inFlight && frame < 300; frame++) {
+      const cmd = ai.update(dt, far, near, s, match, frame * dt * 1000);
+      if (cmd.wantHit) {
+        const hit = executeHit(s, far, cmd.shotType, cmd.aimX, 0, match);
+        assert.ok(hit.ok);
+        returns.push({ frame, x: far.x, z: far.z, type: hit.shotType, aim: cmd.aimX, vy: hit.vel.vy });
+        break;
+      }
+      updatePlayerMovement(far, cmd.moveX, cmd.moveZ, dt);
+      stepShuttle(s, dt);
+    }
+  }
+  assert.equal(returns.length, count);
+  return returns;
+}
+
+test('数字和字符串种子重现 AI 跑位、击球和瞄准，setOptions 可重新播种', t => {
+  t.mock.method(Math, 'random', () => assert.fail('有种子时不应使用全局随机源'));
+  for (const seed of [0, '每日挑战-2026-12-30']) {
+    const ai = createAIController('master', { seed });
+    const first = returnClears(ai, 12);
+    assert.deepEqual(returnClears(createAIController('master', { seed }), 12), first);
+    ai.setOptions({ seed: 42 });
+    assert.notDeepEqual(returnClears(ai, 12), first);
+    ai.setOptions({ seed });
+    assert.deepEqual(returnClears(ai, 12), first);
+  }
+});
+
+test('接杀特训约 85% 向下重杀、15% 平抽，可切回标准模式', t => {
+  const seed = 'training-v1.3';
+  const ai = createAIController('club', { seed, mode: 'training_smash' });
+  const shots = returnClears(ai, 400);
+  const smashes = shots.filter(s => s.type === 'smash');
+  assert.ok(smashes.every(s => s.vy < 0));
+  assert.ok(shots.every(s => s.type === 'smash' || s.type === 'drive'));
+  const ratio = smashes.length / shots.length;
+  assert.ok(ratio > 0.80 && ratio < 0.90, String(ratio));
+  t.diagnostic(`${shots.length} 次特训回球，重杀占比 ${(ratio * 100).toFixed(1)}%`);
+  ai.setOptions({ seed, mode: 'standard' });
+  assert.deepEqual(returnClears(ai, 12), returnClears(createAIController('club', { seed }), 12));
+  ai.setOptions({ mode: 'training_smash' });
+  ai.setOptions({ seed });
+  assert.deepEqual(returnClears(ai, 12), shots.slice(0, 12));
 });
