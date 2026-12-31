@@ -177,31 +177,7 @@
             <span class="section-title">选手与球拍</span>
             <span class="section-tag">四维属性</span>
           </div>
-          <div id="character-grid" class="loadout-grid loadout-grid-characters" role="radiogroup" aria-label="选择选手">
-            <button class="loadout-card is-selected is-featured" type="button" data-character="xulei" role="radio" aria-checked="true">
-              <span class="loadout-flag loadout-flag-featured">主力</span>
-              <span class="loadout-badge">磊</span><strong>徐磊</strong><small>全能战神</small>
-            </button>
-            <button class="loadout-card" type="button" data-character="lindan" role="radio" aria-checked="false">
-              <span class="loadout-flag loadout-flag-left">左手</span>
-              <span class="loadout-badge">丹</span><strong>林丹</strong><small>超级丹</small>
-            </button>
-            <button class="loadout-card" type="button" data-character="leechongwei" role="radio" aria-checked="false">
-              <span class="loadout-badge">伟</span><strong>李宗伟</strong><small>大马拿督</small>
-            </button>
-            <button class="loadout-card" type="button" data-character="linfeng" role="radio" aria-checked="false">
-              <span class="loadout-badge">风</span><strong>林风</strong><small>均衡全能</small>
-            </button>
-            <button class="loadout-card" type="button" data-character="leizhen" role="radio" aria-checked="false">
-              <span class="loadout-badge">雷</span><strong>雷震</strong><small>重炮杀球</small>
-            </button>
-            <button class="loadout-card" type="button" data-character="qingyu" role="radio" aria-checked="false">
-              <span class="loadout-badge">羽</span><strong>轻羽</strong><small>极速跑位</small>
-            </button>
-            <button class="loadout-card" type="button" data-character="bailu" role="radio" aria-checked="false">
-              <span class="loadout-badge">鹭</span><strong>白鹭</strong><small>控网大师</small>
-            </button>
-          </div>
+          <div id="character-grid" class="loadout-grid loadout-grid-characters" role="radiogroup" aria-label="选择选手"></div>
 
           <div id="character-stats" class="character-stats" data-character="xulei" aria-live="polite">
             <div class="character-stats-head">
@@ -209,28 +185,28 @@
                 <strong id="character-stats-name">徐磊</strong>
                 <span id="character-stats-hand" class="hand-badge">右手持拍</span>
               </div>
-              <span id="character-stats-title" class="character-stats-title">全能战神</span>
+              <span id="character-stats-title" class="character-stats-title">重杀型</span>
             </div>
             <div class="attr-list">
               <div class="attr-row" data-attr="power">
                 <span class="attr-label">力量</span>
-                <div class="attr-track"><div id="attr-power-fill" class="attr-fill" style="width:91%"></div></div>
-                <strong id="attr-power-val" class="attr-val">91</strong>
+                <div class="attr-track"><div id="attr-power-fill" class="attr-fill" style="width:92%"></div></div>
+                <strong id="attr-power-val" class="attr-val">92</strong>
               </div>
               <div class="attr-row" data-attr="speed">
                 <span class="attr-label">速度</span>
-                <div class="attr-track"><div id="attr-speed-fill" class="attr-fill" style="width:90%"></div></div>
-                <strong id="attr-speed-val" class="attr-val">90</strong>
+                <div class="attr-track"><div id="attr-speed-fill" class="attr-fill" style="width:78%"></div></div>
+                <strong id="attr-speed-val" class="attr-val">78</strong>
               </div>
               <div class="attr-row" data-attr="stamina">
                 <span class="attr-label">耐力</span>
-                <div class="attr-track"><div id="attr-stamina-fill" class="attr-fill" style="width:90%"></div></div>
-                <strong id="attr-stamina-val" class="attr-val">90</strong>
+                <div class="attr-track"><div id="attr-stamina-fill" class="attr-fill" style="width:80%"></div></div>
+                <strong id="attr-stamina-val" class="attr-val">80</strong>
               </div>
               <div class="attr-row" data-attr="technique">
                 <span class="attr-label">技巧</span>
-                <div class="attr-track"><div id="attr-technique-fill" class="attr-fill" style="width:94%"></div></div>
-                <strong id="attr-technique-val" class="attr-val">94</strong>
+                <div class="attr-track"><div id="attr-technique-fill" class="attr-fill" style="width:82%"></div></div>
+                <strong id="attr-technique-val" class="attr-val">82</strong>
               </div>
             </div>
           </div>
@@ -238,7 +214,7 @@
           <div id="teammate-selector" class="teammate-selector" hidden>
             <div class="teammate-head">
               <span class="teammate-label">双打搭档</span>
-              <strong id="teammate-summary" class="teammate-summary">徐磊 + 林丹</strong>
+              <strong id="teammate-summary" class="teammate-summary">徐磊 + 李岩</strong>
             </div>
             <div id="teammate-grid" class="teammate-grid" role="radiogroup" aria-label="选择双打搭档"></div>
           </div>
@@ -418,6 +394,7 @@
       <div class="result-card">
         <div id="result-kicker" class="result-kicker">MATCH REPORT</div>
         <h2 id="result-title" class="result-title">胜利</h2>
+        <div id="result-lineup"></div>
         <div class="result-score">
           <span id="result-score-near">11</span><i>:</i><span id="result-score-far">8</span>
         </div>
@@ -443,6 +420,7 @@
             <div class="tactic-item"><strong id="tactic-feint">0</strong><span>假动作晃骗</span></div>
             <div class="tactic-item"><strong id="tactic-max-speed">0</strong><span>最高球速 km/h</span></div>
             <div class="tactic-item"><strong id="tactic-faults">0 / 0 / 0</strong><span>打框 / 换球 / 出界</span></div>
+            <div class="tactic-item"><strong id="tactic-position">--</strong><span>走位精准度</span></div>
           </div>
           <div id="tactics-partner-row" class="tactics-partner-row" hidden>
             <span class="tactics-partner-label">搭档贡献</span>
@@ -461,6 +439,20 @@
       </div>
     </section>
   </div>
+  <dialog id="player-editor" aria-labelledby="editor-title">
+    <form id="player-form">
+      <h2 id="editor-title">新增选手</h2>
+      <label>姓名<input name="playerName" maxlength="12" required placeholder="最多 12 字" autofocus></label>
+      <label>流派<select name="templateId"></select></label>
+      <div id="player-attrs"></div>
+      <label>持拍<select name="handedness"><option value="right">右手</option><option value="left">左手</option></select></label>
+      <label>球衣主色<input type="color" name="primaryColor"></label>
+      <label>球衣辅色<input type="color" name="accentColor"></label>
+      <output id="player-error" role="alert"></output>
+      <div class="editor-actions"><button type="button" class="btn btn-ghost" id="editor-close">取消</button>
+        <button class="btn btn-primary">保存选手</button></div>
+    </form>
+  </dialog>
   <script type="module" src="./src/main.js"></script>
 </body>
 </html>

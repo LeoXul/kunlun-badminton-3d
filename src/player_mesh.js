@@ -1,4 +1,4 @@
-import { CHARACTERS } from './profile.js';
+import { allPlayers } from './profile.js';
 const PI = Math.PI;
 const TAU = PI * 2;
 const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
@@ -534,7 +534,7 @@ function createJerseyTextures(T, primary, accent, shortsColor, numberText, chara
     ctx.fillStyle = rgbStr(trimCol, 0.78);
     ctx.fillRect(454, 108, 116, 6);
 
-    const name = { xulei: 'XU LEI', lindan: 'LIN DAN', leechongwei: 'LEE CHONG WEI' }[characterId];
+    const name = { xulei: 'XU LEI', lindan: 'LIN DAN', leechongwei: 'LEE CHONG WEI', liyan: 'LI YAN', huanglingsheng: 'HUANG LINGSHENG', zhangli: 'ZHANG LI' }[characterId] ?? allPlayers().find(c => c.id === characterId)?.name;
     if (name) {
       ctx.textAlign = 'center';
       ctx.font = 'bold 32px Arial, sans-serif';
@@ -2050,7 +2050,7 @@ export function buildPlayerMesh(THREE, options = {}) {
   const near = options.side !== 'far';
   const facing = near ? 1 : -1;
   let characterId = options.characterId;
-  const character = CHARACTERS.find(c => c.id === characterId);
+  const character = allPlayers().find(c => c.id === characterId);
   let domSign = (options.handedness ?? character?.handedness) === 'left' ? -1 : 1;
   const palette = options.palette ?? {};
 
@@ -2316,8 +2316,9 @@ export function buildPlayerMesh(THREE, options = {}) {
   ], 20);
   addMesh(torso, neckGeo, skinMat);
 
-  // Head (height 0.232m -> 7.5-head ratio at 1.78m total stature)
+  // Scale the entire head rig together, including hair and ears.
   const head = joint(torso, 'Head', 0, 0.653, -0.010);
+  head.scale.setScalar(1.78 / (7.5 * 0.232));
   const headMesh = addMesh(head, buildHeadGeometry(T), faceMat);
   headMesh.name = 'HeadMesh';
 
@@ -2679,7 +2680,7 @@ export function buildPlayerMesh(THREE, options = {}) {
 
   function setAppearance(next = {}) {
     const id = next.characterId === undefined ? characterId : next.characterId;
-    const preset = CHARACTERS.find(c => c.id === id);
+    const preset = allPlayers().find(c => c.id === id);
     const hand = next.handedness ?? (next.characterId !== undefined ? preset?.handedness : undefined);
     if (hand) switchHand(hand === 'left' ? -1 : 1);
     const base = resolveColor(T, next.primaryColor ?? (id !== characterId ? preset?.primaryColor : null), primary.getHex());

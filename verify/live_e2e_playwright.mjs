@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from '/workspace/know-your-schedule-upgrade/05_应用程序/node_modules/playwright/index.mjs';
 
-const LIVE_URL = (process.env.LIVE_URL || 'https://badminton.leoxulei.com').replace(/\/$/, '');
+const LIVE_URL = (process.env.LIVE_URL || 'https://bm.leoxulei.com').replace(/\/$/, '');
 const WS_URL = Object.assign(new URL('/ws', LIVE_URL), { protocol: LIVE_URL.startsWith('https:') ? 'wss:' : 'ws:' }).href;
 const TITLE = '羽刃：极速对决';
 

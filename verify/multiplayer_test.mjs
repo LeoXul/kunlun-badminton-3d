@@ -126,7 +126,7 @@ async function checkHttp() {
   const health = await http('/health');
   assert.equal(health.status, 200);
   assert.deepEqual(JSON.parse(health.body), {
-    ok: true, runtime: 'node', version: '3.1', connections: 0, rooms: 0, waiting: 0,
+    ok: true, runtime: 'node', version: '3.2', connections: 0, rooms: 0, waiting: 0,
   });
   for (const path of ['/src/net.js', '/shared/physics.js', '/vendor/three.module.js', '/styles.css']) {
     const res = await http(path, 'HEAD');
@@ -574,10 +574,12 @@ async function checkNet(a) {
     assert.deepEqual(received.pos, { x: -0.5, y: 1.1, z: -3 });
     assert.deepEqual(received.vel, { x: -1, y: 8, z: 16 });
     assert.equal(received.side, 'far');
-    net.sendHit({ ...hit, shotType: 'drive', isServe: false, vel: { vx: 2, vy: 3, vz: -20 } });
+    const position = { positioningScore: 0.84, positioningGrade: 'good', missedByPosition: false };
+    net.sendHit({ ...hit, ...position, shotType: 'drive', isServe: false, vel: { vx: 2, vy: 3, vz: -20 } });
     const sent = await a.next('peer_hit');
     assert.deepEqual(sent.vel, { vx: -2, vy: 3, vz: 20 });
     assert.deepEqual(sent.pos, received.pos);
+    for (const [key, value] of Object.entries(position)) assert.equal(sent[key], value);
     const score = waitFor('score');
     net.sendPointClaim({ scorer: 'near', reason: 'in' });
     const wire = await a.next('score_update');

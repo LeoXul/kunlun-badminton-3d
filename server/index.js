@@ -8,7 +8,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const VERSION = '3.1';
+const VERSION = '3.2';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 50000;
 const SALT_BYTES = 16;

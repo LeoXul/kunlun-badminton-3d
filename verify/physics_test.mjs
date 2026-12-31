@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   COURT, PHYSICS, SHOT_TYPES, getNetHeightAt, createShuttleState, createPlayerState,
   createMatchState, resetForServe, isInBounds, stepShuttle, predictLandingPoint,
-  computeShotVelocity, evaluateHitWindow, executeHit, resolvePoint, applySoftMoveAssist, updatePlayerMovement,
+  computeShotVelocity, computePositioningScore, evaluateHitWindow, executeHit, resolvePoint, applySoftMoveAssist, updatePlayerMovement,
   detectStrokeHand, getStaminaSpeedFactor, resetForServeDoubles, triggerSplitStep,
   applyLoadoutToPlayer, updatePlayerStamina, canTriggerBurst, addBladeEnergy, replaceShuttle,
 } from '../shared/physics.js';
@@ -402,13 +402,13 @@ test('装备属性独立限幅，异常或缺失值回到基准，换发保留�
       moveSpeedScale: value, powerScale: value, netControlScale: value, staminaDrainScale: value,
       side: 'far', energy: 100,
     });
-    assert.deepEqual(scales(), value < 0 ? [0.94, 0.94, 0.94, 0.88] : [1.08, 1.08, 1.08, 1.10]);
+    assert.deepEqual(scales(), value < 0 ? [0.88, 0.88, 0.88, 0.65] : [1.37, 1.37, 1.37, 1.15]);
   }
   assert.equal(near.side, 'near');
   assert.equal(near.energy, 0);
   addBladeEnergy(near, 76);
   resetForServe(match, near, far, shuttle);
-  assert.deepEqual(scales(), [1.08, 1.08, 1.08, 1.10]);
+  assert.deepEqual(scales(), [1.37, 1.37, 1.37, 1.15]);
   assert.equal(near.energy, 76);
 });
 
@@ -677,7 +677,7 @@ test('必杀两种入口等价，向下加速压边线，极限装备与双向�
   assert.ok(predictLandingPoint(burst).time < predictLandingPoint(perfect).time);
   let count = 0, maxError = 0;
   for (const side of ['near', 'far'])
-  for (const scale of [0.94, 1.08])
+  for (const scale of [0.88, 0.94, 1.08, 1.37])
   for (const x of [-2.59, 0, 2.59])
   for (const z of [0.05, 0.5, 3.6, 6.7])
   for (const y of [0.01, 1.1, 1.8, 2.65, 2.95])
@@ -763,11 +763,11 @@ test('接杀特训约 85% 向下重杀、15% 平抽，可切回标准模式', t 
   assert.deepEqual(returnClears(ai, 12), shots.slice(0, 12));
 });
 
-test('档案默认搭档、七人装备与左右手镜像', () => {
-  assert.equal(CHARACTERS.length, 7);
+test('档案默认搭档、六人装备与左右手镜像', () => {
+  assert.equal(CHARACTERS.length, 6);
   assert.equal(loadProfile().characterId, 'xulei');
-  assert.equal(loadProfile().teammateId, 'lindan');
-  assert.equal(setLoadout('linfeng', 'heavy', 'bailu').teammateId, 'bailu');
+  assert.equal(loadProfile().teammateId, 'liyan');
+  assert.equal(setLoadout('liyan', 'heavy', 'zhangli').teammateId, 'zhangli');
   for (const c of CHARACTERS) {
     const stats = getCombinedLoadoutStats(c.id, 'heavy');
     assert.ok(Object.keys(c.stats).every(key => Number.isFinite(stats[key])));
@@ -931,4 +931,220 @@ test('甜区、良好、晚点与早点击球评级，甜区提升初速', () =>
     assert.equal(s.timingGrade, grade);
     if (grade === 'sweetspot') assert.ok(result.speed > Math.hypot(base.vx, base.vy, base.vz));
   }
+});
+
+test('v3.2 舒适区两侧偏差单调降分，左右手镜像且急停后逐渐站稳', () => {
+  const p = createPlayerState('near'), s = incomingAt(p);
+  for (const [x, z] of [[1, 0], [-0.4, 0], [0, 1], [0, -1], [1, 1]]) {
+    let last = 2;
+    for (let i = 0; i <= 20; i++) {
+      s.pos.x = p.x + 0.42 + x * i / 20;
+      s.pos.z = p.z - 0.32 + z * i / 20;
+      const score = computePositioningScore(p, s);
+      assert.ok(score >= 0 && score <= 1 && score < last);
+      last = score;
+    }
+  }
+  s.pos.x = -0.42;
+  s.pos.z = p.z - 0.32;
+  p.handedness = 'left';
+  close(computePositioningScore(p, s), 1);
+  p.vx = 5;
+  const running = computePositioningScore(p, s);
+  updatePlayerMovement(p, 0, 0, 1 / 60);
+  const stopped = computePositioningScore(p, s);
+  updatePlayerMovement(p, 0, 0, 0.5);
+  assert.ok(running < stopped && stopped < computePositioningScore(p, s));
+});
+
+test('v3.2 固定种子各千次重杀，到位提升成功率、甜区率和速度，减少挥空、打框和出界', t => {
+  function sample(offset) {
+    let seed = 320;
+    const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+    let hits = 0, misses = 0, frames = 0, outs = 0, sweet = 0, speed = 0;
+    for (let i = 0; i < 1000; i++) {
+      const p = createPlayerState('near'), s = incomingAt(p, 2.3);
+      s.pos.x = 0.42;
+      s.pos.z -= 0.32;
+      p.x -= offset;
+      const h = executeHit(s, p, 'smash', 0.85, i, null, { enableRealism: true, rng });
+      if (h.missedByPosition) { misses++; continue; }
+      assert.ok(h.ok);
+      for (const key of ['positioningScore', 'positioningGrade', 'missedByPosition']) {
+        assert.equal(s[key], h[key]);
+        assert.equal(s.lastHitMeta[key], h[key]);
+      }
+      hits++;
+      frames += Number(h.isFrameShot);
+      outs += Number(!!h.outError);
+      sweet += Number(h.timingGrade === 'sweetspot');
+      speed += h.speed;
+    }
+    return { hits, misses, frames, outs, sweet, speed: speed / hits };
+  }
+  const good = sample(0), poor = sample(1.1);
+  t.diagnostic(JSON.stringify({ good, poor }));
+  assert.equal(good.misses, 0);
+  assert.ok(good.hits > poor.hits + 60 && poor.misses > good.misses + 60);
+  assert.ok(good.sweet > poor.sweet + 500 && good.speed > poor.speed * 1.15);
+  assert.ok(good.frames + 100 < poor.frames && good.outs + 50 < poor.outs);
+});
+
+test('v3.2 挥空保留来球、体力及回合，传统模式不采样走位随机数', () => {
+  const { near, match } = setup();
+  match.phase = 'rally';
+  const s = incomingAt(near, 2.5);
+  s.pos.x += 1.5;
+  const before = structuredClone({ s, near, match });
+  const h = executeHit(s, near, 'drive', 0, 10, match, { enableRealism: true, rng: () => 0 });
+  assert.ok(!h.ok && h.missedByPosition && h.positioningGrade === 'poor');
+  assert.deepEqual({ s, near, match }, before);
+  for (const enableRealism of [false, undefined]) {
+    const result = executeHit(structuredClone(s), near, 'drive', 0, 10, null,
+      { enableRealism, rng: () => assert.fail('不应采样') });
+    assert.ok(result.ok && !result.missedByPosition);
+  }
+});
+
+test('v3.2 发球免罚，远距鱼跃不挥空且消耗体力', () => {
+  const { near, match, shuttle } = setup();
+  const options = { enableRealism: true, rng: () => 0 };
+  near.vx = 5;
+  const serve = executeHit(shuttle, near, 'serve', 0, 1, match, options);
+  assert.ok(serve.ok && serve.positioningScore === 1 && !serve.isFrameShot && !serve.missedByPosition);
+  const s = incomingAt(near, 0.6);
+  s.pos.x -= 2.2;
+  const dive = executeHit(s, near, 'clear', 0, 2, match, options);
+  assert.ok(dive.ok && dive.shotType === 'dive_save' && !dive.missedByPosition);
+  assert.ok(dive.positioningScore <= 0.5 && dive.vel.vy > 0 && near.stamina < 0.8);
+});
+
+test('六人四维、宗师和持拍手与阵容一致', () => {
+  assert.deepEqual(CHARACTERS.map(c => [c.name, ...Object.values(c.attrs)]), [
+    ['徐磊', 74, 56, 58, 54], ['李岩', 62, 61, 63, 60],
+    ['黄玲生', 52, 58, 56, 75], ['张力', 53, 74, 70, 55],
+    ['林丹', 97, 95, 96, 98], ['李宗伟', 95, 99, 96, 96],
+  ]);
+  assert.deepEqual(CHARACTERS.filter(c => c.master).map(c => c.name), ['林丹', '李宗伟']);
+  assert.deepEqual(CHARACTERS.filter(c => c.handedness === 'left').map(c => c.name), ['林丹']);
+});
+
+test('同拍同落点条件下，专项选手的实际球速、移动、晃骗和搓球领先', () => {
+  for (const racket of ['carbon', 'heavy', 'aero', 'flex']) {
+    const results = CHARACTERS.map(c => {
+      const make = () => createPlayerState('near', getCombinedLoadoutStats(c.id, racket));
+      const move = make();
+      updatePlayerMovement(move, 1, 0, 0.05);
+      const shot = (type, y) => {
+        const p = make();
+        if (type === 'net') p.z = 1.5;
+        p.energy = 100;
+        const s = incomingAt(p, y);
+        const hit = executeHit(s, p, type, 0.4);
+        assert.ok(hit.ok);
+        return { ...s, speed: hit.speed };
+      };
+      const net = shot('net', 1.5);
+      return { id: c.id, move: move.vx, smash: shot('smash', 2.6).speed,
+        burst: shot('burst', 2.6).speed, feint: shot('feint', 1.8).feintDeception,
+        spin: net.netSpin, tightness: predictLandingPoint(net).z };
+    });
+    for (const [metric, id] of Object.entries({ move: 'zhangli', smash: 'xulei', burst: 'xulei',
+      feint: 'huanglingsheng', spin: 'huanglingsheng', tightness: 'huanglingsheng' })) {
+      const best = results.find(r => r.id === id)[metric];
+      for (const master of results.slice(4)) assert.ok(master[metric] > best, racket + metric + JSON.stringify(results));
+      assert.ok(results.slice(0, 4).every(r => r.id === id || r[metric] < best), racket + metric + JSON.stringify(results));
+    }
+  }
+});
+
+test('旧档回退、自建选手保存重载、应用装备和删除', async () => {
+  const store = new Map();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => store.get(key), setItem: (key, value) => store.set(key, value),
+  } });
+  try {
+    for (const id of ['linfeng', 'leizhen', 'qingyu', 'bailu']) {
+      store.set('shuttle_blade_profile_v1', JSON.stringify({ characterId: id, teammateId: id, wins: 7 }));
+      assert.equal(loadProfile().characterId, 'xulei');
+      assert.equal(loadProfile().teammateId, 'liyan');
+      assert.equal(loadProfile().wins, 7);
+    }
+    const api = await import('../src/profile.js?create');
+    const input = { name: '  小 羽 ', handedness: 'left', templateId: 'zhangli',
+      attrs: { power: 95, speed: 99, stamina: 96, technique: 82 }, primaryColor: 0, accentColor: 0xffff00 };
+    for (const template of CHARACTERS.slice(0, 4)) {
+      const attrs = api.templateAttrs(template.id);
+      assert.deepEqual(attrs, template.attrs);
+      const player = api.addCustomPlayer({ ...input, templateId: template.id, attrs });
+      assert.ok(player.specialty && player.specialty === template.specialty);
+      api.deleteCustomPlayer(player.id);
+    }
+    for (const power of [39, 40.5, 100]) {
+      assert.throws(() => api.addCustomPlayer({ ...input, attrs: { ...input.attrs, power } }), /40.*99/);
+    }
+    for (const value of [40, 60, 99]) {
+      const attrs = { power: value, speed: value, stamina: value, technique: value };
+      const player = api.addCustomPlayer({ ...input, attrs });
+      if (value === 60) for (const scale of Object.values(player.stats)) close(scale, 1);
+      api.deleteCustomPlayer(player.id);
+    }
+    const c = api.addCustomPlayer(input);
+    assert.throws(() => api.addCustomPlayer(input));
+    assert.throws(() => api.addCustomPlayer({ ...input, name: '甲', attrs: { ...input.attrs, power: 100 } }));
+    api.setLoadout(c.id, 'carbon', 'liyan');
+    const reload = await import('../src/profile.js?reload');
+    assert.equal(reload.loadProfile().characterId, c.id);
+    const stats = reload.getCombinedLoadoutStats(c.id, 'carbon');
+    assert.equal(stats.character.name, '小羽');
+    assert.equal(stats.character.primaryColor, 0);
+    assert.equal(stats.character.accentColor, 0xffff00);
+    const p = createPlayerState('near', stats);
+    assert.equal(p.handedness, 'left');
+    assert.deepEqual(p.attrs, input.attrs);
+    assert.ok(p.moveSpeedScale > getCombinedLoadoutStats('zhangli', 'carbon').moveSpeedScale);
+    assert.ok(p.powerScale > 1 && p.staminaDrainScale < 1 && p.techniqueScale > 1);
+    reload.deleteCustomPlayer(c.id);
+    assert.equal(reload.loadProfile().characterId, 'xulei');
+    assert.deepEqual(JSON.parse(store.get('kunlun_custom_players')), []);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  }
+});
+
+test('标准拍下专项与宗师的系数分档', () => {
+  const [xu, li, huang, zhang, ...masters] = CHARACTERS.map(c =>
+    createPlayerState('near', getCombinedLoadoutStats(c.id, 'carbon')));
+  assert.ok(zhang.moveSpeedScale > li.moveSpeedScale + 0.09);
+  assert.ok(xu.powerScale > li.powerScale + 0.09);
+  for (const p of masters) {
+    assert.ok(p.moveSpeedScale > zhang.moveSpeedScale + 0.14);
+    assert.ok(p.powerScale > xu.powerScale + 0.14);
+    assert.ok(p.staminaDrainScale < zhang.staminaDrainScale - 0.15);
+    for (const key of ['techniqueScale', 'deceptionScale', 'netControlScale']) {
+      assert.ok(huang[key] > 1.08 && p[key] > huang[key] + 0.14);
+    }
+  }
+});
+
+test('相同走位和随机采样下，技巧越高落点横向偏差越小', () => {
+  function spread(id) {
+    const { attrs, techniqueScale } = getCombinedLoadoutStats(id, 'carbon');
+    const landing = roll => {
+      const p = createPlayerState('near', { attrs, techniqueScale });
+      const s = incomingAt(p);
+      s.pos.x += 0.85;
+      const hit = executeHit(s, p, 'drive', 0, 10, null, {
+        enableRealism: true, enableOutRisk: false, forceFrameShot: false, rng: () => roll,
+      });
+      assert.ok(hit.ok);
+      return predictLandingPoint(s).x;
+    };
+    return Math.abs(landing(1) - landing(0));
+  }
+  const specialist = spread('huanglingsheng');
+  assert.ok(specialist < spread('liyan') * 0.9);
+  for (const id of ['lindan', 'leechongwei']) assert.ok(spread(id) < specialist * 0.8);
 });

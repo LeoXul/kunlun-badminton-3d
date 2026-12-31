@@ -2,7 +2,7 @@
 
 一款优先适配手机竖屏的 3D 羽毛球网页游戏，支持触屏和键盘操作。单机模式可直接游玩，联机对战需先注册或登录。
 
-[在线试玩](https://badminton.leoxulei.com)
+[在线试玩](https://bm.leoxulei.com)
 
 ![《昆仑羽刃》v3.1 桌面端双打画面](verify/live_v31_desktop_doubles.png)
 

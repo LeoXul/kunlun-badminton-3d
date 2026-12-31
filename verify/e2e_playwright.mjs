@@ -5,7 +5,7 @@ import { chromium } from '/workspace/know-your-schedule-upgrade/05_应用程序/
 import { createGameServer } from '../server/index.js';
 
 const game = createGameServer();
-const title = '羽刃：极速对决';
+const title = '昆仑羽刃';
 const CAMERA_MODES = ['behind', 'broadcast', 'low', 'sideline'];
 const COURT_THEMES = ['open', 'neon', 'campus', 'open'];
 const errors = [];
@@ -166,12 +166,12 @@ async function checkCareerModes(page, click) {
   const profile = () => page.evaluate(() => window.__game.getProfile());
   await page.locator('#profile-banner').waitFor({ state: 'visible' });
   const original = await profile();
-  await click('[data-character="leizhen"]');
-  assert.equal((await profile()).characterId, 'leizhen');
+  await click('[data-character="zhangli"]');
+  assert.equal((await profile()).characterId, 'zhangli');
   const baseSpeed = (await state(page)).nearPlayer.moveSpeedScale;
   await click('[data-racket="aero"]');
   const selected = await profile();
-  assert.deepEqual(selected, { ...original, characterId: 'leizhen', racketId: 'aero' });
+  assert.deepEqual(selected, { ...original, characterId: 'zhangli', racketId: 'aero' });
   const speed = (await state(page)).nearPlayer.moveSpeedScale;
   assert(speed > baseSpeed, '破风速挥拍未立即应用');
   const saved = await page.evaluate(async () => (await import('/src/profile.js')).loadProfile());
@@ -206,7 +206,7 @@ async function checkCareerModes(page, click) {
   await click(`[data-character="${original.characterId}"]`);
   await click(`[data-racket="${original.racketId}"]`);
   assert.deepEqual(await profile(), original);
-  console.log('✓ 生涯档案、雷震与破风速挥拍、接杀特训、锦标赛、每日挑战');
+  console.log('✓ 生涯档案、张力与破风速挥拍、接杀特训、锦标赛、每日挑战');
 }
 
 async function checkMobileSettings(page) {
@@ -445,7 +445,7 @@ async function run(origin, name, viewport) {
     await page.goto(origin);
     await page.waitForFunction(() => !!window.__game);
     assert.deepEqual(await page.evaluate(() => ({ width: innerWidth, height: innerHeight })), viewport);
-    assert.equal(await page.title(), title);
+    assert.match(await page.title(), /昆仑羽刃/);
     await page.getByRole('heading', { name: title, exact: true }).waitFor();
     for (const text of ['开始对决', '创建好友房', '快速匹配', '加入']) {
       await page.getByRole('button', { name: text, exact: true }).waitFor();

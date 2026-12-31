@@ -2,34 +2,84 @@
 const STORAGE_KEY = 'shuttle_blade_profile_v1';
 const STAT_KEYS = ['moveSpeedScale', 'powerScale', 'netControlScale', 'staminaDrainScale', 'techniqueScale', 'deceptionScale', 'backhandScale'];
 
-export const CHARACTERS = [
-  { id: 'xulei', name: '徐磊', featured: true, title: '全能战神', desc: '攻守一体，技巧拉满，爆发与变速兼备', primaryColor: 0x0f172a, accentColor: 0xf59e0b, badge: '磊',
-    handedness: 'right', attrs: { power: 91, speed: 90, stamina: 90, technique: 94 } },
-  { id: 'lindan', name: '林丹', title: '超级丹 · 左手', desc: '左手持拍，极致力控变速与拉吊突击', primaryColor: 0xb91c1c, accentColor: 0x111827, badge: '丹',
-    handedness: 'left', attrs: { power: 95, speed: 89, stamina: 92, technique: 96 } },
-  { id: 'leechongwei', name: '李宗伟', title: '大马拿督', desc: '极致步伐速度，暴力起跳杀与灵动网前', primaryColor: 0x18181b, accentColor: 0xfacc15, badge: '伟',
-    handedness: 'right', attrs: { power: 92, speed: 98, stamina: 91, technique: 93 } },
-  { id: 'linfeng', name: '林风', title: '均衡全能', desc: '攻守均衡，节奏稳定', primaryColor: 0x2563eb, accentColor: 0x38bdf8, badge: '风',
-    handedness: 'right', attrs: { power: 82, speed: 84, stamina: 86, technique: 83 } },
-  { id: 'leizhen', name: '雷震', title: '重炮杀球', desc: '重杀威力更猛', primaryColor: 0xdc2626, accentColor: 0xfbbf24, badge: '雷',
-    handedness: 'right', attrs: { power: 94, speed: 78, stamina: 80, technique: 76 } },
-  { id: 'qingyu',  name: '轻羽', title: '极速跑位', desc: '步法敏捷，体力耐打', primaryColor: 0x059669, accentColor: 0x34d399, badge: '羽',
-    handedness: 'right', attrs: { power: 76, speed: 93, stamina: 95, technique: 82 } },
-  { id: 'bailu',   name: '白鹭', title: '控网大师', desc: '网前劈吊犀利刁钻', primaryColor: 0x7c3aed, accentColor: 0xe879f9, badge: '鹭',
-    handedness: 'right', attrs: { power: 75, speed: 83, stamina: 84, technique: 93 } },
-].map(character => {
+function withStats(character) {
   const { power, speed, stamina, technique } = character.attrs;
-  const scale = value => 1 + (value - 80) * 0.004;
+  // 低分段缓降，60 分对应原标准手感。专项差异由四维决定。
+  const scale = value => 1 + (value - 60) * (value < 60 ? 0.005 : 0.008);
   return { ...character, stats: {
     moveSpeedScale: scale(speed),
     powerScale: scale(power),
-    staminaDrainScale: 1 - (stamina - 80) * 0.005,
+    staminaDrainScale: 2 - scale(stamina),
     netControlScale: scale(technique),
     techniqueScale: scale(technique),
     deceptionScale: scale(0.8 * technique + 0.2 * speed),
     backhandScale: scale(0.85 * technique + 0.15 * power),
   } };
-});
+}
+
+function player(id, name, title, primaryColor, accentColor, power, speed, stamina, technique, extra) {
+  return withStats({ id, name, title, primaryColor, accentColor, badge: name.at(-1),
+    handedness: 'right', attrs: { power, speed, stamina, technique }, ...extra });
+}
+
+export const CHARACTERS = [
+  player('xulei', '徐磊', '重杀型', 0x0f172a, 0xf5bd42, 74, 56, 58, 54, { featured: true, specialty: '重炮跳杀' }),
+  player('liyan', '李岩', '全能型', 0x193666, 0xfff1cb, 62, 61, 63, 60, { specialty: '攻守全能' }),
+  player('huanglingsheng', '黄玲生', '技巧型', 0x064e3b, 0xeabe54, 52, 58, 56, 75, { specialty: '鬼魅假动作' }),
+  player('zhangli', '张力', '敏捷型', 0xff7315, 0x111827, 53, 74, 70, 55, { specialty: '极速覆盖' }),
+  player('lindan', '林丹', '拉吊突击', 0xb91c1c, 0x111827, 97, 95, 96, 98, { master: true, handedness: 'left' }),
+  player('leechongwei', '李宗伟', '极致变速', 0x18181b, 0xfacc15, 95, 99, 96, 96, { master: true }),
+];
+
+export const ATTR_MIN = 40, ATTR_MAX = 99;
+export function templateAttrs(id) {
+  const template = CHARACTERS.find(c => !c.master && c.id === id);
+  if (!template) throw Error('请选择有效流派');
+  return { ...template.attrs };
+}
+
+const CUSTOM_KEY = 'kunlun_custom_players';
+const custom = [];
+export const allPlayers = () => [...CHARACTERS, ...custom];
+
+function parseCustom(raw) {
+  const template = CHARACTERS.find(c => !c.master && c.id === raw?.templateId);
+  const name = typeof raw?.name === 'string' && raw.name.replace(/\s/g, '');
+  if (!template || !name || name.length > 12 || !/^custom_[a-z0-9-]+$/.test(raw.id)
+      || allPlayers().some(c => c.id === raw.id || c.name === name)) throw Error('请填写不重复的姓名（最多 12 字）');
+  const attrs = {};
+  for (const key of Object.keys(template.attrs)) {
+    const value = raw.attrs?.[key];
+    if (!Number.isInteger(value) || value < ATTR_MIN || value > ATTR_MAX) throw Error('属性应为 40 到 99 的整数');
+    attrs[key] = value;
+  }
+  const color = value => Number.isInteger(value) && value >= 0 && value <= 0xffffff;
+  return withStats({ id: raw.id, name, badge: Array.from(name).at(-1), templateId: template.id,
+    title: template.title, specialty: template.specialty, attrs, handedness: raw.handedness === 'left' ? 'left' : 'right',
+    primaryColor: color(raw.primaryColor) ? raw.primaryColor : template.primaryColor,
+    accentColor: color(raw.accentColor) ? raw.accentColor : template.accentColor });
+}
+
+try {
+  for (const raw of JSON.parse(localStorage.getItem(CUSTOM_KEY) || '[]')) {
+    try { custom.push(parseCustom(raw)); } catch { /* 跳过损坏的单条记录 */ }
+  }
+} catch { /* 无存储或数据损坏 */ }
+
+export function addCustomPlayer(input) {
+  const c = parseCustom({ ...input, id: 'custom_' + crypto.getRandomValues(new Uint32Array(3)).join('-') });
+  localStorage.setItem(CUSTOM_KEY, JSON.stringify([...custom, c]));
+  custom.push(c);
+  return c;
+}
+
+export function deleteCustomPlayer(id) {
+  const index = custom.findIndex(c => c.id === id);
+  if (index < 0) return;
+  localStorage.setItem(CUSTOM_KEY, JSON.stringify(custom.filter(c => c.id !== id)));
+  custom.splice(index, 1);
+  return saveProfile(loadProfile());
+}
 
 export const RACKETS = [
   { id: 'carbon', name: '碳素标准拍', desc: '均衡顺手', accentColor: 0x38bdf8, stats: { moveSpeedScale: 1.00, powerScale: 1.00, netControlScale: 1.00, staminaDrainScale: 1.00 } },
@@ -66,7 +116,7 @@ function normalizeDateKey(value) {
 function createDefaultProfile() {
   return {
     characterId: 'xulei',
-    teammateId: 'lindan',
+    teammateId: 'liyan',
     racketId: 'carbon',
     rankPoints: 0,
     wins: 0,
@@ -84,9 +134,11 @@ function createDefaultProfile() {
 
 function normalizeProfile(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
+  const characterId = getCharacterById(source.characterId).id;
+  const teammate = allPlayers().find(c => c.id === source.teammateId && c.id !== characterId);
   return {
-    characterId: CHARACTERS.some((c) => c.id === source.characterId) ? source.characterId : 'xulei',
-    teammateId: CHARACTERS.some(c => c.id === source.teammateId) ? source.teammateId : 'lindan',
+    characterId,
+    teammateId: teammate?.id ?? (characterId === 'xulei' ? 'liyan' : 'xulei'),
     racketId: RACKETS.some((r) => r.id === source.racketId) ? source.racketId : 'carbon',
     rankPoints: toNonNegativeInt(source.rankPoints),
     wins: toNonNegativeInt(source.wins),
@@ -151,7 +203,7 @@ export function getDailySeed(date = new Date()) {
 
 export function getCharacterById(id) {
   try {
-    return CHARACTERS.find((item) => item.id === id) || CHARACTERS[0];
+    return allPlayers().find((item) => item.id === id) || CHARACTERS[0];
   } catch {
     return CHARACTERS[0];
   }
@@ -196,8 +248,8 @@ export function saveProfile(profile) {
 export function setLoadout(characterId, racketId, teammateId) {
   try {
     const profile = loadProfile();
-    if (CHARACTERS.some((item) => item.id === characterId)) profile.characterId = characterId;
-    if (CHARACTERS.some(c => c.id === teammateId)) profile.teammateId = teammateId;
+    if (allPlayers().some((item) => item.id === characterId)) profile.characterId = characterId;
+    if (allPlayers().some(c => c.id === teammateId)) profile.teammateId = teammateId;
     if (RACKETS.some((item) => item.id === racketId)) profile.racketId = racketId;
     return saveProfile(profile);
   } catch {

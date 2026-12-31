@@ -601,6 +601,9 @@ export function createRenderer(canvas) {
   );
   landingOuterRing.rotation.x = -Math.PI / 2;
   landingGroup.add(landingOuterRing);
+  const positionRing = new THREE.Mesh(new THREE.RingGeometry(0.77, 0.86, 56), landingOuterMat.clone());
+  positionRing.rotation.x = -Math.PI / 2;
+  landingGroup.add(positionRing);
 
   const sweetGold = new THREE.Color(0xffda48);
   const landingInnerMat = new THREE.MeshBasicMaterial({
@@ -1117,6 +1120,9 @@ export function createRenderer(canvas) {
     }
 
     landingGroup.visible = true;
+    const grade = hitWindow?.positioningGrade;
+    positionRing.visible = !!grade;
+    if (grade) positionRing.material.color.setHex(grade === 'good' ? 0x13ff96 : grade === 'mid' ? 0xffbf24 : 0xff354e);
     landingGroup.position.set(landing.x, 0.019, landing.z);
 
     const timeLeft = Math.max(0, Number(landing.time) || 0);

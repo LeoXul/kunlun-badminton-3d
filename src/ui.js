@@ -1,11 +1,11 @@
 // 《昆仑羽刃》界面：首页 / 等房 / HUD / 播报 / 战报
-import { CHARACTERS, getCharacterById } from './profile.js';
+import { ATTR_MIN, ATTR_MAX, templateAttrs, CHARACTERS, allPlayers, addCustomPlayer, deleteCustomPlayer, getCharacterById } from './profile.js';
 
 const $ = (id) => document.getElementById(id);
 
 const DEFAULT_NICKNAME = '昆仑球手';
 const DEFAULT_CHARACTER = 'xulei';
-const DEFAULT_TEAMMATE = 'lindan';
+const DEFAULT_TEAMMATE = 'liyan';
 const ATTR_FIELDS = [
   { key: 'power', label: '力量' },
   { key: 'speed', label: '速度' },
@@ -279,6 +279,7 @@ function ensureMatchUI() {
         <div class="tactic-item"><strong id="tactic-feint">0</strong><span>假动作晃骗</span></div>
         <div class="tactic-item"><strong id="tactic-max-speed">0</strong><span>最高球速 km/h</span></div>
         <div class="tactic-item"><strong id="tactic-faults">0 / 0 / 0</strong><span>打框 / 换球 / 出界</span></div>
+        <div class="tactic-item"><strong id="tactic-position">--</strong><span>走位精准度</span></div>
       </div>
       <div id="tactics-partner-row" class="tactics-partner-row" hidden>
         <span class="tactics-partner-label">搭档贡献</span>
@@ -428,6 +429,7 @@ export function createUI(handlers = {}) {
   const tacticFeint = $('tactic-feint');
   const tacticMaxSpeed = $('tactic-max-speed');
   const tacticFaults = $('tactic-faults');
+  const tacticPosition = $('tactic-position');
   const tacticsPartnerRow = $('tactics-partner-row');
   const tacticsPartnerValue = $('tactics-partner-value');
   const rallyChart = $('result-rally-chart');
@@ -559,6 +561,101 @@ export function createUI(handlers = {}) {
     if (profileLongestRally) profileLongestRally.textContent = String(p.longestRally ?? p.bestRally ?? 0);
   }
 
+  function appendText(parent, tag, text, className = '') {
+    const el = document.createElement(tag);
+    el.className = className;
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  }
+
+  function masterBadge(parent) {
+    appendText(parent, 'span', '宗师', 'master-badge');
+  }
+
+  function renderCards() {
+    characterGrid.replaceChildren();
+    for (const c of allPlayers()) {
+      const card = appendText(characterGrid, 'button', '', 'loadout-card');
+      card.type = 'button';
+      card.dataset.character = c.id;
+      card.setAttribute('role', 'radio');
+      if (c.featured) {
+        card.classList.add('is-featured');
+        appendText(card, 'span', '主力', 'loadout-flag loadout-flag-featured');
+      }
+      if (c.master) appendText(card, 'span', '👑 宗师', 'master-badge');
+      else {
+        const badge = appendText(card, 'span', c.badge, 'loadout-badge');
+        badge.style.backgroundColor = hex(c.primaryColor);
+        badge.style.borderColor = hex(c.accentColor);
+      }
+      appendText(card, 'strong', c.name);
+      appendText(card, 'small', (c.handedness === 'left' ? '左手 · ' : '') + (c.specialty ?? c.title));
+      card.title = c.title;
+      if (c.templateId) {
+        const wrap = appendText(characterGrid, 'div', '', 'custom-card');
+        wrap.append(card);
+        const remove = appendText(wrap, 'button', '删除', 'delete-player');
+        remove.setAttribute('aria-label', '删除选手 ' + c.name);
+        remove.onclick = () => {
+          try {
+            const profile = deleteCustomPlayer(c.id);
+            refreshPlayers(profile.characterId, profile.teammateId);
+          } catch { alert('删除失败，请检查浏览器存储'); }
+        };
+      }
+    }
+    const add = appendText(characterGrid, 'button', '＋ 新增选手', 'loadout-card add-player');
+    add.id = 'add-player';
+    add.onclick = () => {
+      form.reset();
+      fillTemplate();
+      $('player-error').textContent = '';
+      editor.showModal();
+    };
+  }
+
+  function refreshPlayers(id, teammateId) {
+    renderCards();
+    setLoadoutUI(id, selectedRacket, teammateId);
+    handlers.onLoadoutChange?.(id, selectedRacket, selectedTeammate);
+  }
+
+  const editor = $('player-editor');
+  const form = $('player-form');
+  const fields = form.elements;
+  const hex = n => '#' + n.toString(16).padStart(6, '0');
+  for (const c of CHARACTERS.filter(c => !c.master)) fields.templateId.add(new Option(c.title, c.id));
+  for (const { key, label } of ATTR_FIELDS) {
+    const input = document.createElement('input');
+    Object.assign(input, { type: 'number', name: key, min: ATTR_MIN, max: ATTR_MAX, required: true });
+    appendText($('player-attrs'), 'label', label).append(input);
+  }
+  function fillTemplate() {
+    const c = getCharacterById(fields.templateId.value);
+    const attrs = templateAttrs(c.id);
+    for (const { key } of ATTR_FIELDS) fields[key].value = attrs[key];
+    fields.primaryColor.value = hex(c.primaryColor);
+    fields.accentColor.value = hex(c.accentColor);
+  }
+  fields.templateId.onchange = fillTemplate;
+  $('editor-close').onclick = () => editor.close();
+  form.onsubmit = event => {
+    event.preventDefault();
+    try {
+      const c = addCustomPlayer({
+        name: fields.playerName.value, templateId: fields.templateId.value, handedness: fields.handedness.value,
+        attrs: Object.fromEntries(ATTR_FIELDS.map(({ key }) => [key, fields[key].valueAsNumber])),
+        primaryColor: parseInt(fields.primaryColor.value.slice(1), 16),
+        accentColor: parseInt(fields.accentColor.value.slice(1), 16),
+      });
+      editor.close();
+      refreshPlayers(c.id, selectedTeammate);
+    } catch (error) { $('player-error').textContent = error.message; }
+  };
+  renderCards();
+
   function renderCharacterStats(characterId) {
     const character = getCharacterById(characterId);
     const attrs = character?.attrs || {};
@@ -566,7 +663,10 @@ export function createUI(handlers = {}) {
     const nameEl = $('character-stats-name');
     const handEl = $('character-stats-hand');
     const titleEl = $('character-stats-title');
-    if (nameEl) nameEl.textContent = character.name;
+    if (nameEl) {
+      nameEl.textContent = character.name;
+      if (character.master) masterBadge(nameEl);
+    }
     if (handEl) {
       const leftHanded = character.handedness === 'left';
       handEl.textContent = leftHanded ? '左手持拍' : '右手持拍';
@@ -589,8 +689,14 @@ export function createUI(handlers = {}) {
     if (!teammateGrid) return;
     const partner = getCharacterById(selectedTeammate);
     const main = getCharacterById(selectedCharacter);
-    if (teammateSummary) teammateSummary.textContent = `${main.name} + ${partner.name}`;
-    const options = CHARACTERS.filter((c) => c.id !== selectedCharacter);
+    if (teammateSummary) {
+      teammateSummary.textContent = main.name;
+      if (main.master) masterBadge(teammateSummary);
+      teammateSummary.append(' + ');
+      appendText(teammateSummary, 'span', partner.name);
+      if (partner.master) masterBadge(teammateSummary);
+    }
+    const options = allPlayers().filter((c) => c.id !== selectedCharacter);
     teammateGrid.replaceChildren();
     for (const character of options) {
       const btn = document.createElement('button');
@@ -600,8 +706,10 @@ export function createUI(handlers = {}) {
       btn.dataset.teammate = character.id;
       btn.setAttribute('role', 'radio');
       btn.setAttribute('aria-checked', active ? 'true' : 'false');
-      const leftTag = character.handedness === 'left' ? '<small>左手</small>' : '';
-      btn.innerHTML = `<span class="teammate-badge">${character.badge}</span><strong>${character.name}</strong>${leftTag}`;
+      appendText(btn, 'span', character.badge, 'teammate-badge');
+      appendText(btn, 'strong', character.name);
+      if (character.master) masterBadge(btn);
+      if (character.handedness === 'left') appendText(btn, 'small', '左手');
       teammateGrid.appendChild(btn);
     }
   }
@@ -624,10 +732,10 @@ export function createUI(handlers = {}) {
   }
 
   function setTeammate(characterId, { silent = false } = {}) {
-    const valid = CHARACTERS.some((c) => c.id === characterId) && characterId !== selectedCharacter;
+    const valid = allPlayers().some((c) => c.id === characterId) && characterId !== selectedCharacter;
     if (valid) selectedTeammate = String(characterId);
     else if (selectedTeammate === selectedCharacter) {
-      selectedTeammate = CHARACTERS.find((c) => c.id !== selectedCharacter)?.id || DEFAULT_TEAMMATE;
+      selectedTeammate = allPlayers().find((c) => c.id !== selectedCharacter)?.id || DEFAULT_TEAMMATE;
     }
     renderTeammateSelector();
     if (!silent) handlers.onSelectTeammate?.(selectedTeammate);
@@ -642,7 +750,7 @@ export function createUI(handlers = {}) {
       rackId = characterId.racketId;
       teammateId = characterId.teammateId ?? teammateId;
     }
-    if (charId && CHARACTERS.some((c) => c.id === charId)) {
+    if (charId && allPlayers().some((c) => c.id === charId)) {
       const prevCharacter = selectedCharacter;
       selectedCharacter = String(charId);
       if (selectedTeammate === selectedCharacter) selectedTeammate = prevCharacter;
@@ -658,7 +766,7 @@ export function createUI(handlers = {}) {
       }
       renderCharacterStats(selectedCharacter);
     }
-    if (teammateId && CHARACTERS.some((c) => c.id === teammateId) && teammateId !== selectedCharacter) {
+    if (teammateId && allPlayers().some((c) => c.id === teammateId) && teammateId !== selectedCharacter) {
       selectedTeammate = String(teammateId);
     }
     if (rackId) {
@@ -1203,7 +1311,7 @@ export function createUI(handlers = {}) {
     if (homeScreen) homeScreen.hidden = false;
   }
 
-  function showMatch({ nearName, farName, isOnline = false, modeLabel } = {}) {
+  function showMatch({ nearName, farName, teams, isOnline = false, modeLabel } = {}) {
     clearMatchOverlays();
     closeAuthModal();
     durabilityVisible = true;
@@ -1216,6 +1324,24 @@ export function createUI(handlers = {}) {
     if (hudBars) hudBars.hidden = false;
     if (hudNameNear) hudNameNear.textContent = nearName || '我方';
     if (hudNameFar) hudNameFar.textContent = farName || '对手';
+    const lineup = $('result-lineup');
+    lineup.replaceChildren();
+    teams?.forEach((team, i) => {
+      if (i) lineup.append(' 对 ');
+      const hudName = i ? hudNameFar : hudNameNear;
+      if (!isOnline && team.length) hudName.replaceChildren();
+      team.forEach((c, j) => {
+        if (j) lineup.append(' / ');
+        appendText(lineup, 'span', c.name);
+        if (c.master) masterBadge(lineup);
+        if (!isOnline) {
+          if (j) hudName.append('/');
+          appendText(hudName, 'span', c.name, 'player-label');
+        }
+        if (c.master) masterBadge(hudName);
+      });
+      if (!team.length) appendText(lineup, 'span', hudName.textContent);
+    });
     if (hudPing) hudPing.hidden = !isOnline;
     if (modeLabel !== undefined) updateBars(undefined, undefined, modeLabel);
   }
@@ -1418,6 +1544,7 @@ export function createUI(handlers = {}) {
     if (tacticNet) tacticNet.textContent = String(net);
     if (tacticFeint) tacticFeint.textContent = String(feint);
     if (tacticMaxSpeed) tacticMaxSpeed.textContent = `${maxSpeed}`;
+    if (tacticPosition) tacticPosition.textContent = Number.isFinite(s.positioningAccuracy) ? `${s.positioningAccuracy}%` : '--';
     if (tacticFaults) tacticFaults.textContent = `${frame} / ${shuttleChange} / ${out}`;
     const doubles = Boolean(context.isDoubles || s.isDoubles || s.matchFormat === 'doubles'
       || /双打|2v2|搭档/.test(`${context.extraText || ''} ${context.extraHtml || ''}`));
@@ -1435,6 +1562,7 @@ export function createUI(handlers = {}) {
           `${points}分`,
           smashes > 0 ? `${smashes}杀` : ''
         ].filter(Boolean).join(' · ');
+        if (s.partnerMaster) masterBadge(tacticsPartnerValue);
       }
     }
     tacticsPanel.hidden = false;

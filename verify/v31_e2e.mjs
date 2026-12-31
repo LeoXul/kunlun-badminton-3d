@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { chromium, request } from '/workspace/know-your-schedule-upgrade/05_应用程序/node_modules/playwright/index.mjs';
 
-const prefix = process.env.SCREENSHOT_PREFIX || 'verify/v31';
+const prefix = process.env.SCREENSHOT_PREFIX || 'verify/v32';
 let server, temp, browser, api;
 
 async function startServer() {
@@ -47,7 +47,7 @@ async function checkApi() {
   }
   const health = await (await call('/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '3.1');
+  assert.equal(health.version, '3.2');
   for (const name of ['smash_heavy', 'hit_frame', 'shoe_squeak']) {
     const res = await call('/assets/sfx/' + name + '.mp3');
     assert.match(res.headers()['content-type'] || '', /audio\/mpeg/i);
@@ -145,7 +145,7 @@ async function run(name, width, height, hasTouch, isMobile = false) {
     await page.waitForFunction(() => !!window.__game);
     assert.match(await page.title(), /昆仑羽刃/);
     await visible('#home-screen h1', /昆仑羽刃/);
-    for (const text of ['徐磊', '林丹', '李宗伟'])
+    for (const text of ['徐磊', '李岩', '黄玲生', '张力', '林丹', '李宗伟'])
       await loc('#character-grid').getByText(text, { exact: true }).waitFor();
     for (const text of ['力量', '速度', '耐力', '技巧'])
       await loc('#character-stats').getByText(text, { exact: true }).waitFor();
@@ -158,8 +158,36 @@ async function run(name, width, height, hasTouch, isMobile = false) {
     await loc('#auth-modal').waitFor({ state: 'hidden' });
     await visible('#format-doubles-btn', /双打 2v2/);
     await click('#format-doubles-btn');
-    await visible('#teammate-summary', /徐磊\s*\+\s*林丹/);
-    await visible('#teammate-grid .is-selected', /林丹/);
+    await visible('#teammate-summary', /徐磊\s*\+\s*李岩/);
+    await visible('#teammate-grid .is-selected', /李岩/);
+    assert.equal(await loc('#character-grid .master-badge').count(), 2);
+    assert.equal(await loc('#teammate-grid .master-badge').count(), 2);
+    await loc('#character-grid').evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await screenshot('players');
+    await click('#add-player');
+    await loc('[name=playerName]').fill('<b> 羽');
+    for (const [id, expected] of Object.entries({
+      xulei: [74, 56, 58, 54], liyan: [62, 61, 63, 60],
+      huanglingsheng: [52, 58, 56, 75], zhangli: [53, 74, 70, 55],
+    })) {
+      await loc('[name=templateId]').selectOption(id);
+      for (const [i, key] of ['power', 'speed', 'stamina', 'technique'].entries()) {
+        const field = loc('[name=' + key + ']');
+        assert.deepEqual(await field.evaluate(el => [el.valueAsNumber, el.min, el.max]), [expected[i], '40', '99']);
+      }
+    }
+    await loc('[name=handedness]').selectOption('left');
+    assert.ok(await loc('#player-editor').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await screenshot('editor');
+    await click('#player-form .btn-primary');
+    assert.equal(await loc('.custom-card .is-selected strong').textContent(), '<b>羽');
+    await visible('.custom-card .is-selected small', /极速覆盖/);
+    await click('#character-grid [data-character=xulei]');
+    await visible('[data-teammate^=custom_]', /<b>羽/);
+    await click('.custom-card .loadout-card');
+    await click('.delete-player');
+    await visible('#character-grid .is-selected', /徐磊/);
+    await visible('#teammate-grid .is-selected', /李岩/);
     await click('#start-single-btn');
     await visible('#game-canvas');
     await visible('#btn-doubles-tactic');
