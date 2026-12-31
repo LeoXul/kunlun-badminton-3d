@@ -113,6 +113,17 @@ function normalizeDateKey(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? value.trim() : null;
 }
 
+function normalizeEggCounts(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return Object.fromEntries(Object.entries(raw).filter(([id, count]) =>
+    id && !(id in Object.prototype) && Number.isSafeInteger(count) && count > 0));
+}
+
+export function getEasterEggCareerStats(profile) {
+  const counts = normalizeEggCounts(profile?.easterEggs);
+  return { total: Object.values(counts).reduce((sum, count) => sum + count, 0), counts };
+}
+
 function createDefaultProfile() {
   return {
     characterId: 'xulei',
@@ -128,6 +139,7 @@ function createDefaultProfile() {
     longestRally: 0,
     tournamentTitles: 0,
     bestTrainingStreak: 0,
+    easterEggs: {},
     dailyCompletedDate: null
   };
 }
@@ -150,6 +162,7 @@ function normalizeProfile(raw) {
     longestRally: toNonNegativeInt(source.longestRally),
     tournamentTitles: toNonNegativeInt(source.tournamentTitles),
     bestTrainingStreak: toNonNegativeInt(source.bestTrainingStreak),
+    easterEggs: normalizeEggCounts(source.easterEggs),
     dailyCompletedDate: normalizeDateKey(source.dailyCompletedDate)
   };
 }
@@ -287,6 +300,10 @@ export function recordMatchResult(summary = {}) {
     profile.totalParries += parries;
     profile.longestRally = Math.max(profile.longestRally, longestRally);
 
+    const counts = normalizeEggCounts(s.easterEggs?.counts ?? s.easterEggs);
+    for (const [id, count] of Object.entries(counts)) {
+      profile.easterEggs[id] = (profile.easterEggs[id] || 0) + count;
+    }
     if (s.trainingStreak != null) {
       profile.bestTrainingStreak = Math.max(profile.bestTrainingStreak, toNonNegativeInt(s.trainingStreak));
     }

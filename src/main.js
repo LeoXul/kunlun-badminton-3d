@@ -14,7 +14,7 @@ import {
   applySoftMoveAssist,
   applyLoadoutToPlayer,
   updatePlayerStamina,
-  canTriggerBurst,
+  addBladeEnergy, canTriggerBurst,
   updatePlayerMovement
 } from '../shared/physics.js';
 import { AI_PRESETS, createAIController, createDoublesAIController } from './ai.js';
@@ -23,7 +23,10 @@ import { createControls } from './controls.js';
 import { createAudio } from './audio.js';
 import { createNetClient, getRoomFromUrl, buildRoomInviteUrl, getSpectateFromUrl, buildSpectateUrl } from './net.js';
 import { createAuthClient } from './auth.js';
-import { createUI } from './ui.js';
+import { createDanmakuSystem } from './danmaku.js';
+import { createEasterEggState, resetRallyEasterEggs, checkLinLeeDuel, onEasterEggHit,
+  onEasterEggPoint, getEasterEggSummary } from './easter_eggs.js';
+import { createUI, matchVfx as vfx } from './ui.js';
 import { CAMERA_MODES, COURT_THEMES, loadSettings, saveSettings } from './settings.js';
 import { createReplayBuffer, createReplayController, shouldTriggerHighlight, speedMpsToKmh } from './replay.js';
 import {
@@ -40,6 +43,10 @@ const TUTORIAL_STEPS = [
 const TUTORIAL_STEP_MS = 5000;
 
 let settings = loadSettings();
+const danmaku = createDanmakuSystem(document.getElementById('danmaku-layer'), { enabled: settings.danmakuEnabled });
+let easterEggState = createEasterEggState();
+let lastCrowdMs = -Infinity;
+let joiningInvite = false;
 let profile = loadProfile();
 let matchFormat = 'singles';
 let roster = [];
@@ -75,6 +82,14 @@ const realism = { enableRealism: true, enableOutRisk: true };
 window.addEventListener('click', audio.unlock, { once: true, capture: true });
 const ui = createUI({
   onSettingsChange: updateSettings,
+  onInvite: acceptInvite,
+  onToggleDanmaku: () => updateSettings({ danmakuEnabled: !settings.danmakuEnabled }),
+  onSendChat(text) {
+    if (!text || mode === 'idle') return false;
+    if (isNetworkMatch()) return netClient.sendChat(text, 'danmaku');
+    receiveChat({ text, sender: nickname, role: 'player' });
+    return true;
+  },
   async onAuthSubmit({ mode, name, password }) {
     const result = await (mode === 'register' ? auth.register(name, password) : auth.login(name, password));
     if (result.ok) syncAccount();
@@ -490,6 +505,8 @@ function selectLoadout(characterId, racketId, teammateId = profile.teammateId) {
 }
 
 function resetRally() {
+  resetRallyEasterEggs(easterEggState);
+  vfx?.setTrailStyle('normal');
   const changed = shuttle.needsChange;
   if (changed) {
     replaceShuttle(shuttle, matchState);
@@ -677,9 +694,19 @@ function startSpectating(info) {
   if (!resultRecorded) ui.announce?.('已进入观战', 'serve');
 }
 
+function receiveChat(msg) {
+  if (mode === 'idle') return;
+  const isSelf = msg.seat ? msg.seat === myRole : msg.sender === nickname;
+  ui.appendChat(msg);
+  danmaku.push({ text: msg.text, sender: msg.sender, role: msg.role, isSelf });
+}
+
 function ensureNet() {
   if (netClient) return netClient;
   netClient = createNetClient({
+    onChat: receiveChat,
+    onChatHistory: messages => ui.setChatHistory(messages),
+    onWaitingForHost: () => ui.setWaitingStatus('房主正在返回，马上开局...'),
     onConnected: () => {
       netConnected = true;
     },
@@ -768,6 +795,7 @@ function ensureNet() {
       if (!nearPartner || !Array.isArray(info.players)) return;
       roster = info.players;
       applyLoadout();
+      checkDuel();
       setupControllers();
       syncTactics();
     },
@@ -787,7 +815,13 @@ function ensureNet() {
       ui.announce?.('对局已结束，选手已离开房间', 'warn', 2000);
     },
     onPing: updatePing,
-    onError: (message) => {
+    onError: (message, error) => {
+      const code = error?.code ?? message?.code;
+      if (joiningInvite && ['NO_ROOM', 'ROOM_NOT_FOUND', 'ROOM_EXPIRED', 'ROOM_FULL'].includes(code)) {
+        backHome();
+        ui.setInviteStatus(code === 'ROOM_FULL' ? '房间人数已满' : '房间已过期或已结束');
+        return;
+      }
       const text = typeof message === 'string' ? message : (message && message.message) || '联机出错';
       ui.announce?.(text, 'warn', 1600);
       ui.setWaitingStatus(text);
@@ -982,6 +1016,52 @@ function showMiss(player, result) {
   }
 }
 
+function celebrateEgg(ev) {
+  ui.showEasterEggBanner(ev);
+  danmaku.push({ role: 'system', style: 'easter', text: ev.title });
+  if (!isNetworkMatch()) danmaku.pushVirtualCrowd(ev.id === 'lin_lee_duel' ? 'lin_lee' : ev.id, ev.danmaku);
+}
+
+function checkDuel() {
+  const team = (side, players, name) => [
+    ...players.filter(Boolean).map(player => player.characterId),
+    ...roster.filter(p => p.side === side).flatMap(p => [p.characterId, p.name]),
+    ...name.split(/\s*\/\s*/)
+  ];
+  const ev = checkLinLeeDuel(easterEggState,
+    team('near', [nearPlayer, nearPartner], mode === 'spectator' ? spectatorNearName : nickname),
+    team('far', [farPlayer, farPartner], farName));
+  if (ev) celebrateEgg(ev);
+}
+
+function checkHitEggs(player, shotType, actionType, pos, speedKmh) {
+  const { side } = player;
+  const isSmash = shotType === 'smash';
+  const rally = easterEggState.rally;
+  const events = onEasterEggHit(easterEggState, {
+    side, shotType, isSmash, isDive: actionType === 'dive_save',
+    isDefense: rally.lastShotWasSmash && rally.lastSmashSide !== side,
+    rallyCount: matchState.rallyCount, speedKmh
+  });
+  for (const ev of events) {
+    if (ev.energyBonus) addBladeEnergy(player, ev.energyBonus);
+    if (ev.id === 'smash_streak_2' || ev.id === 'smash_streak_3') {
+      vfx?.setTrailStyle(ev.streak === 2 ? 'flame' : 'lightning');
+      vfx?.triggerSmashStreakFx(pos, ev.streak);
+      if (ev.cameraShake) renderer.triggerShake?.(ev.cameraShake, 0.18);
+    } else if (ev.id === 'defense_streak_2' || ev.id === 'defense_streak_3') {
+      vfx?.triggerDefenseStreakFx(player, ev.streak);
+    }
+    celebrateEgg(ev);
+  }
+  const now = performance.now();
+  if (!isNetworkMatch() && isSmash && speedKmh >= 350 && !events.length &&
+      now - lastCrowdMs > 9000 && Math.random() < 0.45) {
+    lastCrowdMs = now;
+    danmaku.pushVirtualCrowd('smash');
+  }
+}
+
 function showHit(player, shotType, quality, pos, actionType = hitAction(player, shotType, quality, pos)) {
   missedPlayers.clear();
   if (shotType !== 'serve') recordPosition(player, shuttle.positioningScore);
@@ -989,6 +1069,7 @@ function showHit(player, shotType, quality, pos, actionType = hitAction(player, 
   // 发球、双方回击和联机同步均在首个物理步衰减之前采样。
   const { x, y, z } = shuttle.releaseVelocity ?? shuttle.vel;
   const speed = Math.hypot(x, y, z);
+  checkHitEggs(player, shotType, actionType, pos, speed * 3.6);
   lastStriker = player;
   if (shotType === 'serve' && player === nearPlayer) syncServeTactic();
   const slot = player === nearPartner ? 'nearPartner' : player === farPartner ? 'farPartner' : player.side;
@@ -1101,6 +1182,13 @@ function syncBroadcastHud() {
 }
 
 function recordPoint(scorer, wasMatchPoint) {
+  const events = onEasterEggPoint(easterEggState, {
+    winner: scorer, nearScore: matchState.score.near, farScore: matchState.score.far,
+    targetScore: matchState.targetScore || matchState.winScore || 21,
+    netCordTouched: Boolean(shuttle.netCordTouched || shuttle.touchedNet), lastHitter: shuttle.lastHitter
+  });
+  vfx?.setTrailStyle('normal');
+  events.forEach(celebrateEgg);
   if (scorer === 'near' && lastStriker === nearPlayer) {
     if (shuttle.strokeHand === 'backhand') matchStats.backhandPoints++;
     else matchStats.forehandPoints++;
@@ -1271,7 +1359,13 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   previousFootwork = null;
   lastSqueakMs = -Infinity;
   bufferedShot = null;
+  joiningInvite = false;
+  danmaku.clear();
+  lastCrowdMs = -Infinity;
+  easterEggState = createEasterEggState();
+  vfx?.setTrailStyle('normal');
   mode = newMode;
+  if (!isNetworkMatch()) ui.setChatHistory([]);
   resetInterpolation();
   reconnecting = peerReconnecting = false;
   ui.setReconnectBanner?.('');
@@ -1323,8 +1417,9 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
 
   const teams = [[nearPlayer, nearPartner], [farPlayer, farPartner]].map(team =>
     team.filter(p => p?.characterId).map(p => getCharacterById(p.characterId)));
-  ui.showMatch({ teams, nearName: mode === 'spectator' ? spectatorNearName : nickname,
+  ui.showMatch({ spectator: mode === 'spectator', teams, nearName: mode === 'spectator' ? spectatorNearName : nickname,
     farName, isOnline: isNetworkMatch() });
+  checkDuel();
   syncTactics();
   ui.updateShuttleDurability?.(shuttle.durability, shuttle.frayed);
   if (isNetworkMatch()) updatePing(netClient.getPingMs?.());
@@ -1405,7 +1500,9 @@ function finishMatch() {
       won, isDoubles: matchState.matchFormat === 'doubles', maxSmashKmh: matchStats.maxSpeedKmh
     }).then(() => ui.updateAuthState?.(auth.getState()));
   }
+  const eggSummary = getEasterEggSummary(easterEggState);
   profile = recordMatchResult({
+    easterEggs: eggSummary,
     mode, won, perfects: summary.nearPerfects, parries: summary.nearParries,
     longestRally: summary.longestRally, tournamentWon,
     trainingStreak: bestTrainingStreak, dailyDateKey: daily?.dateKey
@@ -1419,7 +1516,7 @@ function finishMatch() {
   else if (mode === 'training') extraText = `接杀特训 · 最高连击 ${bestTrainingStreak} · 生涯最佳 ${profile.bestTrainingStreak}`;
   const { avgSpeedKmh, maxSpeedKmh, rallyHistory } = summary;
   const showResult = () => (ui.showMatchOver ?? ui.showResult)({
-    won, score: matchState.score, isDoubles: summary.isDoubles, stats: summary, extraText, showNextRound,
+    easterEggs: eggSummary, won, score: matchState.score, isDoubles: summary.isDoubles, stats: summary, extraText, showNextRound,
     avgSpeedKmh, maxSpeedKmh, rallyHistory
   });
   if (replayCtrl.isActive()) afterReplay = showResult;
@@ -1430,6 +1527,21 @@ function createOnlineRoom() {
   withNet(() => {
     safeCall(() => netClient.createRoom(roomOptions()));
   }, { mode: 'room', status: '正在创建好友房…' });
+}
+
+function acceptInvite(pending) {
+  ui.setInviteStatus('');
+  if (!auth.getState().loggedIn) {
+    ui.openAuthModal({
+      hint: '登录或注册后自动进入房间 ' + pending.roomId,
+      onSuccess: () => acceptInvite(pending)
+    });
+    return;
+  }
+  requestGameFullscreen();
+  joiningInvite = true;
+  if (pending.type === 'spectate') spectateRoom(pending.roomId);
+  else joinOnlineRoom(pending.roomId);
 }
 
 function joinOnlineRoom(code) {
@@ -1470,6 +1582,9 @@ function cancelWaiting() {
 }
 
 function backHome() {
+  joiningInvite = false;
+  danmaku.clear();
+  vfx?.setTrailStyle('normal');
   stopReplay(false);
   resetReplayHistory();
   clearServeTimer();
@@ -1695,6 +1810,10 @@ function showSpeedRadarDemo(speedKmh = 342, shotType = 'smash') {
 }
 
 function applySettings(previous) {
+  if (previous?.danmakuEnabled !== settings.danmakuEnabled) {
+    danmaku.setEnabled(settings.danmakuEnabled);
+    ui.setDanmakuEnabled(settings.danmakuEnabled);
+  }
   controls.applySettings?.(settings);
   ui.applySettingsUI?.(settings);
   if (!previous || previous.cameraMode !== settings.cameraMode) {
@@ -2169,6 +2288,8 @@ let sessionReady = auth.restoreSession().then(() => {
   syncAccount();
 });
 const urlRoom = getRoomFromUrl();
-if (urlRoom && getSpectateFromUrl()) spectateRoom(urlRoom);
-else if (urlRoom) ui.setRoomFromUrl(urlRoom);
+if (urlRoom) {
+  ui.setRoomFromUrl(urlRoom);
+  if (getSpectateFromUrl()) acceptInvite({ type: 'spectate', roomId: urlRoom });
+}
 requestAnimationFrame(frame);

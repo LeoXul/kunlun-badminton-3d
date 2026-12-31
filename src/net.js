@@ -51,6 +51,7 @@ export function createNetClient(callbacks = {}) {
   let entry = null;
   let playerToken = null;
   let playing = false;
+  let waitingRoom = false;
   let recovery = null;
 
   function stopRecovery() {
@@ -62,17 +63,23 @@ export function createNetClient(callbacks = {}) {
 
   function resetRoom() {
     stopRecovery();
+    if (!socket && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
     roomId = role = rallyId = playerToken = null;
-    playing = false;
+    playing = waitingRoom = false;
     entry = null;
     lastPos = -Infinity;
   }
 
-  function send(type, data = {}) {
+  function sendRaw(type, fields) {
     if (socket?.readyState !== WebSocket.OPEN) return false;
-    const fields = (role === 'p2' || role === 'p4') ? mirror(data) : data;
     socket.send(JSON.stringify({ ...fields, type }));
     return true;
+  }
+
+  function send(type, data = {}) {
+    return sendRaw(type, role === 'p2' || role === 'p4' ? mirror(data) : data);
   }
 
   function sendPlayerAction(type, data) {
@@ -90,6 +97,8 @@ export function createNetClient(callbacks = {}) {
     }
     if (typeof msg?.type !== 'string') return;
     if (msg.roomId && roomId && msg.roomId !== roomId) return;
+    if (msg.type === 'chat') return callbacks.onChat?.(msg);
+    if (msg.type === 'chat_history') return callbacks.onChatHistory?.(Array.isArray(msg.messages) ? msg.messages : []);
     // The third and fourth seats join a match already in progress.
     if (msg.type === 'room_joined' && msg.started && msg.role && entry?.type === 'join_room') {
       msg.type = 'match_start';
@@ -100,6 +109,7 @@ export function createNetClient(callbacks = {}) {
         send('leave_room');
         return;
       }
+      waitingRoom = false;
       if (role !== 'spectator') {
         role = msg.role ?? role;
         playerToken = msg.playerToken ?? playerToken;
@@ -124,13 +134,22 @@ export function createNetClient(callbacks = {}) {
     if (role === 'p2' || role === 'p4') msg = mirror(msg);
     switch (msg.type) {
       case 'room_joined':
-        if (roomId && msg.started) callbacks.onRosterChange?.(msg);
+        if (msg.waitingForHost && entry?.type === 'join_room') {
+          entry = null;
+          roomId = msg.roomId;
+          role = msg.role;
+          playerToken = msg.playerToken;
+          waitingRoom = true;
+          callbacks.onWaitingForHost?.(msg);
+          callbacks.onRoomJoined?.(msg);
+        } else if (roomId && msg.started) callbacks.onRosterChange?.(msg);
         break;
       case 'room_created':
         if (entry?.type !== 'create_room') return;
         entry = null;
         roomId = msg.roomId;
-        role = 'p1';
+        role = msg.role ?? 'p1';
+        waitingRoom = true;
         playerToken = msg.playerToken ?? null;
         callbacks.onRoomCreated?.(msg);
         break;
@@ -140,7 +159,8 @@ export function createNetClient(callbacks = {}) {
         break;
       case 'match_reconnected':
         rallyId = msg.rallyId ?? rallyId;
-        playing = !msg.matchOver && msg.phase !== 'match_over';
+        waitingRoom = msg.started === false;
+        playing = !waitingRoom && !msg.matchOver && msg.phase !== 'match_over';
         callbacks.onReconnected?.(msg);
         break;
       case 'spectate_joined':
@@ -178,6 +198,7 @@ export function createNetClient(callbacks = {}) {
         break;
       }
       case 'error':
+        if (recovery && msg.code === 'NO_ROOM') return failRecovery();
         if (!recovery) callbacks.onError?.(msg.message, msg);
         break;
     }
@@ -197,8 +218,22 @@ export function createNetClient(callbacks = {}) {
     callbacks.onReconnectFailed?.();
   }
 
-  // Both a stalled handshake and a missing room acknowledgement consume the
-  // same 15-second budget. Only match_reconnected completes recovery.
+  function recoverRoom() {
+    if ((!waitingRoom && !playing) || !roomId || !playerToken) return false;
+    if (!recovery) {
+      const budget = waitingRoom ? 300_000 : 15_000;
+      recovery = { deadline: Date.now() + budget, attempt: 0, timeout: setTimeout(failRecovery, budget) };
+    }
+    clearTimeout(recovery.retry);
+    retryConnection();
+    return true;
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === 'visible' && socket?.readyState !== WebSocket.OPEN) recoverRoom();
+  }
+
+  // A stalled handshake and a missing acknowledgement share one recovery deadline.
   function retryConnection() {
     const state = recovery;
     const remainingMs = state.deadline - Date.now();
@@ -222,6 +257,7 @@ export function createNetClient(callbacks = {}) {
       if (!recovery) callbacks.onError?.('网络连接失败');
       return Promise.reject(error);
     }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
     socket = ws;
     connecting = new Promise((resolve, reject) => {
       ws.onopen = () => {
@@ -241,18 +277,13 @@ export function createNetClient(callbacks = {}) {
         if (socket === ws) receive(event);
       };
       ws.onerror = () => {
-        if (socket === ws && !recovery && !playing) callbacks.onError?.('网络连接失败');
+        if (socket === ws && !recovery && !playing && !waitingRoom) callbacks.onError?.('网络连接失败');
       };
       ws.onclose = event => {
         reject(new Error('连接已关闭'));
         if (socket !== ws) return;
         closeSocket();
-        if (recovery) return;
-        if (playing && roomId && playerToken) {
-          recovery = { deadline: Date.now() + 15000, attempt: 0, timeout: setTimeout(failRecovery, 15000) };
-          retryConnection();
-          return;
-        }
+        if (recovery || recoverRoom()) return;
         resetRoom();
         callbacks.onDisconnected?.(event);
       };
@@ -282,11 +313,17 @@ export function createNetClient(callbacks = {}) {
     disconnect,
     createRoom: nickname => enter('create_room', nickname),
     joinRoom: (id, nickname) => enter('join_room', nickname, id),
-    spectateRoom: (id, name) => enter('spectate_room', { name }, id),
+    spectateRoom(id, options) {
+      const name = typeof options === 'string' ? options : options?.name ?? options?.nickname;
+      return enter('spectate_room', { name }, id);
+    },
+    sendChat: (text, kind = 'danmaku') => sendRaw('chat', { text, kind }),
     quickMatch: nickname => enter('quick_match', nickname),
     cancelMatch() {
-      if (entry?.type === 'quick_match') entry = null;
-      return send('cancel_match');
+      const sent = send(roomId ? 'leave_room' : 'cancel_match');
+      if (recovery) closeSocket();
+      resetRoom();
+      return sent;
     },
     sendPos(player, z, vx = 0, vz = 0) {
       const now = performance.now();

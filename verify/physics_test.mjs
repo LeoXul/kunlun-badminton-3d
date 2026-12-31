@@ -7,8 +7,9 @@ import {
   detectStrokeHand, getStaminaSpeedFactor, resetForServeDoubles, triggerSplitStep,
   applyLoadoutToPlayer, updatePlayerStamina, canTriggerBurst, addBladeEnergy, replaceShuttle,
 } from '../shared/physics.js';
-import { CHARACTERS, getCombinedLoadoutStats, loadProfile, setLoadout } from '../src/profile.js';
+import { CHARACTERS, getCombinedLoadoutStats, loadProfile, setLoadout, getEasterEggCareerStats, recordMatchResult } from '../src/profile.js';
 import { AI_PRESETS, createAIController } from '../src/ai.js';
+import { createEasterEggState, checkLinLeeDuel, onEasterEggHit, onEasterEggPoint, getEasterEggSummary } from '../src/easter_eggs.js';
 
 function close(a, b, tolerance = 1e-9) {
   assert.ok(Math.abs(a - b) < tolerance, `${a} 与 ${b} 相差至少 ${tolerance}`);
@@ -1147,4 +1148,117 @@ test('相同走位和随机采样下，技巧越高落点横向偏差越小', ()
   const specialist = spread('huanglingsheng');
   assert.ok(specialist < spread('liyan') * 0.9);
   for (const id of ['lindan', 'leechongwei']) assert.ok(spread(id) < specialist * 0.8);
+});
+
+// v3.3 彩蛋与生涯统计
+test('连续重杀按拍数奖励，改打普通球中断连杀', () => {
+  const state = createEasterEggState();
+  const smash = () => onEasterEggHit(state, { side: 'near', shotType: 'smash' });
+  assert.deepEqual(smash(), []);
+  const [second] = onEasterEggHit(state, { side: 'near', isSmash: true });
+  assert.equal(second.id, 'smash_streak_2');
+  assert.equal(second.energyBonus, 10);
+  const [third] = smash();
+  assert.equal(third.id, 'smash_streak_3');
+  assert.equal(third.cameraShake, 0.45);
+  assert.equal(third.energyBonus, 18);
+  assert.equal(smash()[0].streak, 4);
+  onEasterEggHit(state, { side: 'near', shotType: 'drop' });
+  assert.deepEqual(smash(), []);
+});
+
+test('交替重杀与接杀时双方分别累计连击', () => {
+  const state = createEasterEggState();
+  function defend() {
+    onEasterEggHit(state, { side: 'far', isSmash: true });
+    return onEasterEggHit(state, { side: 'near', shotType: 'clear' });
+  }
+  assert.deepEqual(defend(), []);
+  const [second] = defend();
+  assert.equal(second.id, 'defense_streak_2');
+  assert.equal(second.energyBonus, 12);
+  const [third] = defend();
+  assert.equal(third.id, 'defense_streak_3');
+  assert.equal(third.energyBonus, 28);
+  assert.equal(third.side, 'near');
+  assert.equal(state.match.counts.smash_streak_3, 1);
+});
+
+test('神仙打架每回合仅在首次达到 15 拍时触发', () => {
+  const state = createEasterEggState();
+  for (let i = 1; i <= 17; i++) {
+    const events = onEasterEggHit(state, { side: i % 2 ? 'near' : 'far' });
+    assert.deepEqual(events.map(e => e.id), i === 15 ? ['epic_rally_15'] : []);
+  }
+  onEasterEggPoint(state, { winner: 'near' });
+  const [event] = onEasterEggHit(state, { side: 'far', rallyCount: 16 });
+  assert.equal(event.rallyHits, 16);
+  assert.equal(state.match.counts.epic_rally_15, 2);
+});
+
+test('关键分滚网兼容加分前后比分，每分结束均清空回合', () => {
+  const state = createEasterEggState();
+  function point(info) {
+    onEasterEggHit(state, { side: 'near', isSmash: true });
+    const events = onEasterEggPoint(state, { winner: 'near', netCordTouched: true, ...info });
+    assert.deepEqual(state.rally, createEasterEggState().rally);
+    return events;
+  }
+  assert.equal(point({ nearScore: 20, farScore: 18, lastHitter: 'near' })[0].id, 'destiny_net_cord');
+  assert.equal(point({ winner: 'far', nearScore: 9, farScore: 11, targetScore: 11 })[0].side, 'far');
+  assert.equal(point({ isGamePoint: true }).length, 1);
+  assert.deepEqual(point({ nearScore: 12, farScore: 10 }), []);
+  assert.deepEqual(point({ nearScore: 20, farScore: 21 }), []);
+  assert.deepEqual(point({ isGamePoint: true, lastHitter: 'far' }), []);
+});
+
+test('林李大战支持姓名、角色 ID 和双打阵容，须分处两侧且每场仅一次', () => {
+  const state = createEasterEggState();
+  assert.equal(checkLinLeeDuel(state, ['lindan', 'lcw'], ['xulei']), null);
+  assert.equal(checkLinLeeDuel(state, ['李宗伟'], ['林丹']).id, 'lin_lee_duel');
+  onEasterEggPoint(state, { winner: 'far' });
+  assert.equal(checkLinLeeDuel(state, ['lindan'], ['lcw']), null);
+  assert.equal(state.match.history.length, 1);
+  for (const id of ['lcw', 'leechongwei']) {
+    assert.equal(checkLinLeeDuel(createEasterEggState(), ['lindan'], [id]).side, 'both');
+  }
+  assert.equal(checkLinLeeDuel(createEasterEggState(), [{ id: 'lcw' }], ['liyan', { name: '林丹' }]).side, 'both');
+});
+
+test('跨回合彩蛋汇总按次数降序，返回独立计数副本', () => {
+  const state = createEasterEggState();
+  checkLinLeeDuel(state, ['lindan'], ['lcw']);
+  for (let i = 0; i < 2; i++) {
+    onEasterEggHit(state, { side: 'near', isDefense: true });
+    onEasterEggHit(state, { side: 'near', isDefense: true });
+    onEasterEggPoint(state, { winner: 'near' });
+  }
+  const summary = getEasterEggSummary(state);
+  assert.equal(summary.total, 3);
+  assert.deepEqual(summary.counts, { lin_lee_duel: 1, defense_streak_2: 2 });
+  assert.deepEqual(summary.items[0], { id: 'defense_streak_2', title: '铜墙铁壁!', badge: '🛡️ 铜墙铁壁',
+    tier: 'epic', color: '#38bdf8', count: 2 });
+  assert.equal(summary.items[1].id, 'lin_lee_duel');
+  summary.counts.lin_lee_duel = 0;
+  assert.equal(state.match.counts.lin_lee_duel, 1);
+});
+
+test('生涯档案兼容旧数据，过滤异常计数并累加两种赛后统计格式', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  let data = '{}';
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: () => data, setItem: (_, value) => { data = value; },
+  } });
+  try {
+    assert.deepEqual(loadProfile().easterEggs, {});
+    data = JSON.stringify({ easterEggs: { smash_streak_2: 1, bad: -2, invalid: '3' } });
+    recordMatchResult({ won: true, easterEggs: { counts: { smash_streak_2: 2 }, total: 2 } });
+    recordMatchResult({ easterEggs: { smash_streak_2: 1, epic_rally_15: 2, bad: 1.5, zero: 0 } });
+    assert.deepEqual(getEasterEggCareerStats(loadProfile()), {
+      total: 6, counts: { smash_streak_2: 4, epic_rally_15: 2 },
+    });
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  }
 });

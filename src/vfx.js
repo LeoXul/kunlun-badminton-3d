@@ -9,6 +9,7 @@ const MAX_PARTICLES = 220;
 const MAX_STREAKS = 96;
 const SHOCKWAVE_POOL_SIZE = 12;
 const LIGHT_POOL_SIZE = 2;
+const STREAK_AURA_POOL_SIZE = 4;
 
 const STYLE_NORMAL = 0;
 const STYLE_SMASH = 1;
@@ -265,6 +266,67 @@ export function createVfxSystem(THREE, scene) {
     },
   ];
 
+  // 彩蛋连击尾迹调色：2 连杀橙金炽焰 / 3+ 连杀金紫电弧，均一次性预分配。
+  const TRAIL_OVERRIDES = {
+    flame: {
+      head: new THREE.Color(0xfff3cf),
+      mid: new THREE.Color(0xffa41c),
+      tail: new THREE.Color(0xff3d05),
+      hot: new THREE.Color(0xffd05a),
+      widthBonus: 0.42,
+      outerBonus: 0.46,
+      coreBonus: 0.42,
+      haloOuter: 0xffa739,
+      haloInner: 0xfff0c2,
+      haloGlow: 0xffc45e,
+      arcOuter: 0xffdc56,
+      arcInner: 0xff5c10,
+    },
+    lightning: {
+      head: new THREE.Color(0xffffff),
+      mid: new THREE.Color(0xd89aff),
+      tail: new THREE.Color(0x7a42f5),
+      hot: new THREE.Color(0xffe06b),
+      widthBonus: 0.62,
+      outerBonus: 0.58,
+      coreBonus: 0.5,
+      haloOuter: 0xc189ff,
+      haloInner: 0xfff2b0,
+      haloGlow: 0xe2b0ff,
+      arcOuter: 0xffe07a,
+      arcInner: 0xb478ff,
+    },
+  };
+  let trailStyle = 'normal';
+  const trailStyleCfg = {
+    ...RIBBON_STYLES[STYLE_NORMAL],
+    head: new THREE.Color(),
+    mid: new THREE.Color(),
+    tail: new THREE.Color(),
+    hot: new THREE.Color(),
+  };
+
+  function setTrailStyle(style = 'normal') {
+    trailStyle = style === 'flame' || style === 'lightning' ? style : 'normal';
+  }
+
+  function resolveTrailCfg(base) {
+    const tint = TRAIL_OVERRIDES[trailStyle];
+    if (!tint) return base;
+    trailStyleCfg.head.copy(base.head).lerp(tint.head, 0.86);
+    trailStyleCfg.mid.copy(base.mid).lerp(tint.mid, 0.8);
+    trailStyleCfg.tail.copy(base.tail).lerp(tint.tail, 0.8);
+    trailStyleCfg.hot.copy(base.hot).lerp(tint.hot, 0.82);
+    trailStyleCfg.width = base.width + tint.widthBonus;
+    trailStyleCfg.outerAlpha = Math.min(1, base.outerAlpha + tint.outerBonus);
+    trailStyleCfg.coreAlpha = Math.min(1, base.coreAlpha + tint.coreBonus);
+    trailStyleCfg.points = Math.min(TRAIL_MAX_POINTS, base.points + 3);
+    trailStyleCfg.haloOuter = tint.haloOuter;
+    trailStyleCfg.haloInner = tint.haloInner;
+    trailStyleCfg.haloGlow = tint.haloGlow;
+    return trailStyleCfg;
+  }
+
   const BURST_PALETTES = [
     [new THREE.Color(0xffffff), new THREE.Color(0xe8f0f8), new THREE.Color(0xc9d8e6), new THREE.Color(0xa8bccf)],
     [new THREE.Color(0xffffff), new THREE.Color(0xfff2dc), new THREE.Color(0xf2c48c), new THREE.Color(0xd08a52)],
@@ -438,6 +500,7 @@ export function createVfxSystem(THREE, scene) {
     coreRibbon.mesh.visible = false;
     arcs[0].mesh.visible = arcs[1].mesh.visible = false;
     haloGroup.visible = false;
+    resetStreakAuras();
   }
 
   // ---------------------------------------------------------------------------
@@ -678,6 +741,102 @@ export function createVfxSystem(THREE, scene) {
     slot.light.position.set(x, y, z);
     slot.light.intensity = peak;
     slot.light.visible = true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 连击护盾光晕池（3+ 防守连击的金色护罩，复用共享几何，零运行期分配）
+  // ---------------------------------------------------------------------------
+  const shieldDomeGeo = ownGeo(new THREE.SphereGeometry(1, 20, 14));
+  const streakAuras = [];
+  for (let i = 0; i < STREAK_AURA_POOL_SIZE; i++) {
+    const domeMat = ownMat(new THREE.MeshBasicMaterial({
+      map: moteTexture,
+      color: 0xffd56b,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }));
+    const dome = new THREE.Mesh(shieldDomeGeo, domeMat);
+    dome.renderOrder = 7;
+
+    const ringMat = ownMat(new THREE.MeshBasicMaterial({
+      map: ringTextures.prompt,
+      color: 0xffe28a,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }));
+    const ring = new THREE.Mesh(ringPlaneGeo, ringMat);
+    ring.renderOrder = 8;
+
+    const group = track(new THREE.Group());
+    group.visible = false;
+    group.add(dome, ring);
+    streakAuras.push({
+      active: false,
+      age: 0,
+      duration: 1.4,
+      baseScale: 1.25,
+      group, dome, ring, domeMat, ringMat,
+    });
+  }
+
+  function resetStreakAuras() {
+    for (let i = 0; i < streakAuras.length; i++) {
+      const slot = streakAuras[i];
+      slot.active = false;
+      slot.age = 0;
+      slot.group.visible = false;
+      slot.domeMat.opacity = 0;
+      slot.ringMat.opacity = 0;
+    }
+  }
+
+  function spawnStreakAura(x, y, z, duration = 1.4) {
+    if (disposed) return;
+    let slot = null;
+    for (let i = 0; i < streakAuras.length; i++) {
+      if (!streakAuras[i].active) { slot = streakAuras[i]; break; }
+    }
+    if (!slot) slot = streakAuras[0];
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = duration;
+    slot.group.position.set(x, y, z);
+    getCameraPos();
+    updateBillboardQuat(x, y, z);
+    slot.group.quaternion.copy(billboardQuat);
+    slot.group.scale.setScalar(slot.baseScale * 0.72);
+    slot.domeMat.opacity = 0;
+    slot.ringMat.opacity = 0;
+    slot.group.visible = true;
+  }
+
+  function updateStreakAuras(dt) {
+    for (let i = 0; i < streakAuras.length; i++) {
+      const slot = streakAuras[i];
+      if (!slot.active) continue;
+      slot.age += dt;
+      const t = slot.age / slot.duration;
+      if (t >= 1) {
+        slot.active = false;
+        slot.group.visible = false;
+        slot.domeMat.opacity = 0;
+        slot.ringMat.opacity = 0;
+        continue;
+      }
+      const fade = Math.min(1, t * 10) * (1 - t) ** 1.4;
+      const pulse = 1 + Math.sin(t * Math.PI * 6) * 0.06;
+      slot.group.scale.setScalar(
+        slot.baseScale * (0.72 + 0.32 * (1 - (1 - t) ** 3)) * pulse
+      );
+      slot.domeMat.opacity = 0.18 * fade;
+      slot.ringMat.opacity = 0.72 * fade;
+    }
   }
 
   const billboardDummy = new THREE.Object3D();
@@ -1176,6 +1335,131 @@ export function createVfxSystem(THREE, scene) {
   }
 
   // ---------------------------------------------------------------------------
+  // 彩蛋连击特效：2/3+ 杀球连击能量环与定向火花、2/3+ 防守连击水波与金盾
+  // ---------------------------------------------------------------------------
+  const STREAK_ORANGE = new THREE.Color(0xff9b2f);
+  const STREAK_GOLD = new THREE.Color(0xffd76b);
+  const STREAK_PURPLE = new THREE.Color(0xc387ff);
+  const STREAK_WHITE = new THREE.Color(0xfff6e2);
+  const DEFENSE_CYAN = new THREE.Color(0x6ef2ff);
+  const DEFENSE_GOLD = new THREE.Color(0xffe18a);
+
+  function directionalBasis(dir) {
+    if (Math.abs(dir.y) > 0.92) tmpU.set(1, 0, 0);
+    else tmpU.set(0, 1, 0);
+    tmpV.crossVectors(dir, tmpU).normalize();
+    tmpU.crossVectors(tmpV, dir).normalize();
+  }
+
+  function triggerSmashStreakFx(pos, streakCount = 2) {
+    if (disposed || !pos) return;
+    const x = Number(pos.x) || 0;
+    const py = Number(pos.y);
+    const y = Math.max(0.05, Number.isFinite(py) ? py : 1.4);
+    const z = Number(pos.z) || 0;
+    const high = streakCount >= 3;
+    getCameraPos();
+    updateBillboardQuat(x, y, z);
+
+    if (hasLastDir && lastDir.lengthSq() > 0.01) tmpDir.copy(lastDir).normalize();
+    else tmpDir.set(-0.08 * x, -0.18, z >= 0 ? -1 : 1).normalize();
+    directionalBasis(tmpDir);
+
+    const palette = high
+      ? [STREAK_GOLD, STREAK_PURPLE, STREAK_WHITE]
+      : [STREAK_ORANGE, STREAK_GOLD, STREAK_WHITE];
+    const motes = high ? 38 : 22;
+    const lines = high ? 26 : 14;
+    const speedMin = high ? 4.2 : 2.6;
+    const speedMax = high ? 10.5 : 6.4;
+    const spread = high ? 0.44 : 0.34;
+
+    for (let i = 0; i < motes; i++) {
+      const speed = speedMin + Math.random() * (speedMax - speedMin);
+      const r = Math.sqrt(Math.random()) * spread;
+      const a = Math.random() * Math.PI * 2;
+      const c = Math.sqrt(1 - r * r);
+      const ca = Math.cos(a) * r;
+      const sa = Math.sin(a) * r;
+      tmpVel.set(
+        tmpDir.x * c + tmpU.x * ca + tmpV.x * sa,
+        tmpDir.y * c + tmpU.y * ca + tmpV.y * sa,
+        tmpDir.z * c + tmpU.z * ca + tmpV.z * sa
+      ).multiplyScalar(speed);
+      emitParticle(x, y, z, tmpVel.x, tmpVel.y, tmpVel.z,
+        palette[(Math.random() * palette.length) | 0],
+        0.22 + Math.random() * 0.28, 4.4, 2.6);
+    }
+    for (let i = 0; i < lines; i++) {
+      const speed = (speedMin + Math.random() * (speedMax - speedMin)) * 1.32;
+      const r = Math.sqrt(Math.random()) * spread * 0.8;
+      const a = Math.random() * Math.PI * 2;
+      const c = Math.sqrt(1 - r * r);
+      const ca = Math.cos(a) * r;
+      const sa = Math.sin(a) * r;
+      tmpVel.set(
+        tmpDir.x * c + tmpU.x * ca + tmpV.x * sa,
+        tmpDir.y * c + tmpU.y * ca + tmpV.y * sa,
+        tmpDir.z * c + tmpU.z * ca + tmpV.z * sa
+      ).multiplyScalar(speed);
+      emitStreak(x, y, z, tmpVel.x, tmpVel.y, tmpVel.z,
+        palette[(Math.random() * palette.length) | 0],
+        0.16 + Math.random() * 0.2, 3.4, 1.8, 0.028 + Math.random() * 0.016);
+    }
+
+    if (high) {
+      spawnRing(x, y, z, 0xffd75e, 0.22, 3.4, 0.44, 0, 0.9, false, 'wave');
+      spawnRing(x, y, z, 0xb57cff, 0.14, 4.2, 0.54, 0.06, 0.85, false, 'impact');
+      spawnRing(x, 0.03, z, 0xffc857, 0.3, 2.8, 0.5, 0, 0.5, true, 'hit');
+      spawnFlashLight(x, y, z, 0xe7b8ff, 4.2, 0.18);
+    } else {
+      spawnRing(x, y, z, 0xffa733, 0.2, 2.4, 0.36, 0, 0.78, false, 'wave');
+      spawnRing(x, y, z, 0xffe08a, 0.14, 1.7, 0.3, 0.05, 0.5, false, 'hit');
+      spawnFlashLight(x, y, z, 0xffc364, 2.6, 0.14);
+    }
+  }
+
+  function triggerDefenseStreakFx(pos, streakCount = 2) {
+    if (disposed || !pos) return;
+    const x = Number(pos.x) || 0;
+    const py = Number(pos.y);
+    const y = Math.max(0.05, Number.isFinite(py) ? py : 0.9);
+    const z = Number(pos.z) || 0;
+    const high = streakCount >= 3;
+    getCameraPos();
+    updateBillboardQuat(x, y, z);
+
+    spawnRing(x, 0.035, z, 0x68efff, 0.22, high ? 3.2 : 2.2,
+      high ? 0.62 : 0.44, 0, 0.72, true, 'wave');
+    spawnRing(x, 0.04, z, 0xffe08a, 0.16, high ? 2.5 : 1.6,
+      high ? 0.56 : 0.38, 0.05, 0.6, true, 'hit');
+    spawnRing(x, y, z, high ? 0xffd76b : 0x7cf0ff, 0.16, high ? 1.9 : 1.15,
+      high ? 0.5 : 0.34, 0, 0.55, false, 'hit');
+
+    const count = high ? 24 : 12;
+    const palette = high ? [DEFENSE_GOLD, DEFENSE_CYAN, STREAK_WHITE]
+      : [DEFENSE_CYAN, DEFENSE_GOLD];
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.32;
+      const speed = (high ? 3.2 : 2.1) + Math.random() * (high ? 3.6 : 2.0);
+      const color = palette[(Math.random() * palette.length) | 0];
+      emitParticle(x + Math.cos(a) * 0.12, y, z + Math.sin(a) * 0.12,
+        Math.cos(a) * speed, 0.4 + Math.random() * 1.4, Math.sin(a) * speed,
+        color, 0.24 + Math.random() * 0.24, 4.0, 1.8);
+      emitStreak(x + Math.cos(a) * 0.1, y, z + Math.sin(a) * 0.1,
+        Math.cos(a) * speed * 1.25, 0.3 + Math.random() * 0.9, Math.sin(a) * speed * 1.25,
+        color, 0.14 + Math.random() * 0.16, 3.6, 1.4, 0.02 + Math.random() * 0.012);
+    }
+
+    if (high) {
+      spawnStreakAura(x, y, z, 1.4);
+      spawnFlashLight(x, y, z, 0xffd76b, 3.2, 0.2);
+    } else {
+      spawnFlashLight(x, y, z, 0x7cf0ff, 2.0, 0.14);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // 每帧更新：尾迹采样、丝带重建、窗口光环、冲击波/粒子/速度线/点光生命周期
   // ---------------------------------------------------------------------------
   function updateTrail(shuttle, dt) {
@@ -1188,7 +1472,7 @@ export function createVfxSystem(THREE, scene) {
       : 0;
     const speed = Math.max(Number(shuttle.speed) || 0, velSpeed);
     const style = classify(shuttle.quality, shuttle.shotType);
-    const cfg = shuttle.shotType === 'net' ? netRibbon : RIBBON_STYLES[style];
+    const cfg = resolveTrailCfg(shuttle.shotType === 'net' ? netRibbon : RIBBON_STYLES[style]);
     const speedFactor = clamp((speed - 4.5) / 26, 0, 1);
     const hot = style === STYLE_SMASH || style === STYLE_PERFECT || style === STYLE_BURST;
 
@@ -1237,7 +1521,13 @@ export function createVfxSystem(THREE, scene) {
 
     const count = trailCount;
     const burning = style === STYLE_BURST && count >= 2;
-    arcs[0].mesh.visible = arcs[1].mesh.visible = burning;
+    const arcing = burning || (trailStyle !== 'normal' && hot && count >= 2);
+    arcs[0].mesh.visible = arcs[1].mesh.visible = arcing;
+    if (arcing) {
+      const tint = burning ? null : TRAIL_OVERRIDES[trailStyle];
+      arcs[0].mat.color.setHex(tint ? tint.arcOuter : 0xffdc56);
+      arcs[1].mat.color.setHex(tint ? tint.arcInner : 0xff490b);
+    }
     if (count < 2) {
       outerRibbon.geo.setDrawRange(0, 0);
       coreRibbon.geo.setDrawRange(0, 0);
@@ -1333,8 +1623,8 @@ export function createVfxSystem(THREE, scene) {
       cCol[o5 + 2] = tmpCoreColor.b;
       cCol[o5 + 3] = alpha * 0.92;
 
-      if (burning) {
-        // 按实际航程扭转金赤双弧，慢动作时也保留连续的波长。
+      if (arcing) {
+        // 按实际航程扭转金赤/金紫双弧，慢动作时也保留连续的波长。
         const bow = Math.sin(Math.PI * t);
         const phase = distance * 2.65 - elapsed * 11;
         for (let j = 0; j < arcs.length; j++) {
@@ -1350,7 +1640,7 @@ export function createVfxSystem(THREE, scene) {
       }
     }
 
-    if (burning) {
+    if (arcing) {
       for (let j = 0; j < arcs.length; j++) {
         const arc = arcs[j];
         arc.posAttr.needsUpdate = arc.colAttr.needsUpdate = true;
@@ -1375,7 +1665,7 @@ export function createVfxSystem(THREE, scene) {
       return;
     }
     const style = parry ? STYLE_PARRY : STYLE_PERFECT;
-    const cfg = RIBBON_STYLES[style];
+    const cfg = resolveTrailCfg(RIBBON_STYLES[style]);
     const sx = Number(shuttle.pos.x) || 0;
     const sy = Number(shuttle.pos.y) || 0;
     const sz = Number(shuttle.pos.z) || 0;
@@ -1407,6 +1697,7 @@ export function createVfxSystem(THREE, scene) {
     updateFlashes(cones, flashDt);
     updateFlashes(slashes, flashDt);
     updateDust(fxDt);
+    updateStreakAuras(fxDt);
     for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
       const sw = shockwaves[i];
       if (!sw.active) continue;
@@ -1554,10 +1845,17 @@ export function createVfxSystem(THREE, scene) {
     updateEffects(safeDt);
   }
 
+  function reset() {
+    resetTrail();
+    trailStyle = 'normal';
+    arcs[0].mat.color.setHex(0xffdc56);
+    arcs[1].mat.color.setHex(0xff490b);
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
-    resetTrail();
+    reset();
     for (let i = 0; i < ownedObjects.length; i++) {
       const obj = ownedObjects[i];
       if (scene && obj.parent === scene) scene.remove(obj);
@@ -1585,7 +1883,11 @@ export function createVfxSystem(THREE, scene) {
     spawnFeintVFX,
     spawnBurstActivation,
     updatePlayerAura,
+    setTrailStyle,
+    triggerSmashStreakFx,
+    triggerDefenseStreakFx,
     resetTrail,
+    reset,
     dispose,
   };
 }

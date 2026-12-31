@@ -8,7 +8,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const VERSION = '3.2';
+const VERSION = '3.3';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 50000;
 const SALT_BYTES = 16;
@@ -252,6 +252,7 @@ async function serveHttp(req, res, getStats, handleApi) {
   }
 }
 
+const WAITING_GRACE_MS = 300_000;
 const LATE_PLAY_GRACE_MS = 1500;
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const AI_NAMES = ['小林爱挑球', '羽球阿哲', '晚风穿堂', '橙子同学', '周末打球吗', '网前小许', '林间飞羽', '阿远不熬夜'];
@@ -282,6 +283,7 @@ function matchOptions(msg) {
     matchFormat,
     teamMode: matchFormat === 'doubles' && msg?.teamMode === 'coop' ? 'coop' : 'versus',
     characterId: shortText(msg?.characterId),
+    racketId: shortText(msg?.racketId),
     partnerCharacterId: shortText(msg?.partnerCharacterId),
   };
 }
@@ -357,6 +359,10 @@ function notifyCount(room) {
   sendPlayers(room, 'spectator_count', { roomId: room.id, count: room.spectators.size });
 }
 
+function sendChatHistory(player, room) {
+  send(player, 'chat_history', { roomId: room.id, messages: room.chatHistory });
+}
+
 function fail(player, code, message) {
   send(player, 'error', { code, message });
 }
@@ -398,6 +404,12 @@ function spectatorSnapshot(room) {
   return base;
 }
 
+function readyToStart(room) {
+  const partner = room.teamMode === 'coop' ? 'p3' : 'p2';
+  return Boolean(room.p1 && room[partner]) && SLOTS.every(slot =>
+    !room.disconnects[slot] && (!room[slot] || room[slot].ws?.readyState === WebSocket.OPEN));
+}
+
 function playerSnapshot(room, player) {
   const role = seatOf(room, player);
   const rivals = peersOf(room, player);
@@ -437,6 +449,7 @@ function broadcastRoomJoined(room, joiner) {
     send(player, 'room_joined', player === joiner
       ? { ...common, role: joiner.slot, playerToken: player.playerToken }
       : common);
+    if (player === joiner) sendChatHistory(player, room);
   }
   sendSpectators(room, 'room_joined', common);
 }
@@ -574,10 +587,9 @@ export function createGameServer(options = {}) {
     player.room = room;
     player.slot = slot;
     player.playerToken = randomUUID();
-    if (isDoubles(room)) {
-      player.characterId = options.characterId ?? null;
-      player.partnerCharacterId = options.partnerCharacterId ?? null;
-    }
+    player.characterId = options.characterId ?? null;
+    player.partnerCharacterId = options.partnerCharacterId ?? null;
+    player.racketId = options.racketId ?? null;
   }
 
   function createRoom(p1, p2 = null, options = {}) {
@@ -586,10 +598,10 @@ export function createGameServer(options = {}) {
       id = Array.from({ length: 6 }, () => pick(ALPHABET)).join('');
     } while (rooms.has(id));
     const room = {
-      id, rallyId: 1, rematch: new Set(), spectators: new Set(),
+      id, rallyId: 1, rematch: new Set(), spectators: new Set(), chatHistory: [],
       matchFormat: options.matchFormat === 'doubles' ? 'doubles' : 'singles',
       teamMode: options.matchFormat === 'doubles' && options.teamMode === 'coop' ? 'coop' : 'versus',
-      started: false,
+      started: false, disconnects: {},
     };
     rooms.set(id, room);
     seatPlayer(room, 'p1', p1, options);
@@ -599,6 +611,7 @@ export function createGameServer(options = {}) {
         const slot = options.teamMode === 'coop' ? 'p3' : 'p2';
         seatPlayer(room, slot, p2, options.p2Options ?? options);
         broadcastRoomJoined(room, p2);
+        sendChatHistory(p1, room);
         beginMatch(room);
       } else {
         room.match = createMatchState({ matchFormat: 'doubles' });
@@ -612,6 +625,8 @@ export function createGameServer(options = {}) {
     if (p2) {
       seatPlayer(room, 'p2', p2);
       beginMatch(room);
+      sendChatHistory(p1, room);
+      sendChatHistory(p2, room);
     } else {
       // Spectators can request a snapshot before the second player arrives.
       room.match = createMatchState();
@@ -672,13 +687,17 @@ export function createGameServer(options = {}) {
       player.room = null;
       return notifyCount(room);
     }
-    const active = isDoubles(room) ? room.started : room.p2;
-    if (disconnected && active && !room.match.winner) {
+    if (disconnected && !room.match?.winner) {
       player.ws = null;
       const slot = seatOf(room, player);
+      const graceMs = room.started ? reconnectGraceMs : WAITING_GRACE_MS;
+      room.disconnects[slot] = {
+        playerToken: player.playerToken, expiresAt: Date.now() + graceMs, waiting: !room.started,
+      };
       player.reconnectTimer = setTimeout(() => {
         destroyRoom(room, player, 'disconnect_timeout');
-      }, reconnectGraceMs);
+      }, graceMs);
+      if (!room.started) return;
       return relay(room, player, 'peer_reconnecting', isDoubles(room)
         ? { roomId: room.id, slot, side: slotSide(slot), graceMs: reconnectGraceMs }
         : { roomId: room.id, graceMs: reconnectGraceMs });
@@ -687,15 +706,26 @@ export function createGameServer(options = {}) {
   }
 
   function reconnect(room, connection, token) {
-    const slot = SLOTS.find(s => room[s]?.reconnectTimer && room[s].playerToken === token);
+    const slot = SLOTS.find(s => room.disconnects[s] && room.disconnects[s].playerToken === token);
     if (!slot) return fail(connection, 'BAD_TOKEN', '重连凭证无效或席位未断线');
     const seat = room[slot];
+    delete room.disconnects[slot];
     clearTimeout(seat.reconnectTimer);
     seat.reconnectTimer = null;
     // Keep the same player object for any pending point claim.
     seat.ws = connection.ws;
+    seat.lastChatAt = connection.lastChatAt;
     seat.ws.player = seat;
+    if (!room.started) {
+      send(seat, 'match_reconnected', {
+        ...playerSnapshot(room, seat), started: false, waiting: true, format: room.matchFormat,
+      });
+      sendChatHistory(seat, room);
+      if (readyToStart(room)) beginMatch(room);
+      return;
+    }
     send(seat, 'match_reconnected', playerSnapshot(room, seat));
+    sendChatHistory(seat, room);
     relay(room, seat, 'peer_reconnected', isDoubles(room)
       ? { roomId: room.id, slot, side: slotSide(slot) }
       : { roomId: room.id });
@@ -727,6 +757,30 @@ export function createGameServer(options = {}) {
     }, timeout);
   }
 
+  function handleChat(player, msg) {
+    const room = player.room;
+    const isSpectator = room?.spectators.has(player);
+    const seat = room && seatOf(room, player);
+    if (!seat && !isSpectator) return fail(player, 'NOT_IN_ROOM', '当前不在房间内');
+
+    const cleaned = String(msg.text ?? '').replace(/[\r\n\t\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!cleaned) return fail(player, 'CHAT_EMPTY', '消息不能为空');
+    const text = Array.from(cleaned).slice(0, 60).join('');
+    const now = Date.now();
+    if (now - (player.lastChatAt || 0) < 800) return fail(player, 'CHAT_RATE_LIMIT', '发言太快，请稍后再发');
+    player.lastChatAt = now;
+    const entry = {
+      id: randomUUID(), roomId: room.id, text,
+      kind: msg.kind === 'chat' ? 'chat' : 'danmaku',
+      sender: player.name?.trim() || (isSpectator ? '观战观众' : '球友'),
+      role: isSpectator ? 'spectator' : 'player', seat: isSpectator ? null : seat, ts: now,
+    };
+    room.chatHistory.push(entry);
+    if (room.chatHistory.length > 30) room.chatHistory.shift();
+    sendPlayers(room, 'chat', entry);
+    sendSpectators(room, 'chat', entry);
+  }
+
   function handle(player, msg) {
     const room = player.room;
     // Rally frames can cross peer_left. The client's leave_room or next command ends the grace period.
@@ -735,6 +789,7 @@ export function createGameServer(options = {}) {
       player.latePlayUntil = 0;
     }
     switch (msg.type) {
+      case 'chat': return handleChat(player, msg);
       case 'ping': return send(player, 'pong', timestamps(msg));
       case 'leave_room': return leave(player);
       case 'cancel_match': return cancel(player);
@@ -751,32 +806,44 @@ export function createGameServer(options = {}) {
         if (msg.type === 'create_room') return createRoom(player, null, options);
         const id = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
         const target = rooms.get(id);
-        if (!target) return fail(player, 'NO_ROOM', '房间不存在');
+        const expired = target && SLOTS.find(slot => target.disconnects[slot]?.expiresAt <= Date.now());
+        if (expired) destroyRoom(target, target[expired], 'disconnect_timeout');
+        if (!target || expired) return fail(player, 'NO_ROOM', '房间不存在');
         if (msg.type === 'reconnect_room') return reconnect(target, player, msg.playerToken);
         if (msg.type === 'spectate_room') {
           if (target.spectators.size >= 20) return fail(player, 'SPECTATORS_FULL', '观战人数已满');
+          const name = msg.name ?? msg.nickname;
+          player.name = typeof name === 'string' && name.trim() ? nickname(name) : '观战观众';
           player.room = target;
           target.spectators.add(player);
           send(player, 'spectate_joined', spectatorSnapshot(target));
+          sendChatHistory(player, target);
           return notifyCount(target);
         }
+        const slot = isDoubles(target) ? nextDoublesSlot(target)
+          : !target.p2 && !target.disconnects.p2 ? 'p2' : null;
+        if (!slot) return fail(player, 'ROOM_FULL', '房间已满');
+        seatPlayer(target, slot, player, options);
+        if (!target.started && !readyToStart(target)) {
+          send(player, 'room_joined', {
+            roomId: target.id, role: slot, seat: slot, slot, playerToken: player.playerToken,
+            waitingForHost: true, message: '房主正在返回，马上开局',
+            format: target.matchFormat, ...doublesFields(target), started: false,
+            spectatorCount: target.spectators.size,
+          });
+          return sendChatHistory(player, target);
+        }
         if (isDoubles(target)) {
-          const slot = nextDoublesSlot(target);
-          if (!slot) return fail(player, 'ROOM_FULL', '房间已满');
-          seatPlayer(target, slot, player, options);
-          const shouldStart = !target.started && (slot === 'p2' || (target.teamMode === 'coop' && slot === 'p3'));
           broadcastRoomJoined(target, player);
-          if (shouldStart) return beginMatch(target);
+          if (!target.started) beginMatch(target);
           return;
         }
-        if (target.p2) return fail(player, 'ROOM_FULL', '房间已满');
-        seatPlayer(target, 'p2', player);
-        return beginMatch(target);
+        beginMatch(target);
+        return sendChatHistory(player, target);
       }
     }
     if (room?.spectators.has(player)) return fail(player, 'SPECTATOR_ONLY', '观战者不能操作对局');
-    const active = Boolean(room) && (isDoubles(room) ? room.started : room.p2);
-    if (!active) return fail(player, 'NO_MATCH', '尚未开始对战');
+    if (!room?.started) return fail(player, 'NO_MATCH', '尚未开始对战');
     const slot = seatOf(room, player);
     const role = slot;
     const side = slotSide(role);
@@ -848,7 +915,7 @@ export function createGameServer(options = {}) {
   }
 
   wss.on('connection', ws => {
-    ws.player = { ws, room: null, timer: null };
+    ws.player = { ws, lastChatAt: 0, room: null, timer: null };
     ws.alive = true;
     ws.on('pong', () => { ws.alive = true; });
     ws.on('message', (data, binary) => {

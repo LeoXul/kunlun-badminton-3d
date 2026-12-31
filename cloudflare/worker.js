@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
-const VERSION = '3.2';
+const VERSION = '3.3';
 const RUNTIME = 'cloudflare-workers';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 50000;
@@ -14,6 +14,7 @@ const MAX_PAYLOAD_BYTES = 16 * 1024;
 const MAX_SPECTATORS = 20;
 const DEFAULT_MATCH_AI_TIMEOUT_MS = 8000;
 const CLAIM_DEDUPE_MS = 150;
+const WAITING_GRACE_MS = 300_000;
 const LATE_PLAY_GRACE_MS = 1500;
 const DEFAULT_RECONNECT_GRACE_MS = 15000;
 
@@ -166,6 +167,7 @@ function matchOptions(msg) {
     matchFormat,
     teamMode: matchFormat === 'doubles' && msg?.teamMode === 'coop' ? 'coop' : 'versus',
     characterId: shortText(msg?.characterId),
+    racketId: shortText(msg?.racketId),
     partnerCharacterId: shortText(msg?.partnerCharacterId),
   };
 }
@@ -213,6 +215,10 @@ function send(target, type, fields = {}) {
   } catch {
     return false;
   }
+}
+
+function sendChatHistory(player, room) {
+  send(player, 'chat_history', { roomId: room.id, messages: room.chatHistory });
 }
 
 function fail(player, code, message) {
@@ -316,6 +322,12 @@ function spectatorSnapshot(room) {
   return base;
 }
 
+function readyToStart(room) {
+  const partner = room.teamMode === 'coop' ? 'p3' : 'p2';
+  return Boolean(room.p1 && room[partner]) && SLOTS.every(slot =>
+    !room.disconnects[slot] && (!room[slot] || isSocketOpen(room[slot].ws)));
+}
+
 function playerSnapshot(room, role) {
   const oppRole = role === 'p1' ? 'p2' : 'p1';
   const opponentName = oppRole === 'p1' ? room.names.p1 : room.names.p2;
@@ -356,6 +368,14 @@ class BadmintonHubBase extends DurableObject {
     this.matchAiTimeoutMs = parseTimeoutMs(env?.MATCH_AI_TIMEOUT_MS, DEFAULT_MATCH_AI_TIMEOUT_MS);
     this.reconnectGraceMs = parseTimeoutMs(env?.RECONNECT_GRACE_MS, DEFAULT_RECONNECT_GRACE_MS);
 
+    this.sql = this.ctx.storage.sql;
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS waiting_rooms (
+      room_id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires_at INTEGER NOT NULL
+    )`);
+    // Include rooms with no surviving sockets when rebuilding the alarm schedule.
+    for (const row of this.sql.exec('SELECT payload, expires_at FROM waiting_rooms')) {
+      this.hydrateWaitingRoom(row);
+    }
     try {
       for (const ws of this.ctx.getWebSockets()) {
         this.restorePlayer(ws);
@@ -363,6 +383,62 @@ class BadmintonHubBase extends DurableObject {
     } catch {
       // Ignore hibernation recovery errors on fresh instances.
     }
+    // An expiry alarm can itself wake the object. Notify surviving guests first.
+    for (const room of this.rooms.values()) {
+      if (room.expiresAt <= Date.now()) this.destroyRoom(room, null, 'disconnect_timeout');
+    }
+    this.syncAlarm();
+  }
+
+  saveWaitingRoom(room) {
+    const { id, matchFormat, teamMode, names, tokens, characters, chatHistory, createdAt } = room;
+    // A join or chat must never extend an absent player's grace period.
+    const deadlines = Object.values(room.disconnects).filter(Boolean).map(d => d.expiresAt);
+    const expiresAt = deadlines.length ? Math.min(...deadlines) : Date.now() + WAITING_GRACE_MS;
+    room.expiresAt = expiresAt;
+    const payload = {
+      id, matchFormat, teamMode, names, tokens, characters, chatHistory, createdAt, expiresAt,
+      disconnects: room.disconnects,
+    };
+    this.sql.exec('INSERT OR REPLACE INTO waiting_rooms (room_id, payload, expires_at) VALUES (?, ?, ?)',
+      id, JSON.stringify(payload), expiresAt);
+    this.syncAlarm();
+  }
+
+  findRoom(id) {
+    const room = this.rooms.get(id);
+    if (room) {
+      if (SLOTS.some(slot => room.disconnects[slot]?.expiresAt <= Date.now())) {
+        this.destroyRoom(room, null, 'disconnect_timeout');
+        return null;
+      }
+      return room;
+    }
+    const [row] = this.sql.exec('SELECT payload, expires_at FROM waiting_rooms WHERE room_id = ?', id).toArray();
+    if (!row) return null;
+    if (row.expires_at <= Date.now()) {
+      this.sql.exec('DELETE FROM waiting_rooms WHERE room_id = ?', id);
+      return null;
+    }
+    return this.hydrateWaitingRoom(row);
+  }
+
+  hydrateWaitingRoom(row) {
+    const data = JSON.parse(row.payload);
+    const restored = {
+      ...data, started: false, rallyId: 1, match: createMatchState({ matchFormat: data.matchFormat }),
+      spectators: new Set(), rematch: new Set(), disconnects: {},
+    };
+    for (const slot of SLOTS) {
+      const playerToken = data.tokens[slot];
+      if (playerToken) {
+        restored.disconnects[slot] = data.disconnects?.[slot] ?? {
+          playerToken, waiting: true, expiresAt: row.expires_at,
+        };
+      }
+    }
+    this.rooms.set(data.id, restored);
+    return restored;
   }
 
   restorePlayer(ws) {
@@ -377,6 +453,7 @@ class BadmintonHubBase extends DurableObject {
       id: typeof att?.id === 'string' ? att.id : generateToken(8),
       ws,
       name: normalizeNickname(att?.name),
+      lastChatAt: att?.lastChatAt ?? 0,
       room: null,
       role: null,
       token: typeof att?.playerToken === 'string' ? att.playerToken : null,
@@ -385,6 +462,20 @@ class BadmintonHubBase extends DurableObject {
       queueOptions: null,
     };
     this.players.set(ws, player);
+    const room = this.rooms.get(att?.roomId ?? att?.spectatingRoomId);
+    if (room && !room.started) {
+      const role = att.role;
+      if (att.spectatingRoomId === room.id) {
+        room.spectators.add(player);
+        player.spectatingRoom = room;
+      } else if (player.token && room.disconnects[role]?.playerToken === player.token) {
+        room[role] = player;
+        room.disconnects[role] = null;
+        player.room = room;
+        player.role = role;
+        player.name = room.names[role];
+      }
+    }
     return player;
   }
 
@@ -394,6 +485,7 @@ class BadmintonHubBase extends DurableObject {
       player.ws.serializeAttachment({
         id: player.id,
         name: player.name,
+        lastChatAt: player.lastChatAt,
         roomId: player.room?.id ?? null,
         role: player.role ?? null,
         playerToken: player.token ?? null,
@@ -423,6 +515,7 @@ class BadmintonHubBase extends DurableObject {
         id: generateToken(8),
         ws: server,
         name: '球友',
+        lastChatAt: 0,
         room: null,
         role: null,
         token: null,
@@ -533,9 +626,12 @@ class BadmintonHubBase extends DurableObject {
       }
 
       for (const room of [...this.rooms.values()]) {
-        const expired = SLOTS.some(slot => room.disconnects[slot] && room.disconnects[slot].deadline <= now);
+        const expired = SLOTS.some(slot => room.disconnects[slot]?.expiresAt <= now);
         if (expired) {
           this.destroyRoom(room, null, 'disconnect_timeout');
+        } else if (!room.started && room.expiresAt - WAITING_GRACE_MS / 2 <= now
+          && !Object.values(room.disconnects).some(Boolean)) {
+          this.saveWaitingRoom(room);
         }
       }
 
@@ -555,7 +651,11 @@ class BadmintonHubBase extends DurableObject {
     }
     for (const room of this.rooms.values()) {
       consider(room.pendingClaim?.deadline);
-      for (const slot of SLOTS) consider(room.disconnects[slot]?.deadline);
+      // Refresh the recovery snapshot while all seated players remain connected.
+      if (!room.started && !Object.values(room.disconnects).some(Boolean)) {
+        consider(room.expiresAt - WAITING_GRACE_MS / 2);
+      }
+      for (const slot of SLOTS) consider(room.disconnects[slot]?.expiresAt);
     }
     return min;
   }
@@ -652,9 +752,10 @@ class BadmintonHubBase extends DurableObject {
     room[slot] = player;
     room.names[slot] = player.name;
     room.tokens[slot] = token;
-    room.characters[slot] = isDoubles(room)
-      ? { characterId: options.characterId ?? null, partnerCharacterId: options.partnerCharacterId ?? null }
-      : null;
+    room.characters[slot] = {
+      characterId: options.characterId ?? null, partnerCharacterId: options.partnerCharacterId ?? null,
+      racketId: options.racketId ?? null,
+    };
     room.disconnects[slot] = null;
     player.room = room;
     player.role = slot;
@@ -674,22 +775,24 @@ class BadmintonHubBase extends DurableObject {
       matchFormat: options.matchFormat === 'doubles' ? 'doubles' : 'singles',
       teamMode: options.matchFormat === 'doubles' && options.teamMode === 'coop' ? 'coop' : 'versus',
       match: createMatchState(),
-      started: Boolean(p2),
+      started: Boolean(p2), createdAt: Date.now(),
       rallyId: 1,
       lastHitter: null,
       rematch: new Set(),
       pendingClaim: null,
-      spectators: new Set(),
+      spectators: new Set(), chatHistory: [],
       disconnects: { p1: null, p2: null, p3: null, p4: null },
     };
     this.rooms.set(id, room);
 
     const p1Token = this.seatPlayer(room, 'p1', p1, options);
+    if (!p2) this.saveWaitingRoom(room);
     if (isDoubles(room)) {
       if (p2) {
         const slot = room.teamMode === 'coop' ? 'p3' : 'p2';
         this.seatPlayer(room, slot, p2, options.p2Options ?? options);
         this.broadcastRoomJoined(room, slot);
+        sendChatHistory(p1, room);
         this.beginMatch(room);
       } else {
         room.match = createMatchState({ matchFormat: 'doubles' });
@@ -709,6 +812,8 @@ class BadmintonHubBase extends DurableObject {
       room.p2Name = p2.name;
       room.tokens.p2 = p2Token;
       this.beginMatch(room);
+      sendChatHistory(p1, room);
+      sendChatHistory(p2, room);
     } else {
       room.p1Name = p1.name;
       send(p1, 'room_created', {
@@ -735,13 +840,16 @@ class BadmintonHubBase extends DurableObject {
       send(player, 'room_joined', seat === slot
         ? { ...common, role: slot, playerToken: room.tokens[slot] }
         : common);
+      if (seat === slot) sendChatHistory(player, room);
     }
     this.broadcastSpectators(room, 'room_joined', common);
   }
 
   beginMatch(room) {
     this.clearClaim(room);
+    if (!room.started) this.sql.exec('DELETE FROM waiting_rooms WHERE room_id = ?', room.id);
     room.started = true;
+    this.syncAlarm();
     room.match = isDoubles(room) ? createMatchState({ matchFormat: 'doubles' }) : createMatchState();
     room.lastHitter = null;
     room.rematch.clear();
@@ -820,6 +928,7 @@ class BadmintonHubBase extends DurableObject {
   destroyRoom(room, leavingPlayer = null, reason) {
     if (!room) return;
     this.clearClaim(room);
+    if (!room.started) this.sql.exec('DELETE FROM waiting_rooms WHERE room_id = ?', room.id);
     this.rooms.delete(room.id);
     const now = Date.now();
     const payload = { roomId: room.id, ...(reason ? { reason } : {}), serverTime: now };
@@ -849,7 +958,7 @@ class BadmintonHubBase extends DurableObject {
     for (const spectator of [...room.spectators]) {
       spectator.spectatingRoom = null;
       this.saveAttachment(spectator);
-      if (isDoubles(room) || leavingPlayer) send(spectator, 'peer_left', payload);
+      send(spectator, 'peer_left', payload);
     }
     room.spectators.clear();
     room.p1Name = room.names.p1;
@@ -890,20 +999,14 @@ class BadmintonHubBase extends DurableObject {
     if (!role || room[role] !== player) return;
     room[role] = null;
 
-    // Only hold a 15s reconnect window for an active, unfinished match.
-    if (!room.started || room.match.winner) {
-      this.destroyRoom(room, player);
-      return;
-    }
+    if (room.match?.winner) return this.destroyRoom(room, player);
 
     const now = Date.now();
-    const deadline = now + this.reconnectGraceMs;
+    const deadline = now + (room.started ? this.reconnectGraceMs : WAITING_GRACE_MS);
     room.disconnects[role] = {
-      role,
-      name: player.name,
-      token: room.tokens[role],
-      deadline,
+      playerToken: room.tokens[role], expiresAt: deadline, waiting: !room.started,
     };
+    if (!room.started) return this.saveWaitingRoom(room);
 
     const peers = isDoubles(room)
       ? SLOTS.filter(slot => slot !== role && room[slot]).map(slot => room[slot])
@@ -962,7 +1065,7 @@ class BadmintonHubBase extends DurableObject {
     const token = typeof (msg.playerToken ?? msg.token) === 'string'
       ? (msg.playerToken ?? msg.token).trim()
       : '';
-    const room = this.rooms.get(id);
+    const room = this.findRoom(id);
     if (!room) return fail(player, 'NO_ROOM', '房间不存在');
 
     let role = null;
@@ -977,12 +1080,19 @@ class BadmintonHubBase extends DurableObject {
 
     room.disconnects[role] = null;
     room[role] = player;
-    room.names[role] = room.disconnects[role]?.name ?? player.name;
     player.room = room;
     player.role = role;
     player.token = token;
     player.name = room.names[role];
     this.saveAttachment(player);
+    if (!room.started) {
+      send(player, 'match_reconnected', {
+        ...playerSnapshot(room, role), started: false, waiting: true, format: room.matchFormat,
+      });
+      sendChatHistory(player, room);
+      if (readyToStart(room)) return this.beginMatch(room);
+      return this.saveWaitingRoom(room);
+    }
     this.syncAlarm();
 
     const now = Date.now();
@@ -999,6 +1109,7 @@ class BadmintonHubBase extends DurableObject {
       serverTime: now,
     });
 
+    sendChatHistory(player, room);
     const peerPayload = isDoubles(room)
       ? {
         roomId: room.id,
@@ -1023,9 +1134,10 @@ class BadmintonHubBase extends DurableObject {
     }
     this.cancelQueue(player);
 
-    player.name = normalizeNickname(msg.nickname ?? msg.name);
+    const name = msg.name ?? msg.nickname;
+    player.name = typeof name === 'string' && name.trim() ? normalizeNickname(name) : '观战观众';
     const id = normalizeRoomId(msg.roomId);
-    const room = this.rooms.get(id);
+    const room = this.findRoom(id);
     if (!room) return fail(player, 'NO_ROOM', '房间不存在');
     if (room.spectators.size >= MAX_SPECTATORS) {
       return fail(player, 'SPECTATORS_FULL', '观战人数已满');
@@ -1039,12 +1151,39 @@ class BadmintonHubBase extends DurableObject {
       ...spectatorSnapshot(room),
       serverTime: Date.now(),
     });
+    sendChatHistory(player, room);
     this.broadcastSpectatorCount(room);
   }
 
   nextDoublesSlot(room) {
     const order = room.teamMode === 'coop' ? ['p3'] : ['p2', 'p3', 'p4'];
     return order.find(slot => !room[slot] && !room.disconnects[slot]) ?? null;
+  }
+
+  handleChat(player, msg) {
+    const room = player.room ?? player.spectatingRoom;
+    const isSpectator = room?.spectators.has(player);
+    const seat = room && SLOTS.find(slot => room[slot] === player);
+    if (!seat && !isSpectator) return fail(player, 'NOT_IN_ROOM', '当前不在房间内');
+
+    const cleaned = String(msg.text ?? '').replace(/[\r\n\t\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!cleaned) return fail(player, 'CHAT_EMPTY', '消息不能为空');
+    const text = Array.from(cleaned).slice(0, 60).join('');
+    const now = Date.now();
+    if (now - (player.lastChatAt || 0) < 800) return fail(player, 'CHAT_RATE_LIMIT', '发言太快，请稍后再发');
+    player.lastChatAt = now;
+    this.saveAttachment(player);
+    const entry = {
+      id: crypto.randomUUID(), roomId: room.id, text,
+      kind: msg.kind === 'chat' ? 'chat' : 'danmaku',
+      sender: player.name?.trim() || (isSpectator ? '观战观众' : '球友'),
+      role: isSpectator ? 'spectator' : 'player', seat: isSpectator ? null : seat, ts: now,
+    };
+    room.chatHistory.push(entry);
+    if (room.chatHistory.length > 30) room.chatHistory.shift();
+    if (!room.started) this.saveWaitingRoom(room);
+    for (const slot of SLOTS) if (room[slot]) send(room[slot], 'chat', entry);
+    this.broadcastSpectators(room, 'chat', entry);
   }
 
   handleMessage(player, msg) {
@@ -1061,6 +1200,7 @@ class BadmintonHubBase extends DurableObject {
         return this.leaveRoom(player);
       case 'cancel_match':
         return this.cancelQueue(player);
+      case 'chat': return this.handleChat(player, msg);
       case 'spectate_room':
         return this.handleSpectate(player, msg);
       case 'reconnect_room':
@@ -1078,31 +1218,31 @@ class BadmintonHubBase extends DurableObject {
         if (msg.type === 'create_room') return this.createRoom(player, null, options);
 
         const id = normalizeRoomId(msg.roomId);
-        const target = this.rooms.get(id);
+        const target = this.findRoom(id);
         if (!target || (!target.p1 && !target.disconnects.p1)) {
           return fail(player, 'NO_ROOM', '房间不存在');
         }
+        const slot = isDoubles(target) ? this.nextDoublesSlot(target)
+          : !target.p2 && !target.disconnects.p2 ? 'p2' : null;
+        if (!slot) return fail(player, 'ROOM_FULL', '房间已满');
+        this.seatPlayer(target, slot, player, options);
+        if (!target.started && !readyToStart(target)) {
+          this.saveWaitingRoom(target);
+          send(player, 'room_joined', {
+            roomId: target.id, role: slot, seat: slot, slot, playerToken: player.token,
+            waitingForHost: true, message: '房主正在返回，马上开局',
+            format: target.matchFormat, ...doublesFields(target), started: false,
+            spectatorCount: target.spectators.size,
+          });
+          return sendChatHistory(player, target);
+        }
         if (isDoubles(target)) {
-          const slot = this.nextDoublesSlot(target);
-          if (!slot) return fail(player, 'ROOM_FULL', '房间已满');
-          this.seatPlayer(target, slot, player, options);
-          const shouldStart = !target.started && (slot === 'p2' || (target.teamMode === 'coop' && slot === 'p3'));
           this.broadcastRoomJoined(target, slot);
-          if (shouldStart) return this.beginMatch(target);
+          if (!target.started) this.beginMatch(target);
           return;
         }
-        if (target.p2 || target.disconnects.p2) {
-          return fail(player, 'ROOM_FULL', '房间已满');
-        }
-        const p2Token = generateToken();
-        target.p2 = player;
-        target.p2Name = player.name;
-        target.tokens.p2 = p2Token;
-        player.room = target;
-        player.role = 'p2';
-        player.token = p2Token;
-        this.saveAttachment(player);
-        return this.beginMatch(target);
+        this.beginMatch(target);
+        return sendChatHistory(player, target);
       }
     }
 

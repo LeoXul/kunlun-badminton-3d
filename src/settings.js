@@ -20,7 +20,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   cameraMode: 'behind',
   bgmEnabled: true,
   autoReplay: true,
-  tutorialSeen: false
+  tutorialSeen: false,
+  danmakuEnabled: true
 });
 
 function clampSensitivity(value) {
@@ -64,7 +65,10 @@ function normalizeSettings(raw) {
       : DEFAULT_SETTINGS.autoReplay,
     tutorialSeen: typeof source.tutorialSeen === 'boolean'
       ? source.tutorialSeen
-      : DEFAULT_SETTINGS.tutorialSeen
+      : DEFAULT_SETTINGS.tutorialSeen,
+    danmakuEnabled: typeof source.danmakuEnabled === 'boolean'
+      ? source.danmakuEnabled
+      : DEFAULT_SETTINGS.danmakuEnabled
   };
 }
 

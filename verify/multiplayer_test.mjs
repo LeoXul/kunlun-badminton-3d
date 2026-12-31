@@ -126,7 +126,7 @@ async function checkHttp() {
   const health = await http('/health');
   assert.equal(health.status, 200);
   assert.deepEqual(JSON.parse(health.body), {
-    ok: true, runtime: 'node', version: '3.2', connections: 0, rooms: 0, waiting: 0,
+    ok: true, runtime: 'node', version: '3.3', connections: 0, rooms: 0, waiting: 0,
   });
   for (const path of ['/src/net.js', '/shared/physics.js', '/vendor/three.module.js', '/styles.css']) {
     const res = await http(path, 'HEAD');
@@ -183,6 +183,7 @@ async function checkRoom(a, b, c) {
   assert.match(roomId, /^[A-HJ-NP-Z2-9]{6}$/);
   b.send('join_room', { roomId: roomId.toLowerCase(), nickname: '球友乙' });
   let state = await starts(a, b);
+  await checkHistory(b, roomId);
   assert.equal(state.roomId, roomId);
   assert.equal(state.playerToken, playerToken);
   assert.equal(state.opponentName, '球友乙');
@@ -252,6 +253,7 @@ async function checkRoom(a, b, c) {
   async function rematch() {
     c.send('spectate_room', { roomId });
     assert.equal((await c.next('spectate_joined')).winner, state.winner);
+    await checkHistory(c, roomId);
     await checkCount(a, b, roomId, 1);
     a.send('rematch');
     a.send('rematch');
@@ -292,6 +294,56 @@ async function checkCount(a, b, roomId, count) {
   }
 }
 
+async function checkHistory(socket, roomId, messages = []) {
+  assert.deepEqual(await socket.next('chat_history'), { type: 'chat_history', roomId, messages });
+}
+
+async function checkChat() {
+  const members = await Promise.all(['甲', '乙', '观众', '同伴', '迟到观众'].map(client));
+  const [a, b, c, d, late] = members;
+  c.send('chat', { text: '你好' });
+  assert.equal((await c.next('error')).code, 'NOT_IN_ROOM');
+  a.send('create_room', { name: '甲' });
+  const { roomId } = await a.next('room_created');
+  const history = [];
+  async function broadcast(receivers, expected) {
+    const [first, ...others] = await Promise.all(receivers.map(socket => socket.next('chat')));
+    for (const msg of others) assert.deepEqual(msg, first);
+    const { type, id, ts, ...fields } = first;
+    assert.ok(id && !history.some(entry => entry.id === id));
+    assert.ok(Number.isFinite(ts));
+    assert.deepEqual(fields, { roomId, ...expected });
+    history.push({ id, ts, ...fields });
+  }
+  async function watch(socket, count) {
+    socket.send('spectate_room', { roomId, name: '  看台小羽  ' });
+    await socket.next('spectate_joined');
+    await checkHistory(socket, roomId, history);
+    await checkCount(a, b, roomId, count);
+  }
+
+  b.send('join_room', { roomId, name: '乙' });
+  await starts(a, b);
+  await checkHistory(b, roomId);
+  await watch(c, 1);
+  await watch(d, 2);
+  const current = [a, b, c, d];
+  a.send('chat', { text: ' \n\t\u0000 ' });
+  assert.equal((await a.next('error')).code, 'CHAT_EMPTY');
+  a.send('chat', { text: ' 好\n\t 球！ ', kind: 'danmaku' });
+  a.send('chat', { text: '限流' });
+  await broadcast(current, { text: '好 球！', kind: 'danmaku', sender: '甲', role: 'player', seat: 'p1' });
+  assert.equal((await a.next('error')).code, 'CHAT_RATE_LIMIT');
+  await Promise.all(current.map(socket => socket.barrier()));
+  c.send('chat', { text: '加油', role: 'player', sender: '甲' });
+  await broadcast(current, { text: '加油', kind: 'danmaku', sender: '看台小羽', role: 'spectator', seat: null });
+  await watch(late, 3);
+  b.send('chat', { text: '🏸'.repeat(65), kind: 'chat' });
+  await broadcast(members, { text: '🏸'.repeat(60), kind: 'chat', sender: '乙', role: 'player', seat: 'p2' });
+  await Promise.all(members.map(socket => socket.close()));
+  console.log('✓ 房间聊天、观战弹幕、历史同步、限流和 Unicode 截断');
+}
+
 async function checkSpectators(a, b, c) {
   c.send('spectate_room', { roomId: '000000' });
   assert.equal((await c.next('error')).code, 'NO_ROOM');
@@ -301,6 +353,7 @@ async function checkSpectators(a, b, c) {
   assert.equal((await a.next('error')).code, 'NO_MATCH');
   c.send('spectate_room', { roomId, name: '观众' });
   const waiting = await c.next('spectate_joined');
+  await checkHistory(c, roomId);
   assert.equal(waiting.p1Name, '甲');
   assert.equal(waiting.p2Name, '等待加入');
   assert.equal(waiting.spectatorCount, 1);
@@ -308,6 +361,7 @@ async function checkSpectators(a, b, c) {
   assert.equal((await a.next('spectator_count')).count, 1);
   b.send('join_room', { roomId, name: '乙' });
   const state = await starts(a, b);
+  await checkHistory(b, roomId);
   const watching = await c.next('match_start');
   assert.equal(watching.p2Name, '乙');
   assert.equal(watching.playerToken, undefined);
@@ -321,7 +375,7 @@ async function checkSpectators(a, b, c) {
   const shot = await b.next('peer_hit');
   assert.deepEqual(checkTime(shot), { type: 'peer_hit', ...hit, t: 0, side: 'near', rallyId: state.rallyId });
   assert.deepEqual(await c.next('peer_hit'), shot);
-  for (const type of ['pos', 'hit', 'point_result', 'point_claim', 'emote', 'rematch']) {
+  for (const type of ['pos', 'hit', 'score', 'input', 'serve', 'ready', 'point_result', 'point_claim', 'emote', 'rematch']) {
     c.send(type, { ...pos, ...hit, scorer: 'far', emote: 'nice' });
     assert.equal((await c.next('error')).code, 'SPECTATOR_ONLY');
   }
@@ -371,10 +425,12 @@ async function checkSpectatorLimit(a, b, c) {
   const { roomId } = await a.next('room_created');
   b.send('join_room', { roomId });
   await starts(a, b);
+  await checkHistory(b, roomId);
   const viewers = await Promise.all(Array.from({ length: 20 }, (_, i) => client('观众' + i)));
   for (const [i, viewer] of viewers.entries()) {
     viewer.send('spectate_room', { roomId });
     assert.equal((await viewer.next('spectate_joined')).spectatorCount, i + 1);
+    await checkHistory(viewer, roomId);
     await checkCount(a, b, roomId, i + 1);
   }
   c.send('spectate_room', { roomId });
@@ -383,6 +439,7 @@ async function checkSpectatorLimit(a, b, c) {
   await checkCount(a, b, roomId, 19);
   c.send('spectate_room', { roomId });
   assert.equal((await c.next('spectate_joined')).spectatorCount, 20);
+  await checkHistory(c, roomId);
   await checkCount(a, b, roomId, 20);
   a.send('leave_room');
   await Promise.all([b, c, ...viewers].map(viewer => viewer.next('peer_left')));
@@ -392,6 +449,48 @@ async function checkSpectatorLimit(a, b, c) {
   console.log('✓ 观战上限 20 人，断开后释放名额，离房通知所有观战者');
 }
 
+async function checkWaitingReconnect() {
+  const host = await client('分享邀请的房主');
+  host.send('create_room', { name: '房主甲' });
+  const { roomId, playerToken } = await host.next('room_created');
+  assert.ok(roomId && playerToken);
+  host.send('chat', { text: '马上回来' });
+  const { type, ...welcome } = await host.next('chat');
+  await host.close(true);
+
+  const friend = await client('受邀球友');
+  friend.send('join_room', { roomId, name: '球友乙' });
+  const joined = await friend.next('room_joined');
+  assert.equal(joined.roomId, roomId);
+  assert.equal(joined.role, 'p2');
+  assert.ok(joined.playerToken && joined.playerToken !== playerToken);
+  assert.equal(joined.waitingForHost, true);
+  assert.equal(joined.started, false);
+  await checkHistory(friend, roomId, [welcome]);
+  await friend.barrier();
+
+  const back = await client('返回的房主');
+  back.send('reconnect_room', { roomId, playerToken: 'wrong' });
+  assert.equal((await back.next('error')).code, 'BAD_TOKEN');
+  back.send('reconnect_room', { roomId, playerToken });
+  const restored = await back.next('match_reconnected');
+  assert.equal(restored.started, false);
+  assert.equal(restored.waiting, true);
+  await checkHistory(back, roomId, [welcome]);
+  const match = await starts(back, friend);
+  assert.equal(match.roomId, roomId);
+  assert.equal(match.playerToken, playerToken);
+  assert.equal(match.opponentName, '球友乙');
+  back.send('hit', hit);
+  assert.equal((await friend.next('peer_hit')).side, 'near');
+  friend.send('pos', { x: 1, z: -3 });
+  assert.equal((await back.next('peer_pos')).z, -3);
+  back.send('leave_room');
+  await friend.next('peer_left');
+  await Promise.all([back.close(), friend.close()]);
+  console.log('✓ 分享邀请时房主断线、好友入座等待、房主重连自动开局并双向传输');
+}
+
 async function checkReconnect(a, c) {
   const b = await client('断线玩家');
   a.send('create_room', { name: '房主甲' });
@@ -399,6 +498,7 @@ async function checkReconnect(a, c) {
   b.send('join_room', { roomId, name: '球友乙' });
   const host = await a.next('match_start');
   const { playerToken } = await b.next('match_start');
+  await checkHistory(b, roomId);
   a.send('hit', hit);
   await b.next('peer_hit');
   a.send('point_claim', { scorer: 'far' });
@@ -408,6 +508,7 @@ async function checkReconnect(a, c) {
   await c.next('error');
   c.send('spectate_room', { roomId });
   assert.deepEqual((await c.next('spectate_joined')).score, { near: 0, far: 1 });
+  await checkHistory(c, roomId);
   await checkCount(a, b, roomId, 1);
   await b.close(true);
   for (const receiver of [a, c]) {
@@ -427,6 +528,7 @@ async function checkReconnect(a, c) {
     score: { near: 0, far: 1 }, rallyId: state.rallyId, server: 'far', phase: 'point_over',
     winner: null, matchOver: false, spectatorCount: 1,
   });
+  await checkHistory(restored, roomId);
   for (const receiver of [a, c]) {
     assert.deepEqual(await receiver.next('peer_reconnected'), { type: 'peer_reconnected', roomId });
   }
@@ -460,9 +562,12 @@ async function checkQueue(a, b, c) {
   await a.barrier();
   b.send('quick_match');
   const { roomId } = await starts(a, b);
+  await checkHistory(b, roomId);
+  await checkHistory(a, roomId);
   assert.equal(game.getStats().waiting, 0);
   c.send('spectate_room', { roomId });
   await c.next('spectate_joined');
+  await checkHistory(c, roomId);
   await checkCount(a, b, roomId, 1);
   const disconnected = performance.now();
   await b.close();
@@ -531,15 +636,25 @@ async function checkNet(a) {
   const oldLocation = globalThis.location;
   const oldSocket = globalThis.WebSocket;
   globalThis.location = new URL(origin + '/?room=abC234');
-  globalThis.WebSocket = TestSocket;
+  let transport;
+  globalThis.WebSocket = class extends TestSocket {
+    constructor(url) {
+      super(url);
+      transport = this;
+    }
+  };
   const pending = {};
   const waitFor = key => within(new Promise(resolve => { pending[key] = resolve; }), key);
   const net = createNetClient({
+    onRoomCreated: msg => pending.created(msg),
+    onReconnected: msg => pending.restored(msg),
     onMatchStart: msg => pending.start(msg),
     onPeerPos: msg => pending.pos(msg),
     onPeerHit: msg => pending.hit(msg),
     onScoreUpdate: msg => pending.score(msg),
     onPing: ms => pending.ping(ms),
+    onChat: msg => pending.chat(msg),
+    onChatHistory: messages => pending.history(messages),
   });
   try {
     assert.equal(getRoomFromUrl(), 'ABC234');
@@ -549,13 +664,34 @@ async function checkNet(a) {
     assert.equal(await queued, false);
     await net.connect();
     assert.equal(game.getStats().waiting, 0);
+    const created = waitFor('created');
+    net.createRoom('分享邀请');
+    const invite = await created;
+    // A second interruption verifies that the first recovery kept the waiting state.
+    for (let i = 0; i < 2; i++) {
+      const restored = waitFor('restored');
+      const replay = waitFor('history');
+      transport.terminate();
+      const ack = await restored;
+      assert.equal(ack.started, false);
+      assert.equal(ack.playerToken, invite.playerToken);
+      assert.equal(net.getStatus().roomId, invite.roomId);
+      assert.deepEqual(await replay, []);
+    }
+    net.cancelMatch();
+    assert.equal(net.getStatus().roomId, null);
     const ping = waitFor('ping');
     a.send('create_room');
     const { roomId } = await a.next('room_created');
     const start = waitFor('start');
+    const history = waitFor('history');
     net.joinRoom(roomId, { nickname: '镜像乙' });
     await a.next('match_start');
     const match = await start;
+    assert.deepEqual(await history, []);
+    const echo = waitFor('chat');
+    assert.equal(net.sendChat('乙方', 'chat'), true);
+    assert.deepEqual(await echo, await a.next('chat'));
     assert.equal(match.role, 'p2');
     assert.equal(match.server, 'far');
     const pos = { x: 1, z: 2, vx: 3, vz: 4 };
@@ -601,6 +737,25 @@ async function checkNet(a) {
     net.leaveRoom();
     await a.next('peer_left');
     assert.equal(net.getStatus().role, null);
+    a.send('create_room');
+    const nextRoom = await a.next('room_created');
+    a.send('chat', { text: '欢迎' });
+    const { type, ...welcome } = await a.next('chat');
+    const replay = waitFor('history');
+    await net.spectateRoom(nextRoom.roomId, { name: '看台乙' });
+    assert.deepEqual(await replay, [welcome]);
+    await a.next('spectator_count');
+    const reply = waitFor('chat');
+    assert.equal(net.sendChat('谢谢'), true);
+    const message = await a.next('chat');
+    assert.equal(message.sender, '看台乙');
+    assert.equal(message.role, 'spectator');
+    assert.deepEqual(await reply, message);
+    net.disconnect();
+    assert.equal(net.sendChat('离线'), false);
+    await a.next('spectator_count');
+    a.send('leave_room');
+    await a.barrier();
     console.log('✓ 邀请链接、p2 双向镜像、位置节流和周期延迟检测');
   } finally {
     net.disconnect();
@@ -708,10 +863,12 @@ try {
   await checkRoom(a, b, c);
   await checkSpectators(a, b, c);
   await checkSpectatorLimit(a, b, c);
+  await checkWaitingReconnect();
   await checkReconnect(a, c);
   await checkQueue(a, b, c);
   await checkNet(a);
   await checkDoubles();
+  await checkChat();
   await Promise.all([a.close(), c.close()]);
 } finally {
   for (const ws of sockets) ws.terminate();

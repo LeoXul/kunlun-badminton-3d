@@ -1,6 +1,16 @@
 // 《昆仑羽刃》界面：首页 / 等房 / HUD / 播报 / 战报
 import { ATTR_MIN, ATTR_MAX, templateAttrs, CHARACTERS, allPlayers, addCustomPlayer, deleteCustomPlayer, getCharacterById } from './profile.js';
 
+import { QUICK_DANMAKU } from './danmaku.js';
+import { createVfxSystem as buildVfx } from './vfx.js';
+
+// Only renderer.js resolves its factory through this adapter (see index.html).
+export let matchVfx;
+export function createVfxSystem(three, scene) {
+  matchVfx = buildVfx(three, scene);
+  return matchVfx;
+}
+
 const $ = (id) => document.getElementById(id);
 
 const DEFAULT_NICKNAME = '昆仑球手';
@@ -493,6 +503,9 @@ export function createUI(handlers = {}) {
   function setRoomFromUrl(roomId) {
     urlRoom = normalizeRoom(roomId);
     if (!urlRoom) return;
+    $('home-invite-code').textContent = urlRoom;
+    $('home-invite-banner').hidden = false;
+    homeScreen.scrollTop = 0;
     if (roomInput) roomInput.value = urlRoom;
     if (roomUrlHint && roomUrlText) {
       roomUrlText.textContent = `检测到邀请房间 ${urlRoom}`;
@@ -1284,7 +1297,98 @@ export function createUI(handlers = {}) {
     syncTacticStrip();
   }
 
+  function setInviteStatus(text) {
+    const status = $('home-invite-status');
+    status.textContent = text;
+    status.hidden = !text;
+    if (text) homeScreen.scrollTop = 0;
+  }
+
+  for (const type of ['join', 'spectate']) {
+    $('btn-invite-' + type).addEventListener('click', () => handlers.onInvite({ type, roomId: urlRoom }));
+  }
+
+  const drawer = $('chat-drawer');
+  const messages = $('chat-messages');
+  const unread = $('hud-chat-unread');
+  const chatButton = $('hud-chat-btn');
+  const dmButton = $('hud-danmaku-btn');
+  const eggBanner = $('hud-easter-banner');
+  let eggTimer;
+  let unreadCount = 0;
+
+  function setUnread(count) {
+    unreadCount = count;
+    unread.hidden = !count;
+    unread.textContent = count > 99 ? '99+' : String(count);
+  }
+
+  function setChatOpen(open) {
+    drawer.hidden = !open;
+    chatButton.setAttribute('aria-expanded', String(open));
+    if (open) {
+      setUnread(0);
+      messages.scrollTop = messages.scrollHeight;
+    }
+  }
+
+  function appendChat(msg, history = false) {
+    const row = document.createElement('div');
+    const sender = document.createElement('strong');
+    const body = document.createElement('span');
+    const spectator = msg.role === 'spectator';
+    sender.className = spectator ? 'chat-spec' : 'chat-player';
+    sender.textContent = (spectator ? '观众 ' : '') + msg.sender + '：';
+    body.textContent = msg.text;
+    row.append(sender, body);
+    messages.append(row);
+    if (messages.childElementCount > 100) messages.firstElementChild.remove();
+    if (drawer.hidden && !history) setUnread(unreadCount + 1);
+    if (!drawer.hidden) messages.scrollTop = messages.scrollHeight;
+  }
+
+  function setChatHistory(history) {
+    messages.replaceChildren();
+    setUnread(0);
+    for (const msg of history) appendChat(msg, true);
+  }
+
+  function setDanmakuEnabled(enabled) {
+    dmButton.setAttribute('aria-pressed', String(enabled));
+    dmButton.classList.toggle('is-active', enabled);
+  }
+
+  chatButton.addEventListener('click', () => setChatOpen(drawer.hidden));
+  $('chat-close-btn').addEventListener('click', () => setChatOpen(false));
+  dmButton.addEventListener('click', () => handlers.onToggleDanmaku());
+  for (const pane of [drawer, $('spectator-danmaku-bar')]) {
+    const form = pane.querySelector('form');
+    const input = form.querySelector('input');
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      if (handlers.onSendChat(input.value.trim())) input.value = '';
+    });
+    for (const text of QUICK_DANMAKU) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = text;
+      button.addEventListener('click', () => handlers.onSendChat(text));
+      pane.querySelector('.chat-quick').append(button);
+    }
+  }
+
+  function showEasterEggBanner(ev) {
+    clearTimeout(eggTimer);
+    eggBanner.textContent = ev.badge.split(' ')[0] + ' ' + ev.title;
+    eggBanner.hidden = false;
+    eggTimer = setTimeout(() => { eggBanner.hidden = true; }, 2200);
+  }
+
   function clearMatchOverlays() {
+    clearTimeout(eggTimer);
+    eggBanner.hidden = true;
+    setChatOpen(false);
+    $('spectator-danmaku-bar').hidden = true;
     durabilityVisible = false;
     serveTacticVisible = false;
     doublesTacticVisible = false;
@@ -1301,6 +1405,8 @@ export function createUI(handlers = {}) {
   }
 
   function showHome() {
+    setChatHistory([]);
+    $('chat-input').value = $('spec-chat-input').value = '';
     clearMatchOverlays();
     closeAuthModal();
     if (waitingModal) waitingModal.hidden = true;
@@ -1311,9 +1417,10 @@ export function createUI(handlers = {}) {
     if (homeScreen) homeScreen.hidden = false;
   }
 
-  function showMatch({ nearName, farName, teams, isOnline = false, modeLabel } = {}) {
+  function showMatch({ spectator = false, nearName, farName, teams, isOnline = false, modeLabel } = {}) {
     clearMatchOverlays();
     closeAuthModal();
+    $('spectator-danmaku-bar').hidden = !spectator;
     durabilityVisible = true;
     syncTacticStrip();
     if (homeScreen) homeScreen.hidden = true;
@@ -1572,6 +1679,7 @@ export function createUI(handlers = {}) {
     won = true,
     score = { near: 0, far: 0 },
     stats = {},
+    easterEggs,
     avgSpeedKmh = stats.avgSpeedKmh ?? 0,
     maxSpeedKmh = stats.maxSpeedKmh ?? 0,
     rallyHistory = stats.rallyHistory,
@@ -1608,6 +1716,8 @@ export function createUI(handlers = {}) {
     if (statLongest) statLongest.textContent = String(longest);
     if (statAvgSpeed) statAvgSpeed.textContent = `${Math.round(avgSpeedKmh)} km/h`;
     if (statMaxSpeed) statMaxSpeed.textContent = maxSpeed;
+    $('result-easter-eggs').textContent = easterEggs?.items?.map(item =>
+      item.badge + ' ×' + item.count).join(' · ') || '本局暂无彩蛋';
     renderTacticsPanel(stats, maxSpeedKmh, {
       isDoubles,
       extraHtml,
@@ -1924,6 +2034,7 @@ export function createUI(handlers = {}) {
   }
 
   return {
+    setInviteStatus, appendChat, setChatHistory, setDanmakuEnabled, showEasterEggBanner,
     showHome,
     showMatch,
     showWaiting,

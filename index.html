@@ -16,6 +16,25 @@
   <div id="app">
     <canvas id="game-canvas" aria-label="羽毛球 3D 赛场"></canvas>
 
+    <div id="danmaku-layer" class="danmaku-layer" aria-hidden="true"></div>
+    <div id="hud-easter-banner" class="hud-easter-banner" hidden role="status" aria-live="polite"></div>
+    <aside id="chat-drawer" class="chat-pane" hidden aria-label="房间聊天室">
+      <header>房间聊天室<button id="chat-close-btn" type="button" aria-label="关闭聊天室">✕</button></header>
+      <div id="chat-messages" role="log"></div>
+      <div id="chat-quick-bar" class="chat-quick"></div>
+      <form>
+        <input id="chat-input" type="text" maxlength="60" placeholder="发弹幕 / 聊天..." autocomplete="off" aria-label="聊天内容">
+        <button id="chat-send-btn" type="submit">发送</button>
+      </form>
+    </aside>
+    <section id="spectator-danmaku-bar" class="chat-pane" hidden aria-label="观众弹幕">
+      <div class="chat-quick"></div>
+      <form>
+        <input id="spec-chat-input" type="text" maxlength="60" placeholder="发观众弹幕..." autocomplete="off" aria-label="观众弹幕内容">
+        <button type="submit">发送</button>
+      </form>
+    </section>
+
     <!-- 局内极简顶部 HUD -->
     <header id="hud" class="hud" hidden>
       <div class="hud-score">
@@ -40,6 +59,8 @@
         <span id="hud-spectator-badge" class="hud-chip hud-spectator-badge" hidden>观战中</span>
       </div>
       <div class="hud-actions">
+        <button id="hud-danmaku-btn" class="hud-icon-btn hud-danmaku-btn" type="button" aria-label="弹幕开关" title="弹幕开关" aria-pressed="true">弹</button>
+        <button id="hud-chat-btn" class="hud-icon-btn hud-chat-btn" type="button" aria-label="聊天室" title="聊天室" aria-expanded="false" aria-controls="chat-drawer">聊<span id="hud-chat-unread" class="hud-chat-unread" hidden>0</span></button>
         <button id="hud-mute-btn" class="hud-icon-btn" type="button" aria-label="静音开关" title="静音开关"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg></button>
         <button id="hud-bgm-btn" class="hud-icon-btn" type="button" aria-label="背景音乐开关" title="背景音乐">♪</button>
         <button id="hud-emote-btn" class="hud-icon-btn" type="button" aria-label="快捷表情" title="快捷表情" aria-haspopup="menu" aria-expanded="false">💬</button>
@@ -144,6 +165,17 @@
         </div>
 
         <div class="panel">
+          <div id="home-invite-banner" class="home-invite-banner" hidden role="region" aria-label="好友房间邀请">
+            <div class="invite-banner-head">
+              <span class="invite-banner-badge">好友对战邀请</span>
+              <span class="invite-banner-title">房间 <strong id="home-invite-code">------</strong></span>
+            </div>
+            <div class="invite-banner-actions">
+              <button id="btn-invite-join" class="btn-invite-join" type="button">立即加入房间</button>
+              <button id="btn-invite-spectate" class="btn-invite-spectate" type="button">观战</button>
+            </div>
+            <div id="home-invite-status" class="invite-banner-status" hidden role="status" aria-live="polite"></div>
+          </div>
           <div id="home-auth-bar" class="home-auth-bar">
             <span id="home-auth-info" class="home-auth-info">联机账号：未登录（单机免登录）</span>
             <span id="home-auth-actions" class="home-auth-actions">
@@ -422,6 +454,7 @@
             <div class="tactic-item"><strong id="tactic-faults">0 / 0 / 0</strong><span>打框 / 换球 / 出界</span></div>
             <div class="tactic-item"><strong id="tactic-position">--</strong><span>走位精准度</span></div>
           </div>
+          <div id="result-easter-eggs"></div>
           <div id="tactics-partner-row" class="tactics-partner-row" hidden>
             <span class="tactics-partner-label">搭档贡献</span>
             <strong id="tactics-partner-value">搭档 · 0分</strong>
@@ -453,6 +486,10 @@
         <button class="btn btn-primary">保存选手</button></div>
     </form>
   </dialog>
+  <!-- Share the renderer's private VFX instance with match events. -->
+  <script type="importmap">
+    {"scopes":{"./src/renderer.js":{"./src/vfx.js":"./src/ui.js"}}}
+  </script>
   <script type="module" src="./src/main.js"></script>
 </body>
 </html>
