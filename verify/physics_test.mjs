@@ -1399,9 +1399,9 @@ test('四档对手逐级增强，双打队友保留原跑速和发球反应', ()
     const speed = [0.64, 0.86, 0.96, 1][i], delay = [320, 175, 105, 48][i];
     assert.ok(p.moveSpeedScale < speed && p.reactionDelayMs > delay);
     assert.ok(p.errorRadius > [0.94, 0.48, 0.24, 0.08][i]);
-    close(p.smashChance, [0.05, 0.14, 0.25, 0.36][i]);
-    close(p.moveSpeedScale, [0.43, 0.55, 0.68, 0.82][i]);
-    assert.equal(p.reactionDelayMs, [620, 470, 320, 190][i]);
+    close(p.smashChance, [0.06, 0.17, 0.3, 0.43][i]);
+    close(p.moveSpeedScale, [0.51, 0.66, 0.78, 0.88][i]);
+    assert.equal(p.reactionDelayMs, [500, 340, 220, 125][i]);
     if (previous) {
       for (const k of ['moveSpeedScale', 'perfectChance', 'smashChance']) assert.ok(p[k] > previous[k]);
       for (const k of ['reactionDelayMs', 'errorRadius']) assert.ok(p[k] < previous[k]);

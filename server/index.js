@@ -9,7 +9,7 @@ import { createMatchState, normalizeGameSpeed, resolvePoint, SHOT_TYPES } from '
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const ROOM_CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
-const VERSION = '3.5.1';
+const VERSION = '3.5.2';
 const PRESENCE_TIMEOUT_MS = 25_000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;

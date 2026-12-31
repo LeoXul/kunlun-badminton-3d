@@ -26,14 +26,14 @@ const ORIGINAL_PRESETS = Object.freeze({
 });
 
 export const AI_PRESETS = Object.freeze({
-  rookie: { ...ORIGINAL_PRESETS.rookie, moveSpeedScale: 0.43, reactionDelayMs: 620,
-    errorRadius: 1.24, smashChance: 0.05, perfectChance: 0.03 },
-  club: { ...ORIGINAL_PRESETS.club, moveSpeedScale: 0.55, reactionDelayMs: 470,
-    errorRadius: 0.76, smashChance: 0.14, perfectChance: 0.17 },
-  provincial: { ...ORIGINAL_PRESETS.provincial, moveSpeedScale: 0.68, reactionDelayMs: 320,
-    errorRadius: 0.43, smashChance: 0.25, perfectChance: 0.35 },
-  master: { ...ORIGINAL_PRESETS.master, moveSpeedScale: 0.82, reactionDelayMs: 190,
-    errorRadius: 0.21, smashChance: 0.36, perfectChance: 0.52 },
+  rookie: { ...ORIGINAL_PRESETS.rookie, moveSpeedScale: 0.51, reactionDelayMs: 500,
+    errorRadius: 1.15, smashChance: 0.06, perfectChance: 0.035 },
+  club: { ...ORIGINAL_PRESETS.club, moveSpeedScale: 0.66, reactionDelayMs: 340,
+    errorRadius: 0.67, smashChance: 0.17, perfectChance: 0.2 },
+  provincial: { ...ORIGINAL_PRESETS.provincial, moveSpeedScale: 0.78, reactionDelayMs: 220,
+    errorRadius: 0.36, smashChance: 0.3, perfectChance: 0.42 },
+  master: { ...ORIGINAL_PRESETS.master, moveSpeedScale: 0.88, reactionDelayMs: 125,
+    errorRadius: 0.16, smashChance: 0.43, perfectChance: 0.61 },
 });
 
 const idle = () => ({ moveX: 0, moveZ: 0, wantHit: false, shotType: null, aimX: 0 });
@@ -203,7 +203,7 @@ export function createAIController(difficultyId = 'club', options = {}) {
     const pressure = training ? 0 : unit(((shuttle.receiveDifficulty ?? 0.5) - 0.5) * 2);
     const rush = !training && shuttle.opportunityBall;
     const crossCourt = Math.abs(shuttle.pos.x - aiPlayer.x) > 3.1;
-    const latency = rush ? reaction * (options.ally ? 0.42 : 1) : reaction + pressure * (crossCourt ? 0.21 : 0.105);
+    const latency = rush ? reaction * (options.ally ? 0.42 : 0.82) : reaction + pressure * (crossCourt ? 0.21 : 0.105);
     if (plan === undefined && elapsed < latency) return idle();
     if (plan === undefined) {
       const flightRate = getFlightRate(matchState?.gameSpeed ?? options.gameSpeed);
@@ -211,8 +211,8 @@ export function createAIController(difficultyId = 'club', options = {}) {
       if (plan) {
         plan.delay += elapsed;
         // 每拍只抽一次，避免逐帧重试变成必扑。
-        plan.attack = options.ally || random() < 0.23 + preset.perfectChance * 0.55;
-        plan.clearPressure = options.ally ? 2.5 : 4.5;
+        plan.attack = options.ally || random() < 0.32 + preset.perfectChance * 0.43;
+        plan.clearPressure = options.ally ? 2.5 : 3.9;
         plan.pressure = Math.max(unit((Math.abs(plan.x - aiPlayer.x) - 1.8) / 2),
           ['smash', 'burst'].includes(shuttle.shotType) ? 1 : pressure ** 2);
       }
@@ -228,7 +228,7 @@ export function createAIController(difficultyId = 'club', options = {}) {
       return approach(aiPlayer, plan, preset.moveSpeedScale * (rush ? 1 : 0.97 - pressure * 0.16), dt);
     }
     const aiPressure = options.ally || training ? 0
-      : Math.max(plan.pressure, hit.timingTag === 'late' ? 1 : 0) * (0.39 - preset.perfectChance * 0.08);
+      : Math.max(plan.pressure, hit.timingTag === 'late' ? 1 : 0) * (0.33 - preset.perfectChance * 0.09);
     const shotType = training ? (random() < 0.85 ? 'smash' : 'drive')
       : aiPressure > 0 && random() < aiPressure ? 'clear' : special ?? selectShot(preset, aiPlayer, humanPlayer, shuttle, hit, plan, random);
     const direction = shotType === 'feint' && Math.abs(shuttle.pos.x) > 0.4

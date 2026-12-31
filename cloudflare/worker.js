@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createMatchState, normalizeGameSpeed, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
-const VERSION = '3.5.1';
+const VERSION = '3.5.2';
 const RUNTIME = 'cloudflare-workers';
 const PRESENCE_TIMEOUT_MS = 25_000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
