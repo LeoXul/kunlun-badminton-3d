@@ -132,7 +132,7 @@ export function addBladeEnergy(player, amount) {
 export function createMatchState(options = {}) {
   return {
     matchFormat: options.matchFormat === 'doubles' ? 'doubles' : 'singles',
-    shuttleChanges: 0, serveType: options.serveType === 'flick' ? 'flick' : 'short',
+    shuttleChanges: 0, serveType: ['high', 'flick'].includes(options.serveType) ? options.serveType : 'short',
     score: { near: 0, far: 0, ...options.score },
     winScore: options.winScore ?? PHYSICS.MATCH_WIN_SCORE,
     maxScore: options.maxScore ?? PHYSICS.MATCH_MAX_SCORE,
@@ -340,6 +340,7 @@ export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, q
     : shotType === 'smash' && (quality === 'perfect' || quality >= 0.98) ? 'perfect' : shotType;
   const doubles = (options.matchFormat ?? player?.matchFormat) === 'doubles';
   const flick = type === 'serve' && options.serveType === 'flick';
+  const highServe = type === 'serve' && options.serveType === 'high';
   const sweet = options.timingGrade === 'sweetspot';
   const drive = type === 'drive';
   const evolved = options.burst === true;
@@ -351,7 +352,8 @@ export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, q
       depth: clamp(5.18 + (power - 1) * 2 + (q - 0.7) * 0.6 + (sweet ? 0.1 : 0) + (evolved ? 0.35 : 0), 4, 5.6),
       net: evolved ? 1.70 : clamp(1.85 - (power - 1) * 0.2 - (q - 0.7) * 0.15 - (sweet ? 0.03 : 0), 1.74, 1.89),
       rise: 0.16,
-    } : flick ? { ...trajectories.flick, depth: doubles ? 5.58 : 6.1 } : trajectories[type] ?? trajectories.clear;
+    } : highServe ? { depth: doubles ? 5.55 : 6.2, rise: 12.5, net: 2.6 }
+    : flick ? { ...trajectories.flick, depth: doubles ? 5.58 : 6.1 } : trajectories[type] ?? trajectories.clear;
   const y = originPos.y > 0 ? originPos.y : 0.01;
   const fromNet = Math.abs(originPos.z) || 0.01;
   // 先按力量微调目标深度，再求解出球速度，避免直接放大速度导致边线球出界。
@@ -439,7 +441,7 @@ export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, q
   // d²y/ds² = -g / v_horizontal²，纯水平阻力时下沉量正比于 exp(2ks)-1-2ks。
   // 竖直速度会进一步增加后段减速，实际过网点相对切线下沉得更少。
   const f = fromNet / (fromNet + depth);
-  const wear = clear ? options.shuttleWear ?? 0 : 0;
+  const wear = clear || highServe ? options.shuttleWear ?? 0 : 0;
   const u = 2 * PHYSICS.DRAG_K * (1 + 0.24 * wear) * distance;
   const sagFraction = (Math.expm1(u * f) - u * f) / (Math.expm1(u) - u);
   const requiredRise = (net - y * (1 - f)) / (f - sagFraction);
@@ -662,7 +664,7 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
     vz = speed * Math.cos(pitch) * Math.cos(yaw);
   }
   const strokeHand = detectStrokeHand(player, shuttle.pos);
-  const isFeint = shotType === 'feint';
+  const isFeint = shotType === 'feint' || (isServe && options.feintServe === true);
   const feintDeception = isFeint
     ? burst ? 1 : clamp(0.822 + 0.4 * (statScale(player.deceptionScale) - 1), 0.35, 0.95) : 0;
   const netSpin = shotType === 'net' ? (Math.sign(aimX) || sideSign(player.side)) * 0.12 * player.netControlScale : 0;

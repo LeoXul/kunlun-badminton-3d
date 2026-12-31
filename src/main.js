@@ -99,8 +99,8 @@ const ui = createUI({
     auth.logout();
     syncAccount();
   },
-  onToggleServeTactic(next = serveType === 'short' ? 'flick' : 'short') {
-    serveType = next === 'deep' || next === 'flick' ? 'flick' : 'short';
+  onToggleServeTactic(next) {
+    serveType = next === 'deep' ? 'flick' : next;
     matchState.serveType = serveType;
     syncServeTactic();
   },
@@ -470,7 +470,7 @@ function syncTactics() {
 function syncServeTactic() {
   const serving = canPlay() && matchState.phase === 'serve' && matchState.server === 'near';
   // UI 将偷后场标为 deep，物理层使用 flick。
-  ui.setServeTactic?.(serveType === 'flick' ? 'deep' : 'short', serving && nearPlayer.role !== 'back');
+  ui.setServeTactic?.(serveType === 'flick' ? 'deep' : serveType, serving && nearPlayer.role !== 'back');
 }
 
 function setupControllers() {
@@ -1113,7 +1113,7 @@ function showHit(player, shotType, quality, pos, actionType = hitAction(player, 
   if (q === 'burst' || (aiController && (q === 'perfect' || q === 'parry'))) {
     slowMoStart = performance.now();
   }
-  if (renderer.triggerSwing) renderer.triggerSwing(slot, shotType, hand, q, poseHint);
+  if (renderer.triggerSwing) renderer.triggerSwing(slot, shuttle.isFeint ? 'feint' : shotType, hand, q, poseHint);
   else renderer.triggerPlayerSwing?.(slot, shotType, q, poseHint, hand);
   if (player !== nearPlayer && (shotType === 'net' || shotType === 'feint')) {
     const who = player.side === 'near' ? '队友' : '对手';
@@ -1299,7 +1299,7 @@ function applyRemoteHit(hit, player) {
       shuttle.needsChange = shuttle.durability === 0;
     }
     shuttle.strokeHand = hit.strokeHand ?? detectStrokeHand(player, shuttle.pos);
-    shuttle.isFeint = shotType === 'feint';
+    shuttle.isFeint = shotType === 'feint' || (shotType === 'serve' && hit.feintServe === true);
     shuttle.feintSteps = shuttle.isFeint && hit.delayedRelease ? (hit.burst ? 18 : 10) : 0;
     shuttle.receiveDifficulty = Number.isFinite(hit.receiveDifficulty) ? clamp(hit.receiveDifficulty, 0, 1) : 0.5;
     shuttle.opportunityBall = !!hit.opportunityBall;
@@ -1326,7 +1326,7 @@ function applyRemoteHit(hit, player) {
     shuttle.speed = Math.hypot(vel.x, vel.y, vel.z);
     shuttle.touchedNet = false;
   } else {
-    const res = safeCall(() => executeHit(shuttle, player, shotType, hit.aimX, performance.now(), matchState, realism));
+    const res = safeCall(() => executeHit(shuttle, player, shotType, hit.aimX, performance.now(), matchState, { ...realism, serveType: hit.serveType ?? 'short', feintServe: hit.feintServe }));
     if (!res || res.ok === false) return;
     actionType ??= res.actionType;
   }
@@ -1646,7 +1646,7 @@ function playerHitFeedback(hit) {
 }
 
 // 玩家击球 / 发球
-function doServe() {
+function doServe(shotType) {
   if (replayCtrl.isActive() || !canPlay() || matchState.phase !== 'serve') return null;
   audio.unlock();
   if (nearPlayer.role === 'back' && matchState.server === 'near') {
@@ -1659,14 +1659,17 @@ function doServe() {
   }
   clearServeTimer();
   const beforeRally = matchState.rallyCount;
-  const res = executeHit(shuttle, nearPlayer, 'serve', nearPartner ? -Math.sign(nearPlayer.x) * 0.43 : 0, performance.now(), matchState, { ...realism, serveType });
+  const feintServe = shotType === 'feint';
+  const type = feintServe ? (Math.random() < 0.5 ? 'short' : 'flick')
+    : { clear: 'high', net: 'short', drop: 'short', drive: 'flick', smash: 'flick' }[shotType] ?? serveType;
+  const res = executeHit(shuttle, nearPlayer, 'serve', nearPartner ? -Math.sign(nearPlayer.x) * 0.43 : 0, performance.now(), matchState, { ...realism, serveType: type, feintServe });
   if (!res || res.ok === false) return res || null;
   matchState.phase = 'rally';
   if (matchState.rallyCount === beforeRally) matchState.rallyCount = 1;
   showHit(nearPlayer, 'serve', res.quality ?? 0.6, res.pos || shuttle.pos, res.actionType);
   playerHitFeedback(res);
-  ui.announce('发球', 'serve', 780);
-  if (mode === 'online' && netClient) safeCall(() => netClient.sendHit({ ...res, durability: shuttle.durability, shotType: 'serve', isServe: true }));
+  ui.announce(feintServe ? '假动作发球' : { high: '高远发球', short: '网前短球', flick: '偷后场平高' }[type], 'serve', 780);
+  if (mode === 'online' && netClient) safeCall(() => sendShot(nearPlayer, { ...res, serveType: type, feintServe }, res.actionType));
   return res;
 }
 
@@ -1674,7 +1677,7 @@ function attemptPlayerShot(shotType, aimX, options = {}) {
   if (replayCtrl.isActive() || !canPlay() || matchState.phase === 'match_over') return null;
   audio.unlock();
   if (matchState.phase === 'serve') {
-    return doServe();
+    return doServe(shotType);
   }
   if (matchState.phase !== 'rally') return null;
 
@@ -1777,7 +1780,7 @@ const controls = createControls({
   onCameraCycle: cycleCameraMode,
   onCameraSelect: setCameraMode,
   onShot: (shotType, options) => attemptPlayerShot(shotType, undefined, options),
-  onServe: () => doServe()
+  onServe: doServe
 });
 
 function setCameraMode(mode) {
@@ -1874,7 +1877,7 @@ function scheduleNextServe() {
       ui.announce('赛点', 'warn', 1000);
     } else if (mode === 'spectator') {
       ui.announce?.(`${matchState.server === 'near' ? spectatorNearName : farName} 发球`, 'serve', 900);
-    } else if (matchState.server === 'near') ui.announce('我方发球', 'serve', 900);
+    } else if (matchState.server === 'near') ui.announce('点场地发球或按打法键', 'serve', 900);
     else ui.announce('对手准备发球', 'serve', 900);
   };
   // 单机用回放替代局间等待。联机照常换发，即使对手已提前跳过。

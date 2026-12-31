@@ -86,7 +86,7 @@ function renderOverview(data) {
   unit.textContent = 'km/h';
   $('kpi-top-smash').append(unit);
   setText('kpi-active-rooms', formatNumber(stats.activeRoomsCount));
-  setText('version-pill', 'v' + (data.version || '3.4.1'));
+  setText('version-pill', 'v' + (data.version || '3.4.2'));
   setText('rooms-summary', `等待 ${stats.waitingRoomsCount ?? 0} · 进行中 ${stats.activeRoomsCount ?? 0} · 在线 ${stats.onlinePlayersCount ?? 0}`);
   renderRooms(data.rooms || []);
 }

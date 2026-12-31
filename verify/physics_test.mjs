@@ -1463,3 +1463,22 @@ test('两侧高远球补偿磨损阻力，精准站位压底线，失位、晚�
     }
   }
 });
+
+test('双方左右区高远发球越网后深落对角发球区', () => {
+  for (const side of ['near', 'far']) for (const doubles of [false, true]) {
+    for (const score of [0, 1]) {
+      const { near, far, match, shuttle } = setup(side);
+      match.score[side] = score;
+      if (doubles) resetForServeDoubles(match, [near, createPlayerState('near'), far, createPlayerState('far')], shuttle);
+      else resetForServe(match, near, far, shuttle);
+      const p = side === 'near' ? near : far;
+      executeHit(shuttle, p, 'serve', doubles ? -Math.sign(p.x) * 0.43 : 0, 0, match, { serveType: 'high' });
+      const { apexY, x, z, inBounds, crossesNet } = predictLandingPoint(shuttle);
+      console.log(match.matchFormat, side, score, '峰值', apexY.toFixed(3), '落点', x.toFixed(3), z.toFixed(3));
+      assert.ok(apexY >= 6 && apexY <= 7.5);
+      assert.ok(inBounds && crossesNet && p.x * x < 0 && p.z * z < 0);
+      const [min, max] = doubles ? [5.25, 5.75] : [5.85, 6.45];
+      assert.ok(Math.abs(z) >= min && Math.abs(z) <= max);
+    }
+  }
+});

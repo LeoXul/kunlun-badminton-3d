@@ -129,7 +129,7 @@ async function checkHttp() {
   const health = await http('/health');
   assert.equal(health.status, 200);
   assert.deepEqual(JSON.parse(health.body), {
-    ok: true, runtime: 'node', version: '3.4.1', connections: 0, rooms: 0, waiting: 0,
+    ok: true, runtime: 'node', version: '3.4.2', connections: 0, rooms: 0, waiting: 0,
   });
   for (const path of ['/src/net.js', '/shared/physics.js', '/vendor/three.module.js', '/styles.css']) {
     const res = await http(path, 'HEAD');
@@ -609,13 +609,16 @@ async function checkDoubles() {
     const { roomId } = await within(room.promise, '双打建房');
     await seats[1].net.joinRoom(roomId, options);
     await within(seats[1].start.promise, '双打开局');
-    seats[0].net.sendHit({ shotType: 'serve', pos: { x: 0.8, y: 1, z: 3 }, vel: { vx: -2, vy: 4, vz: -9 } });
-    assert.equal((await within(seats[1].hit.promise, '双打发球')).vel.vz, 9);
+    seats[0].net.sendHit({ shotType: 'serve', serveType: 'high', pos: { x: 0.8, y: 1, z: 3 }, vel: { vx: -2, vy: 4, vz: -9 } });
+    const serve = await within(seats[1].hit.promise, '双打发球');
+    assert.equal(serve.serveType, 'high');
+    assert.deepEqual(serve.vel, { vx: 2, vy: 4, vz: 9 });
     for (const i of [2, 3]) {
       await seats[i].net.joinRoom(roomId, options);
       const msg = await within(seats[i].start.promise, '接管双打搭档');
       assert.equal(msg.role, 'p' + (i + 1));
       assert.equal(msg.players.length, i + 1);
+      assert.equal(msg.currentHit.serveType, 'high');
       assert.equal(msg.currentHit.vel.vz, i === 3 ? 9 : -9);
       assert.equal(msg.server, i === 3 ? 'far' : 'near');
     }
@@ -902,7 +905,7 @@ async function checkAdmin() {
   assert.equal(overviewRes.status, 200);
   const overview = JSON.parse(overviewRes.body);
   assert.equal(overview.ok, true);
-  assert.equal(overview.version, '3.4.1');
+  assert.equal(overview.version, '3.4.2');
   for (const key of [
     'totalUsers', 'activeToday', 'disabledUsers', 'totalMatches', 'totalWins',
     'topSmashKmh', 'activeRoomsCount', 'waitingRoomsCount', 'onlinePlayersCount',

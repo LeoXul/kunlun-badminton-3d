@@ -462,7 +462,7 @@ export function createControls({
     const shot = KEY_TO_SHOT[e.code];
     if (shot) {
       e.preventDefault();
-      dispatchShot(shot);
+      dispatchShot(phase === 'serve' && e.code === 'Space' ? undefined : shot);
       const btn = buttons.get(shot);
       if (btn) {
         btn.classList.add('is-pressed');

@@ -32,7 +32,7 @@ const CAMERA_MODE_LABELS = Object.freeze({
   behind: '背视', broadcast: '转播', low: '贴地', sideline: '侧视'
 });
 const CAMERA_MODE_ORDER = ['behind', 'broadcast', 'low', 'sideline'];
-const SERVE_TACTIC_LABELS = Object.freeze({ short: '发网前短球', deep: '偷后场平高' });
+const SERVE_TACTIC_LABELS = Object.freeze({ short: '发网前短球', deep: '偷后场平高', high: '发高远球' });
 const DOUBLES_TACTIC_ORDER = ['auto', 'attack', 'defend'];
 const DOUBLES_TACTIC_LABELS = Object.freeze({ auto: '自动轮转', attack: '强攻封网', defend: '左右稳守' });
 const SHUTTLE_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.7c-1.15 0-2-.62-2.1-1.45L4.1 4.2l2.3 1.05L8 2.1l1.6 3.15L11.9 4.2l-1.8 8.05c-.1.83-.95 1.45-2.1 1.45Z" fill="currentColor"/><path d="M5.9 12.2h4.2l-.7 1.9H6.6l-.7-1.9Z" fill="currentColor"/><path d="M8 4.3v7.5M5.2 5.1 8 11.4M10.8 5.1 8 11.4" stroke="#0b1e2c" stroke-width=".65" stroke-linecap="round" opacity=".6"/></svg>';
@@ -1291,6 +1291,7 @@ export function createUI(handlers = {}) {
 
   function resolveServeTactic(type) {
     const key = String(type ?? '').trim().toLowerCase();
+    if (key === 'high') return 'high';
     if (key === 'deep' || key === 'back' || key === 'clear' || key === 'lift' || key === 'rear') return 'deep';
     return 'short';
   }
@@ -1301,7 +1302,7 @@ export function createUI(handlers = {}) {
     if (btnServeTactic) {
       btnServeTactic.hidden = !serveTacticVisible;
       btnServeTactic.dataset.tactic = serveTacticType;
-      btnServeTactic.classList.toggle('is-alt', serveTacticType === 'deep');
+      btnServeTactic.classList.toggle('is-alt', serveTacticType !== 'short');
       const label = SERVE_TACTIC_LABELS[serveTacticType];
       if (btnServeTacticLabel) btnServeTacticLabel.textContent = label;
       btnServeTactic.title = `发球战术：${label}（点击切换）`;
@@ -1971,7 +1972,7 @@ export function createUI(handlers = {}) {
     if (e.target === authModal) closeAuthModal();
   });
   btnServeTactic?.addEventListener('click', () => {
-    const next = serveTacticType === 'short' ? 'deep' : 'short';
+    const next = { short: 'deep', deep: 'high', high: 'short' }[serveTacticType];
     setServeTactic(next);
     handlers.onToggleServeTactic?.(next);
   });
