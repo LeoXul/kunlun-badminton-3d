@@ -129,7 +129,7 @@ async function checkHttp() {
   const health = await http('/health');
   assert.equal(health.status, 200);
   assert.deepEqual(JSON.parse(health.body), {
-    ok: true, runtime: 'node', version: '3.4', connections: 0, rooms: 0, waiting: 0,
+    ok: true, runtime: 'node', version: '3.4.1', connections: 0, rooms: 0, waiting: 0,
   });
   for (const path of ['/src/net.js', '/shared/physics.js', '/vendor/three.module.js', '/styles.css']) {
     const res = await http(path, 'HEAD');
@@ -902,7 +902,7 @@ async function checkAdmin() {
   assert.equal(overviewRes.status, 200);
   const overview = JSON.parse(overviewRes.body);
   assert.equal(overview.ok, true);
-  assert.equal(overview.version, '3.4');
+  assert.equal(overview.version, '3.4.1');
   for (const key of [
     'totalUsers', 'activeToday', 'disabledUsers', 'totalMatches', 'totalWins',
     'topSmashKmh', 'activeRoomsCount', 'waitingRoomsCount', 'onlinePlayersCount',

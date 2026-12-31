@@ -8,7 +8,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const VERSION = '3.4';
+const VERSION = '3.4.1';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const ADMIN_NAME_MAX = 24;

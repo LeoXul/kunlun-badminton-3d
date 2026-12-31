@@ -478,6 +478,7 @@ function setupControllers() {
   function add(player, teammate) {
     const create = teammate ? createDoublesAIController : createAIController;
     const controller = create(difficulty, {
+      ally: player === nearPartner,
       mode: mode === 'training' ? 'training_smash' : 'standard', seed: daily?.seed,
       onFeintDeceived: () => feintDeceived(player)
     });
@@ -1991,7 +1992,7 @@ function stepSimulation(dt, now) {
     const hw = evaluateHitWindow(player, shuttle, matchState);
     if (!hw.canHit) continue;
     const res = executeHit(shuttle, player, cmd.shotType || hw.recommendedShot || 'drive', cmd.aimX, now, matchState,
-      { ...realism, serveType: player.side === 'near' ? serveType : 'short' });
+      { ...realism, aiOpponent: player.side === 'far', serveType: player.side === 'near' ? serveType : 'short' });
     if (res?.missedByPosition) showMiss(player, res);
     if (!res?.ok) continue;
     matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);

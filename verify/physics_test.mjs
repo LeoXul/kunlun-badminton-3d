@@ -8,7 +8,7 @@ import {
   applyLoadoutToPlayer, updatePlayerStamina, canTriggerBurst, addBladeEnergy, replaceShuttle,
 } from '../shared/physics.js';
 import { CHARACTERS, getEffectiveAttributes, getCharacterBurstSpec, getCombinedLoadoutStats, loadProfile, setLoadout, getEasterEggCareerStats, recordMatchResult } from '../src/profile.js';
-import { AI_PRESETS, createAIController } from '../src/ai.js';
+import { AI_PRESETS, createDoublesAIController, createAIController } from '../src/ai.js';
 import { createEasterEggState, checkLinLeeDuel, onEasterEggHit, onEasterEggPoint, getEasterEggSummary } from '../src/easter_eggs.js';
 
 function close(a, b, tolerance = 1e-9) {
@@ -1341,7 +1341,7 @@ test('v3.4 挥空保留来球和能量，冷却结束才可再挥', () => {
   s.pos.z = -1;
   const before = structuredClone(s);
   const miss = attemptSwing(s, p, 'smash', 0, 0, null, { burst: true });
-  assert.ok(miss.swung && miss.whiff && !miss.hit && p.swingCooldown > 0 && p.energy === 100);
+  assert.ok(miss.swung && miss.whiff && !miss.hit && p.swingCooldown === 0.255 && p.energy === 100);
   assert.deepEqual(s, before);
   assert.deepEqual(attemptSwing(s, p, 'drive'), { hit: false, swung: false, reason: 'cooldown' });
   updatePlayerMovement(p, 0, 0, 0.4);
@@ -1384,4 +1384,54 @@ test('v3.4 三档 AI 抢杀机会球，高压来球延迟反应', () => {
     s.opportunityBall = true;
     assert.equal(respond().shotType, 'smash');
   }
+});
+
+test('四档对手逐级增强，双打队友保留原跑速和发球反应', () => {
+  let previous;
+  for (const [i, p] of Object.values(AI_PRESETS).entries()) {
+    const speed = [0.64, 0.86, 0.96, 1][i], delay = [320, 175, 105, 48][i];
+    assert.ok(p.moveSpeedScale < speed && p.reactionDelayMs > delay);
+    assert.ok(p.errorRadius > [0.94, 0.48, 0.24, 0.08][i]);
+    assert.ok(Math.abs(p.smashChance / [0.09, 0.25, 0.45, 0.64][i] - 0.75) < 0.051);
+    if (previous) {
+      for (const k of ['moveSpeedScale', 'perfectChance', 'smashChance']) assert.ok(p[k] > previous[k]);
+      for (const k of ['reactionDelayMs', 'errorRadius']) assert.ok(p[k] < previous[k]);
+    }
+    previous = p;
+    const { near, far, match, shuttle } = setup('near');
+    const bot = createDoublesAIController(p.id, { ally: true, slot: 'near_1' });
+    assert.ok(bot.update((delay + 431) / 1000, near, far, shuttle, match).wantHit);
+    match.phase = 'rally';
+    shuttle.inFlight = true;
+    shuttle.lastHitter = 'near';
+    near.z = 6;
+    const cmd = bot.update(1 / 60, near, far, shuttle, match, 0, createPlayerState('near'));
+    close(Math.hypot(cmd.moveX, cmd.moveZ), speed);
+  }
+});
+
+test('玩家甜区略宽，电脑仍按原窗口判断', () => {
+  const p = createPlayerState('near'), s = incomingAt(p, 2.81);
+  assert.equal(evaluateHitWindow(p, s).timingTag, 'early');
+  assert.equal(attemptSwing(s, p, 'drive').timingTag, 'sweet');
+});
+
+test('刁钻来球只增加电脑对手回高远机会球的概率', () => {
+  function clear(aiOpponent, receiveDifficulty) {
+    const p = createPlayerState('far'), s = incomingAt(p, 2.3);
+    s.pos.x += 0.42;
+    s.pos.z += 0.32;
+    s.receiveDifficulty = receiveDifficulty;
+    return executeHit(s, p, 'clear', 0, 0, null,
+      { aiOpponent, enableRealism: true, rng: () => 0.25 }).opportunityBall;
+  }
+  assert.equal(clear(true, 0.98), true);
+  assert.equal(clear(false, 0.98), false);
+  assert.equal(clear(true, 0.5), false);
+});
+
+test('手动挥拍下降到 2.04 米仍可完美扣杀，电脑窗口不变', () => {
+  const p = createPlayerState('near'), s = incomingAt(p, 2.04);
+  assert.equal(evaluateHitWindow(p, s).isPerfectWindow, false);
+  assert.equal(evaluateHitWindow(p, s, null, true).isPerfectWindow, true);
 });

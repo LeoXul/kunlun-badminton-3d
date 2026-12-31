@@ -2,7 +2,7 @@ import {
   PHYSICS, createShuttleState, evaluateHitWindow, predictLandingPoint, stepShuttle,
 } from '../shared/physics.js';
 
-export const AI_PRESETS = Object.freeze({
+const ORIGINAL_PRESETS = Object.freeze({
   rookie: {
     id: 'rookie', name: '新秀', desc: '反应较慢，偏爱高远球',
     moveSpeedScale: 0.64, reactionDelayMs: 320, errorRadius: 0.94,
@@ -23,6 +23,17 @@ export const AI_PRESETS = Object.freeze({
     moveSpeedScale: 1, reactionDelayMs: 48, errorRadius: 0.08,
     smashChance: 0.64, dropChance: 0.29, perfectChance: 0.9,
   },
+});
+
+export const AI_PRESETS = Object.freeze({
+  rookie: { ...ORIGINAL_PRESETS.rookie, moveSpeedScale: 0.58, reactionDelayMs: 395,
+    errorRadius: 1.08, smashChance: 0.07, perfectChance: 0.04 },
+  club: { ...ORIGINAL_PRESETS.club, moveSpeedScale: 0.77, reactionDelayMs: 220,
+    errorRadius: 0.59, smashChance: 0.19, perfectChance: 0.23 },
+  provincial: { ...ORIGINAL_PRESETS.provincial, moveSpeedScale: 0.87, reactionDelayMs: 135,
+    errorRadius: 0.31, smashChance: 0.34, perfectChance: 0.47 },
+  master: { ...ORIGINAL_PRESETS.master, moveSpeedScale: 0.93, reactionDelayMs: 65,
+    errorRadius: 0.12, smashChance: 0.48, perfectChance: 0.69 },
 });
 
 const idle = () => ({ moveX: 0, moveZ: 0, wantHit: false, shotType: null, aimX: 0 });
@@ -85,8 +96,9 @@ function attribute(player, key, scale) {
 function selectShot(preset, player, human, shuttle, hit, plan, random) {
   const deep = Math.abs(human.z) > 4.4;
   const atNet = Math.abs(human.z) < 2.2;
+  if (shuttle.opportunityBall && !plan.attack) return 'clear';
   if (shuttle.opportunityBall) return hit.isNetKillWindow ? 'net_kill' : shuttle.pos.y >= 1.85 ? 'smash' : 'drive';
-  if (shuttle.receiveDifficulty > 0.74 && random() < (shuttle.receiveDifficulty - 0.7) * 2.5) return 'clear';
+  if (shuttle.receiveDifficulty > 0.74 && random() < (shuttle.receiveDifficulty - 0.7) * plan.clearPressure) return 'clear';
   if (hit.isParryWindow) return 'drive';
   const energy = unit(player.stamina ?? 1);
   const endurance = attribute(player, 'stamina', 'staminaDrainScale');
@@ -110,6 +122,7 @@ function selectShot(preset, player, human, shuttle, hit, plan, random) {
 }
 
 export function createAIController(difficultyId = 'club', options = {}) {
+  const presets = options.ally ? ORIGINAL_PRESETS : AI_PRESETS;
   let preset, phase, hitTime, lastHitter, elapsed, plan, startMs;
   let training = false;
   let onFeintDeceived, staggered, wrongX, wrongZ, staggerDuration;
@@ -124,7 +137,7 @@ export function createAIController(difficultyId = 'club', options = {}) {
   }
 
   function setDifficulty(id) {
-    preset = Object.hasOwn(AI_PRESETS, id) ? AI_PRESETS[id] : AI_PRESETS.club;
+    preset = Object.hasOwn(presets, id) ? presets[id] : presets.club;
     reset();
   }
 
@@ -194,13 +207,18 @@ export function createAIController(difficultyId = 'club', options = {}) {
     if (plan === undefined && elapsed < latency) return idle();
     if (plan === undefined) {
       plan = planReturn(shuttle, aiPlayer, preset, random);
-      if (plan) plan.delay += elapsed;
+      if (plan) {
+        plan.delay += elapsed;
+        // 每拍只抽一次，避免逐帧重试变成必扑。
+        plan.attack = options.ally || random() < 0.58 + preset.perfectChance * 0.32;
+        plan.clearPressure = options.ally ? 2.5 : 3.4;
+      }
     }
     if (!plan) return idle();
 
     const hit = evaluateHitWindow(aiPlayer, shuttle, matchState);
     const advanced = !training && (preset.id === 'provincial' || preset.id === 'master');
-    const special = advanced && (aiPlayer.stamina ?? 1) > 0.3 && hit.isNetKillWindow ? 'net_kill'
+    const special = advanced && plan.attack && (aiPlayer.stamina ?? 1) > 0.3 && hit.isNetKillWindow ? 'net_kill'
       : advanced && hit.isDiveSaveWindow ? 'dive_save' : null;
     const earlyAttack = training ? hit.isPerfectWindow : (hit.isPerfectWindow || hit.isParryWindow) && plan.perfect;
     if (!hit.canHit || (elapsed < plan.delay && !earlyAttack && !special && !(rush && hit.timingTag === 'sweet'))) {
@@ -294,7 +312,7 @@ export function createDoublesAIController(difficultyId = 'club', options = {}) {
     if (Math.hypot(player.x - teammate.x, player.z - teammate.z) < 0.95) {
       x = Math.max(-2.5, Math.min(2.5, teammate.x + (r.left === player ? -1.2 : 1.2)));
     }
-    return approach(player, { x, z }, AI_PRESETS[singles.getDifficulty()].moveSpeedScale, dt);
+    return approach(player, { x, z }, (options.ally ? ORIGINAL_PRESETS : AI_PRESETS)[singles.getDifficulty()].moveSpeedScale, dt);
   }
   return { ...singles, update, setOptions, setTacticMode: mode => setOptions({ tacticMode: mode }) };
 }

@@ -484,7 +484,7 @@ export function evaluateHitWindow(player, shuttle, matchState, strictTiming = fa
   const canHit = serving || reachable || isDiveSaveWindow;
   const descending = canHit && incoming && vel.y <= 0;
   const isParryWindow = descending && !isDiveSaveWindow && shuttle.shotType === 'smash' && pos.y <= 1.25;
-  const isPerfectWindow = descending && pos.y >= 2.1 && dx <= 1.15 && dz <= 1.1;
+  const isPerfectWindow = descending && pos.y >= (strictTiming ? 2.02 : 2.1) && dx <= 1.15 && dz <= 1.1;
   const targetY = isParryWindow ? 0.8 : 2.5;
   const timingScore = canHit ? clamp(1 - distance * 0.18 - Math.abs(pos.y - targetY) * 0.24, 0, 1) : 0;
   const recommendedShot = serving ? 'serve' : isParryWindow ? 'drive' : isPerfectWindow ? 'smash'
@@ -494,9 +494,11 @@ export function evaluateHitWindow(player, shuttle, matchState, strictTiming = fa
     : timingScore >= 0.65 ? 'good' : 'late';
   const front = (player.z - pos.z) * sideSign(player.side);
   const radius = player.sweetSpotScale || 1;
-  const late = pos.y < (isParryWindow ? 0.45 : 1.25) || front < -0.42 * radius;
-  const early = vel.y > 0 || pos.y > 2.75 + 0.5 * (radius - 1) || front > 0.9 * radius;
-  const edge = dx > 0.92 * radius;
+  // strictTiming 用于玩家手动挥拍及其界面提示。
+  const margin = strictTiming ? 0.08 : 0;
+  const late = pos.y < (isParryWindow ? 0.45 : 1.25 - margin) || front < -(0.42 + margin) * radius;
+  const early = vel.y > 0 || pos.y > 2.75 + margin + 0.5 * (radius - 1) || front > (0.9 + margin) * radius;
+  const edge = dx > (0.92 + margin) * radius;
   const timingTag = !canHit ? 'whiff' : serving ? 'sweet' : late ? 'late'
     : early || edge ? 'early' : 'sweet';
   const timingQuality = !canHit ? 0 : serving ? 1 : clamp(timingScore * radius * (timingTag === 'sweet' ? 1 : 0.7), 0, 1);
@@ -518,6 +520,7 @@ export function attemptSwing(shuttle, player, shotType, aimX = 0, nowMs = 0, mat
   const result = executeHit(shuttle, player, shotType, aimX, nowMs, matchState, {
     ...options, strictTiming: true,
   });
+  if (!result.ok) player.swingCooldown *= 0.255 / 0.31;
   player.lastSwingResult = result.ok ? { ...result, hit: true, swung: true, whiff: false }
     : { hit: false, swung: true, whiff: true, reason: 'whiff', timingTag: 'whiff', shotType };
   return player.lastSwingResult;
@@ -560,7 +563,9 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
   const score = isServe ? 1 : Math.min(dive ? 0.5 : 1, computePositioningScore(player, shuttle, hit));
   const timingTag = isServe ? 'sweet' : hit.timingTag;
   const underhit = timingTag === 'early' || timingTag === 'late';
-  const opportunityBall = !isServe && (underhit || score < 0.45);
+  const pressure = Math.max(0, (shuttle.receiveDifficulty ?? 0.5) - 0.7);
+  const weakClear = options.aiOpponent && shotType === 'clear' && pressure > 0 && rng() < pressure * 1.2;
+  const opportunityBall = !isServe && (underhit || score < 0.45 || weakClear);
   const receiveDifficulty = isServe ? 0.5 : opportunityBall ? 0.1 + 0.28 * score
     : burst ? 0.98 : clamp(0.12 + 0.8 * score + (['drive', 'smash'].includes(shotType) ? 0.06 : 0), 0, 0.98);
   const position = { timingTag, timingQuality: hit.timingQuality, underhit, opportunityBall, receiveDifficulty,
@@ -581,10 +586,9 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
   const protectedHit = (options.quality ?? (burst ? 1 : quality)) >= 0.65 && !exhausted;
   const risky = !protectedHit && (contact < 0.45 || (exhausted && contact < 0.62) || desperate);
   const frameRisk = 0.12 + (1 - contact) * 0.3 + (exhausted ? 0.18 : 0);
-  const pressure = Math.max(0, (shuttle.receiveDifficulty ?? 0.5) - 0.7);
   const timingRisk = strict && underhit && options.enableRealism !== false;
   const isFrameShot = !isServe && (options.forceFrameShot ?? (coupled || timingRisk
-    ? rng() < pressure * deviation * 0.6 + deviation ** 2.5 * (0.42 + frameRisk * 0.5) * (dive ? 0.32 : 1)
+    ? rng() < pressure * deviation * (options.aiOpponent ? 0.85 : 0.6) + deviation ** 2.5 * (0.42 + frameRisk * 0.5) * (dive ? 0.32 : 1)
     : options.enableRealism !== false && risky && rng() < frameRisk));
   const sweetspotScore = coupled && shuttle.vel.y <= 0
     ? clamp(hit.sweetspotScore + 0.13 * score ** 2 - 0.12 * deviation ** 2, 0, 1) : hit.sweetspotScore;
