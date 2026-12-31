@@ -1855,7 +1855,35 @@ export default {
       }
 
       if (url.pathname === '/admin' || url.pathname === '/admin/') {
-        return env.ASSETS.fetch(new Request(new URL('/admin.html', url), request));
+        let res = await env.ASSETS.fetch(new Request(new URL('/admin', url), request));
+        if (res.status === 404) {
+          res = await env.ASSETS.fetch(new Request(new URL('/admin.html', url), request));
+        }
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get('Location');
+          if (loc) {
+            let target = null;
+            try {
+              target = new URL(loc, url);
+            } catch {
+              // Ignore malformed Location header.
+            }
+            if (target && (target.pathname === '/admin' || target.pathname === '/admin/'
+              || target.pathname === '/admin.html')) {
+              res = await env.ASSETS.fetch(new Request(target, request));
+            }
+          }
+        }
+        const headers = new Headers(res.headers);
+        headers.set('Content-Type', 'text/html; charset=utf-8');
+        if (res.status >= 200 && res.status < 300) {
+          return new Response(res.body, { status: 200, headers });
+        }
+        headers.delete('Location');
+        return new Response(res.body, {
+          status: res.status >= 300 && res.status < 400 ? 404 : res.status,
+          headers,
+        });
       }
 
       const response = await env.ASSETS.fetch(request);
