@@ -201,6 +201,7 @@ test('双向七种球路、完美重杀和弹反均过网落在单打区，预�
     assert.ok(result.landed && result.crossedNet && !result.hitNet
       && isInBounds(s.pos.x, s.pos.z, side), JSON.stringify({ type, quality, x, y, z, sign, aim, result }));
     assert.ok(prediction.inBounds && prediction.crossesNet && prediction.side === side);
+    if (type === 'clear') assert.ok(Math.abs(s.pos.z) >= 5.6 && Math.abs(s.pos.z) <= COURT.HALF_LENGTH);
     close(s.pos.x, aim * (COURT.HALF_SINGLES_WIDTH - 0.12), 0.004);
     maxError = Math.max(maxError, Math.hypot(prediction.x - s.pos.x, prediction.z - s.pos.z));
     count++;
@@ -1434,4 +1435,31 @@ test('手动挥拍下降到 2.04 米仍可完美扣杀，电脑窗口不变', ()
   const p = createPlayerState('near'), s = incomingAt(p, 2.04);
   assert.equal(evaluateHitWindow(p, s).isPerfectWindow, false);
   assert.equal(evaluateHitWindow(p, s, null, true).isPerfectWindow, true);
+});
+
+test('两侧高远球补偿磨损阻力，精准站位压底线，失位、晚拍或力竭回短', () => {
+  for (const sign of [-1, 1])
+  for (const z of [0.5, 3, 6])
+  for (const durability of [100, 12]) {
+    function play(dx, y = 2, stamina = 1) {
+      const p = createPlayerState(sign === 1 ? 'near' : 'far');
+      Object.assign(p, { x: 0, z: sign * (z + 0.32), powerScale: 0.94, stamina });
+      const s = incomingAt(p, y);
+      s.durability = durability;
+      s.pos.x = sign * dx;
+      s.pos.z = sign * z;
+      const hit = executeHit(s, p, 'clear', 0.6, 0, null, { enableRealism: true, rng: () => 0.5 });
+      const result = stepShuttle(s, 8);
+      assert.ok(hit.ok && result.landed && result.crossedNet && !result.hitNet);
+      return -sign * s.pos.z;
+    }
+    const accurate = play(0.42);
+    for (const depth of [accurate, play(-0.55), play(0.42, 2.5)]) {
+      assert.ok(depth >= 5.6 && depth <= COURT.HALF_LENGTH);
+    }
+    assert.ok(accurate > play(0.85));
+    for (const depth of [play(1.2), play(0.42, 1), play(0.42, 2, 0.08)]) {
+      assert.ok(depth > 0 && depth < 5);
+    }
+  }
 });

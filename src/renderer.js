@@ -667,6 +667,7 @@ export function createRenderer(canvas) {
     height: 844,
     aspect: 390 / 844,
     mode: 'portrait',
+    courtLift: 0,
     cameraMode: 'behind',
     fov: 51,
     zoomDegrees: 0,
@@ -909,7 +910,10 @@ export function createRenderer(canvas) {
     for (let i = 0; i < 8; i++) {
       corner.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z)
         .applyMatrix4(camera.matrixWorldInverse);
-      const extent = Math.max(Math.abs(corner.x) / camState.aspect, Math.abs(corner.y));
+      // Keep the upper HUD and lower touch controls outside the playable frame.
+      // The shifted center is at 40% height. Allow 28.5% above and 25% below.
+      const vertical = camState.courtLift ? (corner.y > 0 ? 0.57 : 0.5) : 1;
+      const extent = Math.max(Math.abs(corner.x) / camState.aspect, Math.abs(corner.y) / vertical);
       limit = Math.max(limit, extent / -corner.z);
     }
     return limit;
@@ -963,6 +967,9 @@ export function createRenderer(canvas) {
     camState.height = h;
     camState.aspect = w / h;
     camState.mode = camState.aspect < 0.85 ? 'portrait' : 'landscape';
+    camState.courtLift = w < h ? 0.10 * h : 0;
+    if (camState.courtLift) camera.setViewOffset(w, h, 0, camState.courtLift, w, h);
+    else camera.clearViewOffset();
     if (camState.mode === 'portrait') camState.trackX = 0;
     const profile = matchCameraProfile();
     if (transition) {

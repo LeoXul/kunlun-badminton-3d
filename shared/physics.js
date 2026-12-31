@@ -299,7 +299,7 @@ export function predictLandingPoint(shuttle, maxTime = 8) {
 // 同一距离下该值越小，允许重力造成的下沉越少，球速越快。
 // powerWeight 把力量加成换算为落点深度变化，低弧度重杀对深度更敏感。
 const trajectories = {
-  clear:   { depth: 6.12, rise: 9.2, net: 2.6, powerWeight: 0.45 },
+  clear:   { depth: 6.12, rise: 9.2, net: 2.6, maxRise: 15 },
   net:     { depth: 1.32, rise: 0.65, net: 1.65 },
   feint:   { depth: 2.65, rise: 2.1, net: 1.78 },
   drop:    { depth: 1.32, rise: 2.35, net: 1.73 },
@@ -314,15 +314,15 @@ const trajectories = {
 };
 
 // 在球路所在的竖直平面上用同一积分器试射，比较落地和到达目标的先后。
-function reaches(distance, height, slope, horizontalSpeed) {
+function reaches(distance, height, slope, horizontalSpeed, wear = 0) {
   const p = { x: 0, y: height, z: 0 };
-  const v = { x: horizontalSpeed, y: horizontalSpeed * slope, z: 0 };
-  while (p.y > 0 && p.x < distance) {
-    const x = p.x, y = p.y;
-    integrate(p, v);
-    if (p.y <= 0) return x + (p.x - x) * y / (y - p.y) >= distance;
+  const v = { x: 0, y: horizontalSpeed * slope, z: horizontalSpeed };
+  while (p.y > 0 && p.z < distance) {
+    const z = p.z, y = p.y;
+    integrate(p, v, wear);
+    if (p.y <= 0) return z + (p.z - z) * y / (y - p.y) >= distance;
   }
-  return p.x >= distance;
+  return p.z >= distance;
 }
 
 // 沿出球切线估算指定初速下的重力下沉，计入二次阻力。
@@ -392,7 +392,8 @@ export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, q
   const net = drive ? profile.net : Math.min(Math.max(1.60, profile.net - (control - 1) * (type === 'net' ? 0.35 : 1)), 1.64 + Math.max(0, fromNet + y - 1.85) * 0.45);
   const dx = targetX - originPos.x;
   const maxRise = profile.maxRise ?? 10;
-  let baseDepth = y < net ? Math.min(profile.depth, maxRise * fromNet / (net - y)) : profile.depth;
+  const netDepthLimit = y < net ? maxRise * fromNet / (net - y) : Infinity;
+  let baseDepth = Math.min(profile.depth, netDepthLimit);
   // 高点击球时贴网切线可能提前触地，预留重力下沉量。
   if (drive && y > net) baseDepth = Math.min(baseDepth, 0.88 * fromNet * net / (y - net));
   if (drive && !outError) {
@@ -417,27 +418,41 @@ export function computeShotVelocity(hitterSide, originPos, shotType, aimX = 0, q
     const sag = estimateSag(length, profile.speed) * 2 / 3;
     baseDepth = clamp(tangentDepth * (1 - sag / net), 0.01, profile.depth);
   }
+  const clear = type === 'clear';
+  if (clear) {
+    // 反手、站位和力量先作用于落点，避免求解后再减速使长距离球过短。
+    const miss = Math.max(
+      clamp(((deviation ?? 0) - 0.55) / 0.35, 0, 1),
+      clamp((0.45 - timing) / 0.35, 0, 1),
+      clamp((0.2 - (player?.stamina ?? 1)) / 0.15, 0, 1));
+    const handPenalty = backhand ? 0.22 * (1 - skill * (player.backhandScale ?? 1)) + 0.06 : 0;
+    const deep = clamp(profile.depth + (power - 1) * 2 + (sweet ? 0.12 : 0)
+      + 0.14 - 0.6 * (deviation ?? 0.25) - handPenalty, 5.8, 6.43);
+    baseDepth = Math.min(netDepthLimit, options.softReturn ? 3.35 : deep - 2.6 * miss);
+  }
   const depth = outError === 'long'
     ? COURT.HALF_LENGTH + 0.2 + (options.rng ?? Math.random)() * 0.5
-    : Math.min(COURT.HALF_LENGTH - 0.27, baseDepth * depthScale / control);
+    : clear ? baseDepth : Math.min(COURT.HALF_LENGTH - 0.27, baseDepth * depthScale / control);
   const dz = -sideSign(hitterSide) * depth - originPos.z;
   const distance = Math.hypot(dx, dz);
   // 用水平阻力估算重力下沉量的上界比例。令 s 为水平距离，
   // d²y/ds² = -g / v_horizontal²，纯水平阻力时下沉量正比于 exp(2ks)-1-2ks。
   // 竖直速度会进一步增加后段减速，实际过网点相对切线下沉得更少。
   const f = fromNet / (fromNet + depth);
-  const u = 2 * PHYSICS.DRAG_K * distance;
+  const wear = clear ? options.shuttleWear ?? 0 : 0;
+  const u = 2 * PHYSICS.DRAG_K * (1 + 0.24 * wear) * distance;
   const sagFraction = (Math.expm1(u * f) - u * f) / (Math.expm1(u) - u);
   const requiredRise = (net - y * (1 - f)) / (f - sagFraction);
   const rise = profile.speed ? estimateSag(Math.hypot(distance, y), profile.speed) : profile.rise / control;
   const slope = (Math.max(rise, requiredRise) - y) / distance;
   let low = 0, high = 32;
-  while (high < 512 && !reaches(distance, y, slope, high)) high *= 2;
+  while (high < (clear ? 4096 : 512) && !reaches(distance, y, slope, high, wear)) high *= 2;
   for (let i = 0; i < 18; i++) {
     const mid = (low + high) / 2;
-    if (reaches(distance, y, slope, mid)) high = mid;
+    if (reaches(distance, y, slope, mid, wear)) high = mid;
     else low = mid;
   }
+  if (clear) return { vx: high * dx / distance, vy: high * slope, vz: high * dz / distance, outError };
   const handScale = !drive && backhand && !outError ? clamp(0.87 + 0.08 * skill * (player.backhandScale ?? 1), 0.87, 0.95) : 1;
   // 反手减速增加过网前的下沉量，网前球补足垂直分量，避免系统性撞网。
   const lift = type === 'net' ? Math.max(rise, requiredRise) * sagFraction * (1 / handScale ** 2 - 1) / fromNet : 0;
@@ -599,8 +614,11 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
   else if ((strict && score >= 0.78 && !isServe) || (burst && shotType !== 'burst')) {
     aimX = (Math.sign(aimX) || -Math.sign(shuttle.pos.x) || 1) * (0.8 + 0.2 * Math.min(1, Math.abs(aimX)));
   }
+  const wear = burst || shotType === 'smash' ? 13 : shotType === 'drive' ? 6 : 4;
+  const durability = Math.max(0, (shuttle.durability ?? 100) - wear - (isFrameShot ? 8 : 0));
   let { vx, vy, vz, outError } = computeShotVelocity(player.side, shuttle.pos, shotType, aimX, quality, player, {
     burst, powerMult, diagonalServe: isServe, serveType: options.serveType ?? matchState?.serveType, timingGrade, timingScore: contact, rng,
+    softReturn, shuttleWear: clamp((35 - durability) / 35, 0, 1),
     positionDeviation: coupled || timingRisk ? deviation : undefined,
     enableOutRisk: !isFrameShot && (options.enableOutRisk ?? (coupled || timingRisk)),
   });
@@ -610,7 +628,7 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
     vy *= boost;
     vz *= boost;
   }
-  if (softReturn && !outError) {
+  if (softReturn && !outError && shotType !== 'clear') {
     // 固定减速后的总速，在低弧支上寻找落在中路半场的仰角。
     const speed = Math.hypot(vx, vy, vz) * (0.64 + 0.14 * hit.timingQuality);
     const { x, y, z } = shuttle.pos;
@@ -628,7 +646,7 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
     vx = speed * Math.cos(high) * dx / distance;
     vz = speed * Math.cos(high) * dz / distance;
     vy = speed * Math.sin(high);
-  } else if (coupled && shotType !== 'drive' && !burst) {
+  } else if (coupled && shotType !== 'clear' && shotType !== 'drive' && !burst) {
     const scale = dive ? 0.78 + 0.09 * skill + 0.06 * player.stamina
       : 1.03 - 0.28 * deviation ** 1.5;
     vx *= scale;
@@ -643,8 +661,6 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
     vy = speed * Math.sin(pitch);
     vz = speed * Math.cos(pitch) * Math.cos(yaw);
   }
-  const wear = burst || shotType === 'smash' ? 13 : shotType === 'drive' ? 6 : 4;
-  const durability = Math.max(0, (shuttle.durability ?? 100) - wear - (isFrameShot ? 8 : 0));
   const strokeHand = detectStrokeHand(player, shuttle.pos);
   const isFeint = shotType === 'feint';
   const feintDeception = isFeint

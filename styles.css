@@ -3898,3 +3898,39 @@ body .touch-layer.controls-left-handed .shot-btn[data-shot="smash"] {
 .touch-layer .shot-btn[data-shot="feint"]:disabled {
   background: linear-gradient(to top, #485163 var(--remaining), #105364 var(--remaining));
 }
+
+/* 竖屏拇指区：扇形占宽不超过 57%，高度不超过 33%。 */
+@media (orientation: portrait) {
+  body:is(.is-touch, .is-wide-portrait) #hud-tactic-strip {
+    top: calc(var(--safe-top) + 76px);
+  }
+  body:is(.is-touch, .is-wide-portrait) .touch-layer {
+    --fan-unit: min(.28vw, .15dvh, 1.85px);
+    --joy-size: min(34vw, 21dvh, 288px);
+    --joy-edge: min(6vw, 56px);
+  }
+  body:is(.is-touch, .is-wide-portrait) .touch-layer .joy-base {
+    width: var(--joy-size);
+    height: var(--joy-size);
+    left: var(--joy-edge);
+    bottom: calc(var(--safe-bottom) + min(5dvh, 64px));
+  }
+  body:is(.is-touch, .is-wide-portrait) .touch-layer.controls-left-handed .joy-base {
+    left: auto;
+    right: var(--joy-edge);
+  }
+  body:is(.is-touch, .is-wide-portrait) .touch-layer .joy-base::after { inset: 41%; }
+  body:is(.is-touch, .is-wide-portrait) .touch-layer .joy-knob {
+    width: 44%;
+    height: 44%;
+    margin: -22% 0 0 -22%;
+  }
+  body:is(.is-touch, .is-wide-portrait) .touch-layer .move-zone { width: 54%; }
+  body:is(.is-touch, .is-wide-portrait) .touch-layer .swipe-zone { width: 46%; }
+  body:is(.is-touch, .is-wide-portrait) .onehand-zone { top: 47%; }
+}
+@media (orientation: portrait) and (min-width: 769px) {
+  body.is-wide-portrait #chat-drawer {
+    top: calc((var(--safe-top) + 116px) * var(--hud-scale));
+  }
+}

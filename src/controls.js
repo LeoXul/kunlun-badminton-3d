@@ -235,10 +235,22 @@ export function createControls({
       joyOriginX = e.clientX;
       joyOriginY = e.clientY;
       joyRadius = Math.max(46, size * 0.38);
+      let minX = 8;
+      let maxX = window.innerWidth - size - 8;
+      let minY = 56;
+      let maxY = window.innerHeight - size - 8;
+      if (window.innerWidth < window.innerHeight) {
+        // Keep the floating base in the thumb area, clear of the fan and chat.
+        const fan = buttons.get('net').getBoundingClientRect();
+        if (config.handedness === 'left') minX = fan.right + 8;
+        else maxX = fan.left - size - 8;
+        minY = buttons.get('drop').getBoundingClientRect().top;
+        maxY = buttons.get('drive').getBoundingClientRect().bottom - size;
+      }
       joyBase.classList.add('is-floating');
       joyBase.style.right = joyBase.style.bottom = 'auto';
-      joyBase.style.left = `${Math.max(8, Math.min(window.innerWidth - size - 8, e.clientX - size / 2))}px`;
-      joyBase.style.top = `${Math.max(56, Math.min(window.innerHeight - size - 8, e.clientY - size / 2))}px`;
+      joyBase.style.left = `${Math.max(minX, Math.min(maxX, e.clientX - size / 2))}px`;
+      joyBase.style.top = `${Math.max(minY, Math.min(maxY, e.clientY - size / 2))}px`;
     }
     joyBase.classList.add('is-active');
   }
