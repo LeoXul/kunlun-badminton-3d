@@ -1,6 +1,10 @@
 import {
   COURT,
   PHYSICS,
+  GAME_SPEED_DEFAULT,
+  GAME_SPEED_OPTIONS,
+  normalizeGameSpeed,
+  getFlightRate,
   SHOT_TYPES,
   createShuttleState, replaceShuttle,
   createPlayerState,
@@ -42,7 +46,26 @@ const TUTORIAL_STEPS = [
 ];
 const TUTORIAL_STEP_MS = 5000;
 
+const WELCOME_AUTH_KEY = 'kunlun_blade_welcome_auth_seen_v1';
+
+function hasSeenWelcomeAuth() {
+  try {
+    return localStorage.getItem(WELCOME_AUTH_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
+
+function markWelcomeAuthSeen() {
+  try {
+    localStorage.setItem(WELCOME_AUTH_KEY, '1');
+  } catch {
+    // 无痕或禁用存储时静默忽略
+  }
+}
+
 let settings = loadSettings();
+let roomGameSpeed = normalizeGameSpeed(settings.gameSpeed);
 const danmaku = createDanmakuSystem(document.getElementById('danmaku-layer'), { enabled: settings.danmakuEnabled });
 let easterEggState = createEasterEggState();
 let lastCrowdMs = -Infinity;
@@ -92,9 +115,17 @@ const ui = createUI({
   },
   async onAuthSubmit({ mode, name, password }) {
     const result = await (mode === 'register' ? auth.register(name, password) : auth.login(name, password));
-    if (result.ok) syncAccount();
+    if (result.ok) {
+      markWelcomeAuthSeen();
+      syncAccount();
+    }
     return result;
   },
+  onAuthDismiss(wasWelcome) {
+    if (wasWelcome) markWelcomeAuthSeen();
+  },
+  onGameSpeedChange: (speed) => setGameSpeed(speed, { toast: true }),
+  onCycleGameSpeed: () => cycleGameSpeed(),
   onAuthLogout() {
     auth.logout();
     ui.lobby.clearPrivate();
@@ -428,8 +459,62 @@ function renderProfile() {
   ui.setLoadoutUI?.(profile.characterId, profile.racketId, profile.teammateId);
 }
 
+function getActiveGameSpeed() {
+  return isNetworkMatch() ? roomGameSpeed : normalizeGameSpeed(settings.gameSpeed);
+}
+
+function isSpeedLocked() {
+  return mode === 'spectator' || (mode === 'online' && myRole !== 'p1');
+}
+
+function syncGameSpeedUI() {
+  const speed = getActiveGameSpeed();
+  matchState.gameSpeed = speed;
+  const locked = isSpeedLocked();
+  const note = mode === 'spectator'
+    ? `观战模式：速率由房主同步（当前 ${speed.toFixed(1)}x）`
+    : locked
+      ? `联机对局：由房主控制速率（当前 ${speed.toFixed(1)}x）`
+      : mode === 'online'
+        ? '房主调整后将实时同步给全房间'
+        : '';
+  ui.updateGameSpeed?.(speed, { locked, note, isOnline: isNetworkMatch(), isHost: mode === 'online' && myRole === 'p1' });
+}
+
+function setGameSpeed(nextSpeed, { toast = true } = {}) {
+  const normalized = normalizeGameSpeed(nextSpeed);
+  if (isSpeedLocked()) {
+    if (toast) ui.showSpeedToast?.(`联机由房主控制速率（当前 ${roomGameSpeed.toFixed(1)}x）`);
+    return roomGameSpeed;
+  }
+  settings = saveSettings({ gameSpeed: normalized });
+  if (mode === 'online' && myRole === 'p1') {
+    roomGameSpeed = normalized;
+    netClient?.setGameSpeed?.(normalized);
+  } else if (!isNetworkMatch()) {
+    roomGameSpeed = normalized;
+  }
+  syncGameSpeedUI();
+  if (toast) ui.showSpeedToast?.(`对局速率：${normalized.toFixed(1)}x`);
+  return normalized;
+}
+
+function cycleGameSpeed() {
+  if (isSpeedLocked()) {
+    return setGameSpeed(roomGameSpeed, { toast: true });
+  }
+  const current = getActiveGameSpeed();
+  const idx = GAME_SPEED_OPTIONS.indexOf(current);
+  const next = GAME_SPEED_OPTIONS[(idx + 1) % GAME_SPEED_OPTIONS.length];
+  return setGameSpeed(next, { toast: true });
+}
+
 function roomOptions() {
-  return { nickname, matchFormat, characterId: profile.characterId, partnerCharacterId: profile.teammateId };
+  return {
+    nickname, matchFormat,
+    gameSpeed: normalizeGameSpeed(settings.gameSpeed),
+    characterId: profile.characterId, partnerCharacterId: profile.teammateId
+  };
 }
 
 function occupied(player) {
@@ -701,6 +786,7 @@ function updateSpectators(count) {
 function startSpectating(info) {
   roomId = info.roomId || roomId;
   myRole = 'spectator';
+  roomGameSpeed = normalizeGameSpeed(info.gameSpeed);
   spectatorNearName = info.nearName || info.p1Name || spectatorNearName || '近场选手';
   const rival = info.farName || info.p2Name || (mode === 'spectator' ? farName : '远场选手');
   startMatch({ mode: 'spectator', farName: rival, info });
@@ -777,8 +863,10 @@ function ensureNet() {
       reconnecting = false;
       peerReconnecting = !!msg.peerReconnecting;
       myRole = msg.role || myRole;
+      if (msg.gameSpeed != null) roomGameSpeed = normalizeGameSpeed(msg.gameSpeed);
       updateSpectators(msg.spectatorCount ?? spectatorCount);
       applyAuthoritativeScore(msg, true);
+      syncGameSpeedUI();
       updateNetworkPause();
       if (!peerReconnecting) ui.announce?.('连接已恢复，继续比赛', 'serve');
       else ui.setReconnectBanner?.('等待对手重新连接…');
@@ -802,6 +890,13 @@ function ensureNet() {
     },
     onSpectateJoined: startSpectating,
     onSpectatorCount: updateSpectators,
+    onRoomSpeed: (msg) => {
+      roomGameSpeed = normalizeGameSpeed(msg?.gameSpeed);
+      syncGameSpeedUI();
+      if (mode !== 'idle' && myRole !== 'p1') {
+        ui.showSpeedToast?.(`对局速率：${roomGameSpeed.toFixed(1)}x（房主已同步）`);
+      }
+    },
     onRematchRequested: () => {
       if (mode === 'online') ui.setRematchHint?.('对手已准备再来一局，点击即可开赛！');
     },
@@ -810,6 +905,8 @@ function ensureNet() {
         ? data
         : (data && (data.roomId || data.code || data.id)) || '';
       roomId = String(code).toUpperCase();
+      if (data?.gameSpeed != null) roomGameSpeed = normalizeGameSpeed(data.gameSpeed);
+      syncGameSpeedUI();
       ui.showWaiting({
         roomId,
         inviteUrl: roomId ? buildRoomInviteUrl(roomId) : '',
@@ -823,6 +920,7 @@ function ensureNet() {
       const info = data && typeof data === 'object' ? data : {};
       if (info.roomId) roomId = String(info.roomId).toUpperCase();
       if (info.role) myRole = info.role;
+      if (info.gameSpeed != null) roomGameSpeed = normalizeGameSpeed(info.gameSpeed);
       spectatorCount = info.spectatorCount ?? spectatorCount;
       const rival = info.players?.find(p => p.side === 'far')?.name || info.opponentName || info.rivalName || info.peerName || '线上对手';
       startMatch({ mode: 'online', info, difficulty: 'club', farName: rival, resetScore: true });
@@ -1281,7 +1379,7 @@ function applyAuthoritativeScore(data, initial = false) {
       applyRemoteHit(data.currentHit, striker);
       // A late entrant catches up without submitting an extra point claim.
       if (shuttle.inFlight && Number.isFinite(data.flightAgeMs)) {
-        stepShuttle(shuttle, flightSeconds(clamp(data.flightAgeMs / 1000, 0, 8)));
+        stepShuttle(shuttle, flightSeconds(clamp(data.flightAgeMs / 1000, 0, 8), getActiveGameSpeed()));
       }
     }
   }
@@ -1434,8 +1532,9 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   difficulty = normalizeDifficulty(diff);
   farName = rival;
   const format = isNetworkMatch() ? info.matchFormat : mode === 'single' ? matchFormat : 'singles';
-  const base = resetScore ? createMatchState({ matchFormat: format }) : matchState;
+  const base = resetScore ? createMatchState({ matchFormat: format, gameSpeed: getActiveGameSpeed() }) : matchState;
   matchState = base;
+  matchState.gameSpeed = getActiveGameSpeed();
   nearPlayer = createPlayerState('near');
   farPlayer = createPlayerState('far');
   shuttle = createShuttleState();
@@ -1476,6 +1575,7 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
     farName, isOnline: isNetworkMatch() });
   checkDuel();
   syncTactics();
+  syncGameSpeedUI();
   ui.updateShuttleDurability?.(shuttle.durability, shuttle.frayed);
   if (isNetworkMatch()) updatePing(netClient.getPingMs?.());
   if (mode === 'spectator') ui.updateBars?.(nearPlayer.stamina, nearPlayer.energy, '', farPlayer.stamina);
@@ -1656,6 +1756,7 @@ function backHome() {
   myRole = 'p1';
   resetInterpolation();
   mode = 'idle';
+  roomGameSpeed = normalizeGameSpeed(settings.gameSpeed);
   updateSpectators(0);
   ui.setReconnectBanner?.('');
   ui.setRematchHint?.('');
@@ -1667,6 +1768,7 @@ function backHome() {
   slowMoStart = -Infinity;
   controls.setVisible(false);
   ui.showHome();
+  syncGameSpeedUI();
   syncBroadcastHud();
 }
 
@@ -1900,6 +2002,7 @@ function applySettings(previous) {
     audio.setBgmEnabled?.(settings.bgmEnabled !== false);
     ui.setBgmEnabled?.(settings.bgmEnabled !== false);
   }
+  syncGameSpeedUI();
 }
 
 function updateSettings(patch) {
@@ -2026,7 +2129,7 @@ function stepSimulation(dt, now) {
   const move = controls.getMoveVector();
   let { x: moveX, z: moveZ } = move;
   if (settings.softAssist && matchState.phase === 'rally') {
-    ({ moveX, moveZ } = applySoftMoveAssist(nearPlayer, move.x, move.z, shuttle, landing));
+    ({ moveX, moveZ } = applySoftMoveAssist(nearPlayer, move.x, move.z, shuttle, landing, { gameSpeed: getActiveGameSpeed() }));
   }
   if (nearPlayer.staggerTimer > 0) {
     moveX *= 0.25;
@@ -2074,16 +2177,17 @@ function stepSimulation(dt, now) {
 
 function advanceShuttle(dt, now) {
   if (shuttle.inFlight) {
-    accumulator += flightSeconds(dt);
+    const rate = getFlightRate(getActiveGameSpeed());
+    accumulator += dt * rate;
     let substeps = 0;
-    while (accumulator >= PHYSICS.DT && substeps < 12) {
+    while (accumulator >= PHYSICS.DT && substeps < 16) {
       accumulator -= PHYSICS.DT;
       substeps++;
       // 在子步开始时采样，避免和同一时刻的击球帧重复。
       if (replayAccumulator >= 1 / REPLAY_FPS) pushReplayFrame();
       const step = stepShuttle(shuttle, PHYSICS.DT);
       if (!step) break;
-      const realDt = PHYSICS.DT / PHYSICS.FLIGHT_RATE;
+      const realDt = PHYSICS.DT / rate;
       replayTime += realDt;
       replayAccumulator += realDt;
       netVib *= Math.exp(-3.85 * realDt);
@@ -2231,6 +2335,8 @@ function getState() {
     isTouch: Boolean(document.body?.classList?.contains('is-touch')),
     cameraMode: renderer.getCameraMode?.() || settings.cameraMode || 'behind',
     courtTheme: renderer.getTheme?.() || settings.courtTheme || 'open',
+    gameSpeed: getActiveGameSpeed(),
+    localGameSpeed: normalizeGameSpeed(settings.gameSpeed),
     tournamentRound: tournamentRound?.index ?? null,
     trainingStreak,
     bestTrainingStreak,
@@ -2323,6 +2429,8 @@ window.__game = {
   startTraining,
   startDailyChallenge,
   getSettings: () => ({ ...settings }),
+  setGameSpeed,
+  cycleGameSpeed,
   setCameraMode: (mode) => setCameraMode(mode),
   cycleCameraMode: () => cycleCameraMode(),
   setTheme: (themeId) => setTheme(themeId),
@@ -2347,11 +2455,19 @@ window.__game = {
   getMatchStats
 };
 
+function maybeShowWelcomeAuth() {
+  if (mode !== 'idle' || joiningInvite || getSpectateFromUrl()) return;
+  if (auth.getState().loggedIn || hasSeenWelcomeAuth() || ui.isAuthModalOpen?.()) return;
+  ui.openAuthModal?.({ welcome: true, mode: 'register' });
+}
+
 ui.showHome();
+syncGameSpeedUI();
 ensureNet().startPresence();
 let sessionReady = auth.restoreSession().then(() => {
   sessionReady = null;
   syncAccount();
+  maybeShowWelcomeAuth();
 });
 const urlRoom = getRoomFromUrl();
 if (urlRoom) {

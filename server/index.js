@@ -5,11 +5,12 @@ import { createServer } from 'node:http';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
+import { createMatchState, normalizeGameSpeed, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const ROOM_CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
-const VERSION = '3.5';
+const VERSION = '3.5.1';
+const PRESENCE_TIMEOUT_MS = 25_000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const ADMIN_NAME_MAX = 24;
@@ -512,6 +513,7 @@ function matchOptions(msg) {
   return {
     matchFormat,
     teamMode: matchFormat === 'doubles' && msg?.teamMode === 'coop' ? 'coop' : 'versus',
+    gameSpeed: normalizeGameSpeed(msg?.gameSpeed),
     characterId: shortText(msg?.characterId),
     racketId: shortText(msg?.racketId),
     partnerCharacterId: shortText(msg?.partnerCharacterId),
@@ -594,31 +596,86 @@ function sendChatHistory(player, room) {
 }
 
 // Keep this protocol identical in the Node server and the Worker.
-function createPresence(players, queue, save = () => {}) {
+function accountHandle(playerId) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < playerId.length; i++) {
+    const ch = playerId.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ ch, 0x85ebca6b);
+  }
+  return 'u_' + (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
+function createPresence(players, queue, save = () => {}, options = {}) {
   const history = [];
-  const online = p => p.ws?.readyState === 1 && (p.presenceJoined || p.room || p.spectatingRoom);
+  const heartbeatTtlMs = Number.isFinite(options.heartbeatTtlMs) && options.heartbeatTtlMs > 0
+    ? options.heartbeatTtlMs : PRESENCE_TIMEOUT_MS;
+  const onPrune = typeof options.onPrune === 'function' ? options.onPrune : null;
+  const STATUS_RANK = { lobby: 0, waiting: 1, playing: 2 };
+  const statusOf = p => (p.room ?? p.spectatingRoom)?.started ? 'playing'
+    : p.room || p.spectatingRoom || queue.has(p) ? 'waiting' : 'lobby';
+  const online = (p, now = Date.now()) => Boolean(
+    p?.ws?.readyState === 1
+    && (now - (p.lastSeenAt ?? 0) <= heartbeatTtlMs)
+    && (p.presenceJoined || p.room || p.spectatingRoom),
+  );
   const clean = (value, limit) => typeof value === 'string'
     ? Array.from(value.trim()).slice(0, limit).join('') : '';
   const nameOf = p => clean(p.name, 16) || '球友';
 
-  function snapshot() {
-    const users = players().filter(online).map(p => ({
-      clientId: p.clientId, name: nameOf(p), loggedIn: Boolean(p.loggedIn),
-      status: (p.room ?? p.spectatingRoom)?.started ? 'playing'
-        : p.room || p.spectatingRoom || queue.has(p) ? 'waiting' : 'lobby',
-    }));
+  function prune(now) {
+    if (onPrune) onPrune(now);
+  }
+
+  function snapshot(now = Date.now(), skipPrune = false) {
+    if (!skipPrune) prune(now);
+    const active = players().filter(p => online(p, now));
+    const users = [];
+    const byPlayerId = new Map();
+    for (const p of active) {
+      const status = statusOf(p);
+      const entry = {
+        clientId: p.clientId, name: nameOf(p), loggedIn: Boolean(p.loggedIn), status,
+      };
+      if (p.loggedIn && p.playerId) {
+        entry.accountId = accountHandle(p.playerId);
+        const existing = byPlayerId.get(p.playerId);
+        if (!existing) {
+          byPlayerId.set(p.playerId, { entry, lastSeenAt: p.lastSeenAt ?? 0 });
+          users.push(entry);
+        } else {
+          if ((p.lastSeenAt ?? 0) >= existing.lastSeenAt) {
+            existing.entry.clientId = entry.clientId;
+            existing.entry.name = entry.name;
+            existing.lastSeenAt = p.lastSeenAt ?? 0;
+          }
+          if (STATUS_RANK[status] > STATUS_RANK[existing.entry.status]) {
+            existing.entry.status = status;
+          }
+        }
+      } else {
+        users.push(entry);
+      }
+    }
     return { onlineCount: users.length, users };
   }
 
-  function broadcast(type, fields) {
-    for (const p of players()) if (p.presenceJoined) send(p, type, fields);
+  function broadcast(type, fields, now = Date.now()) {
+    for (const p of players()) {
+      if (p?.presenceJoined && online(p, now)) send(p, type, fields);
+    }
   }
 
   function publish() {
-    broadcast('presence_state', snapshot());
+    const now = Date.now();
+    prune(now);
+    broadcast('presence_state', snapshot(now, true), now);
   }
 
   function handle(p, msg) {
+    const now = Date.now();
+    prune(now);
     if (msg.type === 'presence_hello' || msg.type === 'presence_update') {
       const hello = msg.type === 'presence_hello';
       if (hello) p.presenceJoined = true;
@@ -628,26 +685,40 @@ function createPresence(players, queue, save = () => {}) {
       if (hello || 'loggedIn' in msg) p.loggedIn = Boolean(msg.loggedIn);
       if (hello || 'playerId' in msg) p.playerId = clean(msg.playerId, 128);
       save(p);
-      const state = snapshot();
+      const state = snapshot(now, true);
       if (hello) {
-        send(p, 'presence_welcome', { clientId: p.clientId, ...state });
+        send(p, 'presence_welcome', {
+          clientId: p.clientId,
+          ...(p.loggedIn && p.playerId ? { accountId: accountHandle(p.playerId) } : {}),
+          ...state,
+        });
         send(p, 'lobby_chat_history', { messages: history });
       }
-      broadcast('presence_state', state);
+      broadcast('presence_state', state, now);
       return;
     }
 
-    const ts = Date.now();
+    const ts = now;
     if (ts - (p.lastSocialAt ?? 0) < 700) {
       return fail(p, 'RATE_LIMITED', '发言太快了，请稍后再试');
     }
     let text = clean(msg.text, 120);
-    let target, inviteRoomId;
+    let target, inviteRoomId, recipients;
     if (msg.type === 'dm_chat') {
       const id = typeof msg.toClientId === 'string' ? msg.toClientId.trim() : '';
       if (!id || id === p.clientId) return fail(p, 'INVALID_TARGET', '无效的私聊对象');
-      target = players().find(peer => peer.clientId === id && online(peer));
+      const active = players().filter(peer => online(peer, ts));
+      target = active.find(peer => peer.clientId === id);
+      if (!target && id.startsWith('u_')) {
+        target = active.find(peer => peer.loggedIn && peer.playerId && accountHandle(peer.playerId) === id);
+      }
       if (!target) return fail(p, 'TARGET_OFFLINE', '对方已离线');
+      if (target === p || (p.loggedIn && p.playerId && target.loggedIn && target.playerId === p.playerId)) {
+        return fail(p, 'INVALID_TARGET', '无效的私聊对象');
+      }
+      recipients = target.loggedIn && target.playerId
+        ? active.filter(peer => peer.loggedIn && peer.playerId === target.playerId)
+        : [target];
       const code = typeof msg.inviteRoomId === 'string' ? msg.inviteRoomId.trim().toUpperCase() : '';
       if (ROOM_CODE_RE.test(code)) {
         inviteRoomId = code;
@@ -662,10 +733,14 @@ function createPresence(players, queue, save = () => {}) {
       const message = {
         id, fromClientId: p.clientId, fromName: nameOf(p),
         toClientId: target.clientId, toName: nameOf(target), text, ts,
+        ...(p.loggedIn && p.playerId ? { fromAccountId: accountHandle(p.playerId) } : {}),
+        ...(target.loggedIn && target.playerId ? { toAccountId: accountHandle(target.playerId) } : {}),
         ...(inviteRoomId ? { inviteRoomId } : {}),
       };
       send(p, 'dm_chat', message);
-      send(target, 'dm_chat', message);
+      for (const peer of recipients) {
+        if (peer !== p) send(peer, 'dm_chat', message);
+      }
       return;
     }
     const message = {
@@ -674,7 +749,7 @@ function createPresence(players, queue, save = () => {}) {
     };
     history.push(message);
     if (history.length > 40) history.shift();
-    broadcast('lobby_chat', message);
+    broadcast('lobby_chat', message, ts);
   }
 
   return { handle, publish, snapshot };
@@ -694,7 +769,11 @@ function snapshot(room) {
   const { score, server, phase, winner } = room.match;
   const flight = isDoubles(room) && phase === 'rally' && room.currentHit
     ? { currentHit: room.currentHit, flightAgeMs: Date.now() - room.currentHit.serverTime } : {};
-  return { ...flight, roomId: room.id, rallyId: room.rallyId, score, server, phase, winner, matchOver: !!winner };
+  return {
+    ...flight, roomId: room.id, rallyId: room.rallyId,
+    gameSpeed: normalizeGameSpeed(room.gameSpeed),
+    score, server, phase, winner, matchOver: !!winner,
+  };
 }
 
 function playersList(room) {
@@ -748,7 +827,10 @@ function playerSnapshot(room, player) {
 }
 
 function beginMatch(room) {
-  room.match = isDoubles(room) ? createMatchState({ matchFormat: 'doubles' }) : createMatchState();
+  const gameSpeed = normalizeGameSpeed(room.gameSpeed);
+  room.match = isDoubles(room)
+    ? createMatchState({ matchFormat: 'doubles', gameSpeed })
+    : createMatchState({ gameSpeed });
   room.lastHitter = null;
   room.rematch.clear();
   room.started = true;
@@ -763,6 +845,7 @@ function broadcastRoomJoined(room, joiner) {
   const common = {
     ...(room.started ? snapshot(room) : {}),
     roomId: room.id, slot: joiner.slot, matchFormat: room.matchFormat,
+    gameSpeed: normalizeGameSpeed(room.gameSpeed),
     teamMode: room.teamMode, players, started: !!room.started,
     spectatorCount: room.spectators.size,
   };
@@ -883,9 +966,36 @@ export function createGameServer(options = {}) {
   if (!Number.isInteger(reconnectGraceMs) || reconnectGraceMs < 0 || reconnectGraceMs > 2147483647) {
     throw new RangeError('reconnectGraceMs 必须是有效的非负毫秒数');
   }
+  const presenceTimeoutMs = Number(options.presenceTimeoutMs ?? PRESENCE_TIMEOUT_MS);
+  if (!Number.isInteger(presenceTimeoutMs) || presenceTimeoutMs < 50 || presenceTimeoutMs > 2147483647) {
+    throw new RangeError('presenceTimeoutMs 必须是有效的毫秒数');
+  }
   const rooms = new Map();
   const queue = new Set();
   const getStats = () => ({ connections: wss.clients.size, rooms: rooms.size, waiting: queue.size });
+  let pruningStale = false;
+  function pruneStaleConnections(now = Date.now()) {
+    if (pruningStale) return false;
+    pruningStale = true;
+    let pruned = false;
+    try {
+      for (const ws of wss.clients) {
+        if (ws.player && now - (ws.player.lastSeenAt ?? 0) > presenceTimeoutMs) {
+          pruned = true;
+          ws.terminate();
+        }
+      }
+    } finally {
+      pruningStale = false;
+    }
+    return pruned;
+  }
+  const presence = createPresence(
+    () => Array.from(wss.clients, ws => ws.player).filter(Boolean),
+    queue,
+    () => {},
+    { heartbeatTtlMs: presenceTimeoutMs, onPrune: pruneStaleConnections },
+  );
   const getRoomInfo = () => {
     const list = [...rooms.values()].map(room => ({
       roomId: room.id,
@@ -899,10 +1009,9 @@ export function createGameServer(options = {}) {
       rooms: list,
       activeRoomsCount: list.filter(room => room.status === 'active').length,
       waitingRoomsCount: list.filter(room => room.status === 'waiting').length,
-      onlinePlayersCount: wss.clients.size,
+      onlinePlayersCount: presence.snapshot().onlineCount,
     };
   };
-  const presence = createPresence(() => Array.from(wss.clients, ws => ws.player), queue);
   const handleApi = createApiHandler(
     options.playersDbPath || process.env.PLAYERS_DB_PATH || join(ROOT, 'server', 'players_db.json'),
     getRoomInfo, presence,
@@ -922,6 +1031,11 @@ export function createGameServer(options = {}) {
     }
   }, 30000);
   heartbeat.unref();
+  const sweepIntervalMs = Math.min(10_000, Math.max(50, Math.floor(presenceTimeoutMs / 2)));
+  const presenceSweep = setInterval(() => {
+    pruneStaleConnections(Date.now());
+  }, sweepIntervalMs);
+  presenceSweep.unref();
 
   function seatPlayer(room, slot, player, options = {}) {
     room[slot] = player;
@@ -938,10 +1052,12 @@ export function createGameServer(options = {}) {
     do {
       id = Array.from({ length: 6 }, () => pick(ALPHABET)).join('');
     } while (rooms.has(id));
+    const gameSpeed = normalizeGameSpeed(options.gameSpeed);
     const room = {
       id, rallyId: 1, rematch: new Set(), spectators: new Set(), chatHistory: [],
       matchFormat: options.matchFormat === 'doubles' ? 'doubles' : 'singles',
       teamMode: options.matchFormat === 'doubles' && options.teamMode === 'coop' ? 'coop' : 'versus',
+      gameSpeed,
       started: false, disconnects: {}, createdAt: Date.now(),
     };
     rooms.set(id, room);
@@ -955,9 +1071,10 @@ export function createGameServer(options = {}) {
         sendChatHistory(p1, room);
         beginMatch(room);
       } else {
-        room.match = createMatchState({ matchFormat: 'doubles' });
+        room.match = createMatchState({ matchFormat: 'doubles', gameSpeed });
         send(p1, 'room_created', {
           roomId: id, role: 'p1', slot: 'p1', playerToken: p1.playerToken,
+          gameSpeed,
           ...doublesFields(room),
         });
       }
@@ -970,8 +1087,8 @@ export function createGameServer(options = {}) {
       sendChatHistory(p2, room);
     } else {
       // Spectators can request a snapshot before the second player arrives.
-      room.match = createMatchState();
-      send(p1, 'room_created', { roomId: id, role: 'p1', playerToken: p1.playerToken });
+      room.match = createMatchState({ gameSpeed });
+      send(p1, 'room_created', { roomId: id, role: 'p1', playerToken: p1.playerToken, gameSpeed });
     }
   }
 
@@ -1058,7 +1175,7 @@ export function createGameServer(options = {}) {
     seat.ws = connection.ws;
     seat.lastChatAt = connection.lastChatAt;
     // Presence belongs to the new socket, even when the room reuses a seat.
-    for (const key of ['clientId', 'presenceJoined', 'loggedIn', 'playerId', 'lastSocialAt']) {
+    for (const key of ['clientId', 'presenceJoined', 'loggedIn', 'playerId', 'lastSocialAt', 'lastSeenAt']) {
       seat[key] = connection[key];
     }
     seat.ws.player = seat;
@@ -1175,6 +1292,7 @@ export function createGameServer(options = {}) {
           send(player, 'room_joined', {
             roomId: target.id, role: slot, seat: slot, slot, playerToken: player.playerToken,
             waitingForHost: true, message: '房主正在返回，马上开局',
+            gameSpeed: normalizeGameSpeed(target.gameSpeed),
             format: target.matchFormat, ...doublesFields(target), started: false,
             spectatorCount: target.spectators.size,
           });
@@ -1190,6 +1308,19 @@ export function createGameServer(options = {}) {
       }
     }
     if (room?.spectators.has(player)) return fail(player, 'SPECTATOR_ONLY', '观战者不能操作对局');
+    if (msg.type === 'set_game_speed') {
+      if (!room) return fail(player, 'NO_ROOM', '当前不在房间内');
+      const seat = seatOf(room, player);
+      if (seat !== 'p1') return fail(player, 'HOST_ONLY', '仅房主可调整本局速率');
+      room.gameSpeed = normalizeGameSpeed(msg.gameSpeed);
+      if (room.match) room.match.gameSpeed = room.gameSpeed;
+      const payload = {
+        roomId: room.id, gameSpeed: room.gameSpeed, by: 'p1', serverTime: Date.now(),
+      };
+      sendPlayers(room, 'room_speed', payload);
+      sendSpectators(room, 'room_speed', payload);
+      return;
+    }
     if (!room?.started) return fail(player, 'NO_MATCH', '尚未开始对战');
     const slot = seatOf(room, player);
     const role = slot;
@@ -1262,9 +1393,15 @@ export function createGameServer(options = {}) {
   }
 
   wss.on('connection', ws => {
-    ws.player = { ws, clientId: 'c_' + randomUUID(), presenceJoined: false, lastChatAt: 0, room: null, timer: null };
+    ws.player = {
+      ws, clientId: 'c_' + randomUUID(), presenceJoined: false,
+      lastChatAt: 0, lastSeenAt: Date.now(), room: null, timer: null,
+    };
     ws.alive = true;
-    ws.on('pong', () => { ws.alive = true; });
+    ws.on('pong', () => {
+      ws.alive = true;
+      if (ws.player) ws.player.lastSeenAt = Date.now();
+    });
     ws.on('message', (data, binary) => {
       const player = ws.player;
       let msg;
@@ -1274,6 +1411,7 @@ export function createGameServer(options = {}) {
         return fail(player, 'BAD_MESSAGE', '无效 JSON');
       }
       if (typeof msg?.type !== 'string') return fail(player, 'BAD_MESSAGE', '缺少消息类型');
+      player.lastSeenAt = Date.now();
       if (presenceCommands.has(msg.type)) return presence.handle(player, msg);
       handle(player, msg);
       if (roomCommands.has(msg.type)) presence.publish();
@@ -1299,6 +1437,7 @@ export function createGameServer(options = {}) {
   function close() {
     if (!closing) {
       clearInterval(heartbeat);
+      clearInterval(presenceSweep);
       for (const player of queue) cancel(player);
       for (const room of rooms.values()) destroyRoom(room);
       for (const ws of wss.clients) ws.terminate();

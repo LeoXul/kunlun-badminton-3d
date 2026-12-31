@@ -204,6 +204,7 @@ async function scenarioMobile390(origin) {
   try {
     const context = await browser.newContext({ viewport, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
     const page = await context.newPage();
+    await page.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
     page.setDefaultTimeout(35000);
     log = observe(page, 'mobile_390');
     await page.goto(origin);
@@ -244,6 +245,7 @@ async function scenarioDesktopMode980(origin) {
       userAgent: DESKTOP_UA,
     });
     const page = await context.newPage();
+    await page.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
     page.setDefaultTimeout(35000);
     log = observe(page, 'desktop_mode_980');
     // Force pointer: fine + maxTouchPoints > 0 to mirror Android Chrome "Desktop site"
@@ -333,6 +335,7 @@ async function scenarioPc1280(origin) {
       userAgent: DESKTOP_UA,
     });
     const page = await context.newPage();
+    await page.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
     page.setDefaultTimeout(35000);
     log = observe(page, 'pc_1280');
     // Stub ontouchstart on non-touch desktop Chrome with maxTouchPoints === 0
@@ -401,6 +404,7 @@ async function scenarioFullscreenStateMachine(origin) {
     // Sub-test A & B: Instrumented standard fullscreen API
     const context = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: true, isMobile: true });
     const page = await context.newPage();
+    await page.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
     page.setDefaultTimeout(35000);
     log = observe(page, 'fullscreen_sm');
     await page.addInitScript(() => {
@@ -542,6 +546,7 @@ async function scenarioFullscreenStateMachine(origin) {
     for (const mode of ['unsupported', 'rejected']) {
       const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: true, isMobile: true });
       const p = await ctx.newPage();
+      await p.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
       p.setDefaultTimeout(35000);
       const subLog = observe(p, `fullscreen_${mode}`);
       await p.addInitScript((m) => {

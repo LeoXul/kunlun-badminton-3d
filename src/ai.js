@@ -1,5 +1,5 @@
 import {
-  PHYSICS, createShuttleState, evaluateHitWindow, predictLandingPoint, stepShuttle,
+  PHYSICS, getFlightRate, createShuttleState, evaluateHitWindow, predictLandingPoint, stepShuttle,
 } from '../shared/physics.js';
 
 const ORIGINAL_PRESETS = Object.freeze({
@@ -64,7 +64,7 @@ function approach(player, target, scale, dt) {
 }
 
 // 每拍只预判一次。在落地前拦截，误差在整段移动中保持不变，避免逐帧抖动。
-function planReturn(shuttle, player, preset, random) {
+function planReturn(shuttle, player, preset, random, flightRate = PHYSICS.FLIGHT_RATE) {
   const landing = predictLandingPoint(shuttle);
   if (!landing.inBounds || landing.side !== player.side) return null;
   const intercept = createShuttleState(shuttle);
@@ -80,7 +80,7 @@ function planReturn(shuttle, player, preset, random) {
   return {
     x: intercept.pos.x + Math.cos(angle) * error,
     z: intercept.pos.z + Math.sin(angle) * error,
-    delay: delay / PHYSICS.FLIGHT_RATE + (rush ? 0 : timingError + pressure * 0.055), perfect: random() < preset.perfectChance * (1 - pressure * 0.6),
+    delay: delay / flightRate + (rush ? 0 : timingError + pressure * 0.055), perfect: random() < preset.perfectChance * (1 - pressure * 0.6),
   };
 }
 
@@ -206,7 +206,8 @@ export function createAIController(difficultyId = 'club', options = {}) {
     const latency = rush ? reaction * (options.ally ? 0.42 : 1) : reaction + pressure * (crossCourt ? 0.21 : 0.105);
     if (plan === undefined && elapsed < latency) return idle();
     if (plan === undefined) {
-      plan = planReturn(shuttle, aiPlayer, preset, random);
+      const flightRate = getFlightRate(matchState?.gameSpeed ?? options.gameSpeed);
+      plan = planReturn(shuttle, aiPlayer, preset, random, flightRate);
       if (plan) {
         plan.delay += elapsed;
         // 每拍只抽一次，避免逐帧重试变成必扑。

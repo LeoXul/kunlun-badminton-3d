@@ -101,6 +101,7 @@
         <strong id="hud-shuttle-durability-val">100%</strong>
         <em id="hud-shuttle-frayed-tag" class="hud-frayed-tag">呲毛</em>
       </span>
+      <button id="btn-game-speed" class="tactic-btn tactic-btn-speed" type="button" title="点击切换对局速率（当前 0.9x）" aria-label="对局速率 0.9x">⚡ 0.9x</button>
       <button id="btn-serve-tactic" class="tactic-btn" type="button" hidden title="切换发球战术">
         <span id="btn-serve-tactic-label" class="tactic-btn-label">发网前短球</span>
       </button>
@@ -196,6 +197,21 @@
           <div class="match-actions">
             <button id="start-single-btn" class="btn btn-primary" type="button">开始对战</button>
             <button id="online-entry" class="btn btn-emerald" type="button">联机竞技</button>
+          </div>
+
+          <div id="home-speed-control" class="home-speed-card" role="group" aria-label="对局速率">
+            <div class="speed-card-head">
+              <span class="speed-card-title">对局速率</span>
+              <span id="home-speed-value" class="speed-card-value">0.9x · 默认</span>
+            </div>
+            <div id="home-speed-row" class="speed-segment-row" role="radiogroup" aria-label="选择对局速率">
+              <button class="speed-seg-btn" type="button" data-game-speed="0.7" role="radio" aria-checked="false">0.7x</button>
+              <button class="speed-seg-btn" type="button" data-game-speed="0.8" role="radio" aria-checked="false">0.8x</button>
+              <button class="speed-seg-btn is-selected" type="button" data-game-speed="0.9" role="radio" aria-checked="true">0.9x</button>
+              <button class="speed-seg-btn" type="button" data-game-speed="1.0" role="radio" aria-checked="false">1.0x</button>
+              <button class="speed-seg-btn" type="button" data-game-speed="1.1" role="radio" aria-checked="false">1.1x</button>
+              <button class="speed-seg-btn" type="button" data-game-speed="1.2" role="radio" aria-checked="false">1.2x</button>
+            </div>
           </div>
 
           <div id="profile-banner" class="profile-banner">
@@ -366,7 +382,7 @@
         <p id="auth-hint" class="auth-hint" hidden></p>
         <div class="auth-tabs" role="tablist" aria-label="账号操作">
           <button id="auth-tab-login" class="auth-tab is-active" type="button" role="tab" aria-selected="true">登录</button>
-          <button id="auth-tab-register" class="auth-tab" type="button" role="tab" aria-selected="false">注册</button>
+          <button id="auth-tab-register" class="auth-tab" type="button" role="tab" aria-selected="false">注册新账号</button>
         </div>
         <form id="auth-form" class="auth-form" novalidate>
           <label class="field-label" for="auth-name-input">姓名 / 昵称</label>
@@ -375,6 +391,10 @@
           <input id="auth-password-input" class="text-input" type="password" minlength="4" placeholder="至少 4 位密码" autocomplete="current-password">
           <div id="auth-error-msg" class="auth-error-msg" role="alert" hidden></div>
           <button id="auth-submit-btn" class="btn btn-primary btn-block" type="submit">登录</button>
+          <div class="auth-footer-actions">
+            <button id="auth-switch-mode-btn" class="auth-switch-link" type="button">还没有账号？注册新账号</button>
+            <button id="auth-skip-btn" class="auth-skip-btn" type="button" hidden>先逛逛（暂不登录）</button>
+          </div>
         </form>
       </div>
     </div>
@@ -385,6 +405,22 @@
         <div class="modal-kicker">CONTROL SETTINGS</div>
         <h2 id="settings-modal-title">操控与手感设置</h2>
         <p class="modal-status">按习惯调整出拍方式、灵敏度与辅助反馈</p>
+
+        <div class="setting-group setting-group-speed">
+          <div class="setting-row-head">
+            <span class="field-label">对局速率</span>
+            <span id="setting-speed-val">0.9x</span>
+          </div>
+          <div id="setting-speed-row" class="speed-segment-row" role="radiogroup" aria-label="对局速率">
+            <button class="speed-seg-btn" type="button" data-game-speed="0.7" role="radio" aria-checked="false">0.7x</button>
+            <button class="speed-seg-btn" type="button" data-game-speed="0.8" role="radio" aria-checked="false">0.8x</button>
+            <button class="speed-seg-btn is-selected" type="button" data-game-speed="0.9" role="radio" aria-checked="true">0.9x</button>
+            <button class="speed-seg-btn" type="button" data-game-speed="1.0" role="radio" aria-checked="false">1.0x</button>
+            <button class="speed-seg-btn" type="button" data-game-speed="1.1" role="radio" aria-checked="false">1.1x</button>
+            <button class="speed-seg-btn" type="button" data-game-speed="1.2" role="radio" aria-checked="false">1.2x</button>
+          </div>
+          <p id="setting-speed-note" class="setting-speed-note" hidden></p>
+        </div>
 
         <div class="setting-group">
           <div class="field-label">操控模式</div>

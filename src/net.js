@@ -210,6 +210,7 @@ export function createNetClient(callbacks = {}) {
         callbacks.onSpectateJoined?.(msg);
         break;
       case 'spectator_count': if (roomId) callbacks.onSpectatorCount?.(msg.count); break;
+      case 'room_speed': if (roomId) callbacks.onRoomSpeed?.(msg); break;
       case 'emote': if (roomId) callbacks.onEmote?.(msg); break;
       case 'rematch_requested': if (roomId) callbacks.onRematchRequested?.(msg); break;
       case 'peer_reconnecting': if (roomId) callbacks.onPeerReconnecting?.(msg); break;
@@ -387,6 +388,7 @@ export function createNetClient(callbacks = {}) {
     },
     sendHit: hit => sendPlayerAction('hit', { ...hit, rallyId, t: Date.now() }),
     sendEmote: emote => sendPlayerAction('emote', { emote }),
+    setGameSpeed: gameSpeed => sendPlayerAction('set_game_speed', { gameSpeed }),
     sendPointClaim(claim, reason) {
       const data = typeof claim === 'string' ? { scorer: claim, reason } : claim;
       return sendPlayerAction('point_claim', { rallyId, ...data });

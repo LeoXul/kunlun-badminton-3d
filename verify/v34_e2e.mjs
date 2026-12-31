@@ -59,6 +59,7 @@ async function visit(name, task) {
   const mobile = name === 'mobile';
   const viewport = mobile ? { width: 390, height: 844 } : { width: 1280, height: 720 };
   const page = await browser.newPage({ viewport, isMobile: mobile, hasTouch: mobile });
+  await page.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
   page.setDefaultTimeout(15000);
   page.on('console', msg => {
     if (msg.type() === 'error') errors['console.error'].push(name + ' ' + msg.text());

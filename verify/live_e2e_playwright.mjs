@@ -274,6 +274,7 @@ async function testRoomAndSync(page, log, name, mobile) {
   try {
     const guestCtx = await guestBrowser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 });
     const guestPage = await guestCtx.newPage();
+    await guestPage.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
     guestPage.setDefaultTimeout(45000);
     guestLog = observe(guestPage, `${name}-guest`);
     await guestPage.goto(inviteUrl);
@@ -334,6 +335,7 @@ async function runDevice(name, viewport) {
   try {
     const context = await browser.newContext({ viewport, deviceScaleFactor, hasTouch: mobile, isMobile: mobile });
     const page = await context.newPage();
+    await page.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
     page.setDefaultTimeout(45000);
     log = observe(page, name);
 

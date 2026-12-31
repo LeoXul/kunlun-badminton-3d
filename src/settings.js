@@ -1,3 +1,11 @@
+import {
+  GAME_SPEED_DEFAULT,
+  GAME_SPEED_OPTIONS,
+  normalizeGameSpeed
+} from '../shared/physics.js';
+
+export { GAME_SPEED_DEFAULT, GAME_SPEED_OPTIONS, normalizeGameSpeed };
+
 const STORAGE_KEY = 'shuttle_blade_settings_v1';
 const CONTROL_MODES = ['dual', 'onehand'];
 const HANDEDNESS = ['right', 'left'];
@@ -14,6 +22,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   controlMode: 'dual',
   handedness: 'right',
   joySensitivity: 1.0,
+  gameSpeed: GAME_SPEED_DEFAULT,
   softAssist: true,
   haptics: true,
   courtTheme: 'open',
@@ -45,6 +54,7 @@ function normalizeSettings(raw) {
     joySensitivity: Number.isFinite(sens)
       ? clampSensitivity(sens)
       : DEFAULT_SETTINGS.joySensitivity,
+    gameSpeed: normalizeGameSpeed(source.gameSpeed),
     softAssist: typeof source.softAssist === 'boolean'
       ? source.softAssist
       : DEFAULT_SETTINGS.softAssist,

@@ -117,6 +117,7 @@ async function checkPage(base, name) {
   const invite = name === 'mobile_invite';
   const viewport = mobile ? { width: 390, height: 844 } : { width: 1280, height: 720 };
   const page = await browser.newPage({ viewport, hasTouch: mobile, isMobile: mobile });
+  await page.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('console', msg => {

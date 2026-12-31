@@ -225,7 +225,7 @@ async function checkHttp() {
   const health = await http('/health');
   assert.equal(health.status, 200);
   assert.deepEqual(JSON.parse(health.body), {
-    ok: true, runtime: 'node', version: '3.5', connections: 0, rooms: 0, waiting: 0,
+    ok: true, runtime: 'node', version: '3.5.1', connections: 0, rooms: 0, waiting: 0,
   });
   for (const path of ['/src/net.js', '/shared/physics.js', '/vendor/three.module.js', '/styles.css']) {
     const res = await http(path, 'HEAD');
@@ -624,6 +624,7 @@ async function checkReconnect(a, c) {
   restored.send('reconnect_room', { roomId, playerToken, name: '伪造昵称' });
   assert.deepEqual(await restored.next('match_reconnected'), {
     type: 'match_reconnected', roomId, playerToken, role: 'p2', opponent: '房主甲', opponentName: '房主甲',
+    gameSpeed: 0.9,
     score: { near: 0, far: 1 }, rallyId: state.rallyId, server: 'far', phase: 'point_over',
     winner: null, matchOver: false, spectatorCount: 1,
   });
@@ -1001,7 +1002,7 @@ async function checkAdmin() {
   assert.equal(overviewRes.status, 200);
   const overview = JSON.parse(overviewRes.body);
   assert.equal(overview.ok, true);
-  assert.equal(overview.version, '3.5');
+  assert.equal(overview.version, '3.5.1');
   for (const key of [
     'totalUsers', 'activeToday', 'disabledUsers', 'totalMatches', 'totalWins',
     'topSmashKmh', 'activeRoomsCount', 'waitingRoomsCount', 'onlinePlayersCount',
@@ -1111,12 +1112,190 @@ async function checkAdmin() {
   console.log('✓ 后台鉴权、运营总览、指定注册、战绩编辑、禁用/解禁、删除与 /admin 页面');
 }
 
+async function checkGameSpeedSync() {
+  const [host, guest, spec, other] = await Promise.all(['速率房主', '速率客队', '速率观众', '另一房间'].map(client));
+  try {
+    host.send('create_room', { nickname: '房主', gameSpeed: 2.0 });
+    const created = await host.next('room_created');
+    assert.equal(created.gameSpeed, 1.2, '超界速率应被服务端钳制为 1.2');
+
+    other.send('create_room', { nickname: '他房' });
+    const otherCreated = await other.next('room_created');
+    assert.equal(otherCreated.gameSpeed, 0.9, '未传速率默认 0.9，且不受其他房间影响');
+
+    guest.send('join_room', { roomId: created.roomId, nickname: '客队', gameSpeed: 0.7 });
+    const [hostStart, guestStart] = await Promise.all([host.next('match_start'), guest.next('match_start')]);
+    await guest.next('chat_history');
+    assert.equal(hostStart.gameSpeed, 1.2);
+    assert.equal(guestStart.gameSpeed, 1.2, '客队入房应同步房主速率');
+
+    spec.send('spectate_room', { roomId: created.roomId, name: '观众' });
+    const specJoined = await spec.next('spectate_joined');
+    await spec.next('chat_history');
+    assert.equal(specJoined.gameSpeed, 1.2);
+    await host.next('spectator_count');
+    await guest.next('spectator_count');
+
+    guest.send('set_game_speed', { gameSpeed: 0.7 });
+    assert.equal((await guest.next('error')).code, 'HOST_ONLY');
+
+    spec.send('set_game_speed', { gameSpeed: 0.7 });
+    assert.equal((await spec.next('error')).code, 'SPECTATOR_ONLY');
+
+    host.send('set_game_speed', { gameSpeed: 1.1 });
+    for (const peer of [host, guest, spec]) {
+      const msg = await peer.next('room_speed');
+      assert.equal(msg.roomId, created.roomId);
+      assert.equal(msg.gameSpeed, 1.1);
+      assert.equal(msg.by, 'p1');
+    }
+
+    host.send('leave_room');
+    other.send('leave_room');
+    await Promise.all([guest.next('peer_left'), spec.next('peer_left')]);
+    await Promise.all([host.barrier(), guest.barrier(), spec.barrier(), other.barrier()]);
+    console.log('✓ 联机房间速率钳制、实时同步、权限校验与多房隔离');
+  } finally {
+    await Promise.all([host.close(), guest.close(), spec.close(), other.close()]);
+  }
+}
+
+async function checkPresenceDedupAndTimeout() {
+  // 1) 同一 playerId 双端登录在线人数计 1，状态取最高优先级，私聊投递到对方全部活跃连接且使用稳定 accountId
+  const [tab1, tab2, sender, outsider] = await Promise.all(['双端1', '双端2', '发件人', '旁观者'].map(client));
+  try {
+    tab1.send('presence_hello', { name: '小明', loggedIn: true, playerId: 'uid_same' });
+    const w1 = await tab1.next('presence_welcome');
+    assert.equal(w1.onlineCount, 1);
+    assert.ok(typeof w1.accountId === 'string' && w1.accountId.startsWith('u_'));
+    await tab1.next('lobby_chat_history');
+    await tab1.next('presence_state');
+
+    tab2.send('presence_hello', { name: '小明手机', loggedIn: true, playerId: 'uid_same' });
+    const w2 = await tab2.next('presence_welcome');
+    assert.equal(w2.onlineCount, 1, '同一 playerId 双连接只计 1 人');
+    assert.equal(w2.accountId, w1.accountId, '同一账号多端应返回稳定 accountId');
+    await tab2.next('lobby_chat_history');
+    await tab1.next('presence_state');
+    await tab2.next('presence_state');
+
+    tab2.send('create_room', { nickname: '小明手机' });
+    await tab2.next('room_created');
+    const st1 = await tab1.next('presence_state');
+    await tab2.next('presence_state');
+    assert.equal(st1.onlineCount, 1);
+    assert.equal(st1.users[0].status, 'waiting', '同账号合并应取最高优先级状态');
+    assert.equal(st1.users[0].accountId, w1.accountId);
+
+    const adminLogin = JSON.parse((await api('/api/admin/login', 'POST', { password: process.env.ADMIN_PASSWORD })).body);
+    const overview = JSON.parse((await api('/api/admin/overview', 'GET', undefined, adminLogin.token)).body);
+    assert.equal(overview.stats.onlinePlayersCount, 1, '后台在线人数应与去重统计一致');
+
+    sender.send('presence_hello', { name: '小红', loggedIn: false });
+    await sender.next('presence_welcome');
+    await sender.next('lobby_chat_history');
+    for (const peer of [tab1, tab2, sender]) await peer.next('presence_state');
+
+    outsider.send('presence_hello', { name: '第三方', loggedIn: false });
+    await outsider.next('presence_welcome');
+    await outsider.next('lobby_chat_history');
+    for (const peer of [tab1, tab2, sender, outsider]) await peer.next('presence_state');
+
+    // 让 tab1 晚于 tab2 发心跳，合并后的 clientId 会切换到 tab1，但 accountId 保持不变
+    await delay(20);
+    tab1.send('ping', { t: 99 });
+    await tab1.next('pong');
+    const afterHb = JSON.parse((await http('/api/presence')).body);
+    const mergedUser = afterHb.users.find(u => u.accountId === w1.accountId);
+    assert.ok(mergedUser, '心跳切换后 accountId 仍稳定存在');
+    assert.equal(mergedUser.clientId, w1.clientId);
+
+    // 使用稳定 accountId 发送私聊，双端均收到且不泄露给第三方
+    sender.send('dm_chat', { toClientId: w1.accountId, text: '双端都能收到吗' });
+    const sent = await sender.next('dm_chat');
+    assert.equal(sent.toAccountId, w1.accountId);
+    assert.deepEqual(await tab1.next('dm_chat'), sent);
+    assert.deepEqual(await tab2.next('dm_chat'), sent);
+    await delay(60);
+    await outsider.barrier();
+
+    // 断开 tab2 后仍可用同一 accountId 持续发送给 tab1
+    tab2.send('leave_room');
+    for (const peer of [tab1, tab2, sender, outsider]) await peer.next('presence_state');
+    await tab2.close();
+    for (const peer of [tab1, sender, outsider]) await peer.next('presence_state');
+    await delay(730);
+    sender.send('dm_chat', { toClientId: w1.accountId, text: '单端还在吗' });
+    const sent2 = await sender.next('dm_chat');
+    assert.deepEqual(await tab1.next('dm_chat'), sent2);
+    await delay(60);
+    await outsider.barrier();
+    console.log('✓ 同一 playerId 双连接去重为 1、稳定 accountId、心跳切换后多端私聊不掉线且不泄露给第三方');
+  } finally {
+    await Promise.all([tab1, tab2, sender, outsider].filter(p => sockets.has(p.ws)).map(p => p.close()));
+  }
+
+  // 2) 心跳超时剔除僵尸连接
+  const dir = await mkdtemp(join(tmpdir(), 'shuttle-blade-hb-'));
+  const hbGame = createGameServer({
+    presenceTimeoutMs: 220,
+    playersDbPath: join(dir, 'players_db.json'),
+  });
+  let hbOrigin, hbCreateConnection;
+  try {
+    try {
+      const { port } = await hbGame.start(0, '127.0.0.1');
+      hbOrigin = 'http://127.0.0.1:' + port;
+    } catch (error) {
+      if (error.code !== 'EPERM' || error.syscall !== 'listen') throw error;
+      hbOrigin = 'http://localhost';
+      hbCreateConnection = () => {
+        const pipe = () => new Transform({ transform(chunk, _e, done) { setImmediate(done, null, chunk); } });
+        const toClient = pipe(), toServer = pipe();
+        hbGame.server.emit('connection', Duplex.from({ readable: toServer, writable: toClient }));
+        return Duplex.from({ readable: toClient, writable: toServer });
+      };
+    }
+    const hbGetPresence = () => new Promise((resolve, reject) => {
+      const req = request(hbOrigin, { path: '/api/presence', method: 'GET', createConnection: hbCreateConnection }, res => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { body += chunk; });
+        res.on('end', () => resolve(JSON.parse(body)));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    const ws = new WebSocket(hbOrigin.replace('http:', 'ws:') + '/ws', { createConnection: hbCreateConnection });
+    await within(once(ws, 'open'), '心跳测试连接');
+    const msgs = on(ws, 'message');
+    ws.send(JSON.stringify({ type: 'presence_hello', name: '僵尸测试', loggedIn: false }));
+    await within(msgs.next(), 'presence_welcome');
+    assert.equal((await hbGetPresence()).onlineCount, 1);
+
+    await delay(140);
+    ws.send(JSON.stringify({ type: 'ping', t: 1 }));
+    await delay(140);
+    assert.equal((await hbGetPresence()).onlineCount, 1, '有心跳时保持在线');
+
+    await delay(300);
+    assert.equal((await hbGetPresence()).onlineCount, 0, '超过心跳超时后不再计入在线人数');
+    ws.terminate();
+    console.log('✓ 心跳超时剔除僵尸连接不再计入在线人数');
+  } finally {
+    await hbGame.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 try {
   await startServer();
   await checkPresence();
   await checkHttp();
   await checkAuthAndStats();
   await checkAdmin();
+  await checkGameSpeedSync();
+  await checkPresenceDedupAndTimeout();
   const [a, b, c] = await Promise.all(['A', 'B', 'C'].map(client));
   await checkRoom(a, b, c);
   await checkSpectators(a, b, c);

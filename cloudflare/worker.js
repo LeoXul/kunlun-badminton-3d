@@ -1,8 +1,9 @@
 import { DurableObject } from 'cloudflare:workers';
-import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
+import { createMatchState, normalizeGameSpeed, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
-const VERSION = '3.5';
+const VERSION = '3.5.1';
 const RUNTIME = 'cloudflare-workers';
+const PRESENCE_TIMEOUT_MS = 25_000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const ADMIN_NAME_MAX = 24;
@@ -209,6 +210,7 @@ function matchOptions(msg) {
   return {
     matchFormat,
     teamMode: matchFormat === 'doubles' && msg?.teamMode === 'coop' ? 'coop' : 'versus',
+    gameSpeed: normalizeGameSpeed(msg?.gameSpeed),
     characterId: shortText(msg?.characterId),
     racketId: shortText(msg?.racketId),
     partnerCharacterId: shortText(msg?.partnerCharacterId),
@@ -265,31 +267,86 @@ function sendChatHistory(player, room) {
 }
 
 // Keep this protocol identical in the Node server and the Worker.
-function createPresence(players, queue, save = () => {}) {
+function accountHandle(playerId) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < playerId.length; i++) {
+    const ch = playerId.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ ch, 0x85ebca6b);
+  }
+  return 'u_' + (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
+function createPresence(players, queue, save = () => {}, options = {}) {
   const history = [];
-  const online = p => p.ws?.readyState === 1 && (p.presenceJoined || p.room || p.spectatingRoom);
+  const heartbeatTtlMs = Number.isFinite(options.heartbeatTtlMs) && options.heartbeatTtlMs > 0
+    ? options.heartbeatTtlMs : PRESENCE_TIMEOUT_MS;
+  const onPrune = typeof options.onPrune === 'function' ? options.onPrune : null;
+  const STATUS_RANK = { lobby: 0, waiting: 1, playing: 2 };
+  const statusOf = p => (p.room ?? p.spectatingRoom)?.started ? 'playing'
+    : p.room || p.spectatingRoom || queue.has(p) ? 'waiting' : 'lobby';
+  const online = (p, now = Date.now()) => Boolean(
+    p?.ws?.readyState === 1
+    && (now - (p.lastSeenAt ?? 0) <= heartbeatTtlMs)
+    && (p.presenceJoined || p.room || p.spectatingRoom),
+  );
   const clean = (value, limit) => typeof value === 'string'
     ? Array.from(value.trim()).slice(0, limit).join('') : '';
   const nameOf = p => clean(p.name, 16) || '球友';
 
-  function snapshot() {
-    const users = players().filter(online).map(p => ({
-      clientId: p.clientId, name: nameOf(p), loggedIn: Boolean(p.loggedIn),
-      status: (p.room ?? p.spectatingRoom)?.started ? 'playing'
-        : p.room || p.spectatingRoom || queue.has(p) ? 'waiting' : 'lobby',
-    }));
+  function prune(now) {
+    if (onPrune) onPrune(now);
+  }
+
+  function snapshot(now = Date.now(), skipPrune = false) {
+    if (!skipPrune) prune(now);
+    const active = players().filter(p => online(p, now));
+    const users = [];
+    const byPlayerId = new Map();
+    for (const p of active) {
+      const status = statusOf(p);
+      const entry = {
+        clientId: p.clientId, name: nameOf(p), loggedIn: Boolean(p.loggedIn), status,
+      };
+      if (p.loggedIn && p.playerId) {
+        entry.accountId = accountHandle(p.playerId);
+        const existing = byPlayerId.get(p.playerId);
+        if (!existing) {
+          byPlayerId.set(p.playerId, { entry, lastSeenAt: p.lastSeenAt ?? 0 });
+          users.push(entry);
+        } else {
+          if ((p.lastSeenAt ?? 0) >= existing.lastSeenAt) {
+            existing.entry.clientId = entry.clientId;
+            existing.entry.name = entry.name;
+            existing.lastSeenAt = p.lastSeenAt ?? 0;
+          }
+          if (STATUS_RANK[status] > STATUS_RANK[existing.entry.status]) {
+            existing.entry.status = status;
+          }
+        }
+      } else {
+        users.push(entry);
+      }
+    }
     return { onlineCount: users.length, users };
   }
 
-  function broadcast(type, fields) {
-    for (const p of players()) if (p.presenceJoined) send(p, type, fields);
+  function broadcast(type, fields, now = Date.now()) {
+    for (const p of players()) {
+      if (p?.presenceJoined && online(p, now)) send(p, type, fields);
+    }
   }
 
   function publish() {
-    broadcast('presence_state', snapshot());
+    const now = Date.now();
+    prune(now);
+    broadcast('presence_state', snapshot(now, true), now);
   }
 
   function handle(p, msg) {
+    const now = Date.now();
+    prune(now);
     if (msg.type === 'presence_hello' || msg.type === 'presence_update') {
       const hello = msg.type === 'presence_hello';
       if (hello) p.presenceJoined = true;
@@ -299,26 +356,40 @@ function createPresence(players, queue, save = () => {}) {
       if (hello || 'loggedIn' in msg) p.loggedIn = Boolean(msg.loggedIn);
       if (hello || 'playerId' in msg) p.playerId = clean(msg.playerId, 128);
       save(p);
-      const state = snapshot();
+      const state = snapshot(now, true);
       if (hello) {
-        send(p, 'presence_welcome', { clientId: p.clientId, ...state });
+        send(p, 'presence_welcome', {
+          clientId: p.clientId,
+          ...(p.loggedIn && p.playerId ? { accountId: accountHandle(p.playerId) } : {}),
+          ...state,
+        });
         send(p, 'lobby_chat_history', { messages: history });
       }
-      broadcast('presence_state', state);
+      broadcast('presence_state', state, now);
       return;
     }
 
-    const ts = Date.now();
+    const ts = now;
     if (ts - (p.lastSocialAt ?? 0) < 700) {
       return fail(p, 'RATE_LIMITED', '发言太快了，请稍后再试');
     }
     let text = clean(msg.text, 120);
-    let target, inviteRoomId;
+    let target, inviteRoomId, recipients;
     if (msg.type === 'dm_chat') {
       const id = typeof msg.toClientId === 'string' ? msg.toClientId.trim() : '';
       if (!id || id === p.clientId) return fail(p, 'INVALID_TARGET', '无效的私聊对象');
-      target = players().find(peer => peer.clientId === id && online(peer));
+      const active = players().filter(peer => online(peer, ts));
+      target = active.find(peer => peer.clientId === id);
+      if (!target && id.startsWith('u_')) {
+        target = active.find(peer => peer.loggedIn && peer.playerId && accountHandle(peer.playerId) === id);
+      }
       if (!target) return fail(p, 'TARGET_OFFLINE', '对方已离线');
+      if (target === p || (p.loggedIn && p.playerId && target.loggedIn && target.playerId === p.playerId)) {
+        return fail(p, 'INVALID_TARGET', '无效的私聊对象');
+      }
+      recipients = target.loggedIn && target.playerId
+        ? active.filter(peer => peer.loggedIn && peer.playerId === target.playerId)
+        : [target];
       const code = typeof msg.inviteRoomId === 'string' ? msg.inviteRoomId.trim().toUpperCase() : '';
       if (ROOM_CODE_RE.test(code)) {
         inviteRoomId = code;
@@ -333,10 +404,14 @@ function createPresence(players, queue, save = () => {}) {
       const message = {
         id, fromClientId: p.clientId, fromName: nameOf(p),
         toClientId: target.clientId, toName: nameOf(target), text, ts,
+        ...(p.loggedIn && p.playerId ? { fromAccountId: accountHandle(p.playerId) } : {}),
+        ...(target.loggedIn && target.playerId ? { toAccountId: accountHandle(target.playerId) } : {}),
         ...(inviteRoomId ? { inviteRoomId } : {}),
       };
       send(p, 'dm_chat', message);
-      send(target, 'dm_chat', message);
+      for (const peer of recipients) {
+        if (peer !== p) send(peer, 'dm_chat', message);
+      }
       return;
     }
     const message = {
@@ -345,7 +420,7 @@ function createPresence(players, queue, save = () => {}) {
     };
     history.push(message);
     if (history.length > 40) history.shift();
-    broadcast('lobby_chat', message);
+    broadcast('lobby_chat', message, ts);
   }
 
   return { handle, publish, snapshot };
@@ -416,6 +491,7 @@ function snapshot(room) {
     ...flight,
     roomId: room.id,
     rallyId: room.rallyId,
+    gameSpeed: normalizeGameSpeed(room.gameSpeed),
     score: { near: score.near, far: score.far },
     server,
     phase,
@@ -500,7 +576,13 @@ class BadmintonHubBase extends DurableObject {
     this.players = new Map();
     this.rooms = new Map();
     this.queue = new Set();
-    this.presence = createPresence(() => [...this.players.values()], this.queue, p => this.saveAttachment(p));
+    this.presenceTimeoutMs = parseTimeoutMs(env?.PRESENCE_TIMEOUT_MS, PRESENCE_TIMEOUT_MS);
+    this.presence = createPresence(
+      () => [...this.players.values()],
+      this.queue,
+      p => this.saveAttachment(p),
+      { heartbeatTtlMs: this.presenceTimeoutMs, onPrune: now => this.pruneStalePlayers(now) },
+    );
     this.scheduledAlarmAt = null;
     this.matchAiTimeoutMs = parseTimeoutMs(env?.MATCH_AI_TIMEOUT_MS, DEFAULT_MATCH_AI_TIMEOUT_MS);
     this.reconnectGraceMs = parseTimeoutMs(env?.RECONNECT_GRACE_MS, DEFAULT_RECONNECT_GRACE_MS);
@@ -534,7 +616,8 @@ class BadmintonHubBase extends DurableObject {
     const expiresAt = deadlines.length ? Math.min(...deadlines) : Date.now() + WAITING_GRACE_MS;
     room.expiresAt = expiresAt;
     const payload = {
-      id, matchFormat, teamMode, names, tokens, characters, chatHistory, createdAt, expiresAt,
+      id, matchFormat, teamMode, gameSpeed: normalizeGameSpeed(room.gameSpeed),
+      names, tokens, characters, chatHistory, createdAt, expiresAt,
       disconnects: room.disconnects,
     };
     this.sql.exec('INSERT OR REPLACE INTO waiting_rooms (room_id, payload, expires_at) VALUES (?, ?, ?)',
@@ -562,8 +645,10 @@ class BadmintonHubBase extends DurableObject {
 
   hydrateWaitingRoom(row) {
     const data = JSON.parse(row.payload);
+    const gameSpeed = normalizeGameSpeed(data.gameSpeed);
     const restored = {
-      ...data, started: false, rallyId: 1, match: createMatchState({ matchFormat: data.matchFormat }),
+      ...data, gameSpeed, started: false, rallyId: 1,
+      match: createMatchState({ matchFormat: data.matchFormat, gameSpeed }),
       spectators: new Set(), rematch: new Set(), disconnects: {},
     };
     for (const slot of SLOTS) {
@@ -594,6 +679,7 @@ class BadmintonHubBase extends DurableObject {
       loggedIn: Boolean(att?.loggedIn),
       playerId: att?.playerId,
       lastSocialAt: att?.lastSocialAt,
+      lastSeenAt: Number.isFinite(att?.lastSeenAt) ? att.lastSeenAt : Date.now(),
       name: normalizeNickname(att?.name),
       lastChatAt: att?.lastChatAt ?? 0,
       room: null,
@@ -636,6 +722,7 @@ class BadmintonHubBase extends DurableObject {
         loggedIn: player.loggedIn,
         playerId: player.playerId,
         lastSocialAt: player.lastSocialAt,
+        lastSeenAt: player.lastSeenAt,
         queueOptions: player.queueOptions,
         lastChatAt: player.lastChatAt,
         roomId: player.room?.id ?? null,
@@ -668,6 +755,7 @@ class BadmintonHubBase extends DurableObject {
         ws: server,
         clientId: 'c_' + generateToken(),
         presenceJoined: false,
+        lastSeenAt: Date.now(),
         name: '球友',
         lastChatAt: 0,
         room: null,
@@ -679,6 +767,7 @@ class BadmintonHubBase extends DurableObject {
       };
       this.players.set(server, player);
       this.saveAttachment(player);
+      this.syncAlarm();
 
       return new Response(null, { status: 101, webSocket: client });
     } catch {
@@ -704,6 +793,8 @@ class BadmintonHubBase extends DurableObject {
       if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') {
         return fail(player, 'BAD_MESSAGE', '缺少消息类型');
       }
+      player.lastSeenAt = Date.now();
+      if (msg.type === 'ping') this.saveAttachment(player);
       if (presenceCommands.has(msg.type)) return this.presence.handle(player, msg);
       this.handleMessage(player, msg);
       if (roomCommands.has(msg.type)) this.presence.publish();
@@ -745,10 +836,35 @@ class BadmintonHubBase extends DurableObject {
     }
   }
 
+  pruneStalePlayers(now = Date.now()) {
+    if (this._pruningStale) return false;
+    this._pruningStale = true;
+    let pruned = false;
+    try {
+      for (const [ws, player] of [...this.players.entries()]) {
+        if (!isSocketOpen(ws) || now - (player.lastSeenAt ?? 0) > this.presenceTimeoutMs) {
+          pruned = true;
+          this.handleDisconnect(ws);
+          this.players.delete(ws);
+          try {
+            ws.close(4000, 'heartbeat_timeout');
+          } catch {
+            // Socket may already be closed.
+          }
+        }
+      }
+    } finally {
+      this._pruningStale = false;
+    }
+    if (pruned) this.syncAlarm();
+    return pruned;
+  }
+
   async alarm() {
     try {
       this.scheduledAlarmAt = null;
       const now = Date.now();
+      this.pruneStalePlayers(now);
 
       for (const player of [...this.queue]) {
         if (player.queueDeadline != null && player.queueDeadline <= now) {
@@ -805,8 +921,12 @@ class BadmintonHubBase extends DurableObject {
     const consider = ts => {
       if (Number.isFinite(ts) && (min === null || ts < min)) min = ts;
     };
+    const now = Date.now();
     for (const player of this.queue) {
       consider(player.queueDeadline);
+    }
+    for (const player of this.players.values()) {
+      consider(Math.max(now + 200, (player.lastSeenAt ?? now) + this.presenceTimeoutMs + 100));
     }
     for (const room of this.rooms.values()) {
       consider(room.pendingClaim?.deadline);
@@ -925,6 +1045,7 @@ class BadmintonHubBase extends DurableObject {
 
   createRoom(p1, p2 = null, options = {}) {
     const id = this.generateRoomId();
+    const gameSpeed = normalizeGameSpeed(options.gameSpeed);
     const room = {
       id,
       p1: null, p2: null, p3: null, p4: null,
@@ -933,7 +1054,8 @@ class BadmintonHubBase extends DurableObject {
       characters: { p1: null, p2: null, p3: null, p4: null },
       matchFormat: options.matchFormat === 'doubles' ? 'doubles' : 'singles',
       teamMode: options.matchFormat === 'doubles' && options.teamMode === 'coop' ? 'coop' : 'versus',
-      match: createMatchState(),
+      gameSpeed,
+      match: createMatchState({ gameSpeed }),
       started: Boolean(p2), createdAt: Date.now(),
       rallyId: 1,
       lastHitter: null,
@@ -954,12 +1076,13 @@ class BadmintonHubBase extends DurableObject {
         sendChatHistory(p1, room);
         this.beginMatch(room);
       } else {
-        room.match = createMatchState({ matchFormat: 'doubles' });
+        room.match = createMatchState({ matchFormat: 'doubles', gameSpeed });
         send(p1, 'room_created', {
           roomId: id,
           role: 'p1',
           slot: 'p1',
           playerToken: p1Token,
+          gameSpeed,
           ...doublesFields(room),
           serverTime: Date.now(),
         });
@@ -979,6 +1102,7 @@ class BadmintonHubBase extends DurableObject {
         roomId: id,
         role: 'p1',
         playerToken: p1Token,
+        gameSpeed,
         serverTime: Date.now(),
       });
     }
@@ -990,6 +1114,7 @@ class BadmintonHubBase extends DurableObject {
     const common = {
       ...(room.started ? snapshot(room) : {}),
       roomId: room.id, slot, matchFormat: room.matchFormat,
+      gameSpeed: normalizeGameSpeed(room.gameSpeed),
       teamMode: room.teamMode, players, started: Boolean(room.started),
       spectatorCount: room.spectators.size, serverTime: now,
     };
@@ -1009,7 +1134,10 @@ class BadmintonHubBase extends DurableObject {
     if (!room.started) this.sql.exec('DELETE FROM waiting_rooms WHERE room_id = ?', room.id);
     room.started = true;
     this.syncAlarm();
-    room.match = isDoubles(room) ? createMatchState({ matchFormat: 'doubles' }) : createMatchState();
+    const gameSpeed = normalizeGameSpeed(room.gameSpeed);
+    room.match = isDoubles(room)
+      ? createMatchState({ matchFormat: 'doubles', gameSpeed })
+      : createMatchState({ gameSpeed });
     room.lastHitter = null;
     room.rematch.clear();
     const now = Date.now();
@@ -1148,7 +1276,10 @@ class BadmintonHubBase extends DurableObject {
     }
 
     const room = player.room;
-    if (!room) return;
+    if (!room) {
+      this.syncAlarm();
+      return;
+    }
 
     const role = player.role;
     player.room = null;
@@ -1390,6 +1521,7 @@ class BadmintonHubBase extends DurableObject {
           send(player, 'room_joined', {
             roomId: target.id, role: slot, seat: slot, slot, playerToken: player.token,
             waitingForHost: true, message: '房主正在返回，马上开局',
+            gameSpeed: normalizeGameSpeed(target.gameSpeed),
             format: target.matchFormat, ...doublesFields(target), started: false,
             spectatorCount: target.spectators.size,
           });
@@ -1407,6 +1539,19 @@ class BadmintonHubBase extends DurableObject {
 
     if (player.spectatingRoom) {
       return fail(player, 'SPECTATOR_ONLY', '观战者不能操作对局');
+    }
+    if (msg.type === 'set_game_speed') {
+      if (!room) return fail(player, 'NO_ROOM', '当前不在房间内');
+      if (player.role !== 'p1') return fail(player, 'HOST_ONLY', '仅房主可调整本局速率');
+      room.gameSpeed = normalizeGameSpeed(msg.gameSpeed);
+      if (room.match) room.match.gameSpeed = room.gameSpeed;
+      if (!room.started) this.saveWaitingRoom(room);
+      const payload = {
+        roomId: room.id, gameSpeed: room.gameSpeed, by: 'p1', serverTime: Date.now(),
+      };
+      for (const slot of SLOTS) if (room[slot]) send(room[slot], 'room_speed', payload);
+      this.broadcastSpectators(room, 'room_speed', payload);
+      return;
     }
     if (!room || !room.started) {
       return fail(player, 'NO_MATCH', '尚未开始对战');
@@ -1614,7 +1759,7 @@ export class Matchmaker extends BadmintonHubBase {
       rooms,
       activeRoomsCount: rooms.filter(room => room.status === 'active').length,
       waitingRoomsCount: rooms.filter(room => room.status === 'waiting').length,
-      onlinePlayersCount: this.players.size,
+      onlinePlayersCount: this.presence.snapshot().onlineCount,
     };
   }
 

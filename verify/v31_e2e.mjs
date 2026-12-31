@@ -126,6 +126,7 @@ async function checkLayout(page) {
 
 async function run(name, width, height, hasTouch, isMobile = false) {
   const page = await browser.newPage({ viewport: { width, height }, hasTouch, isMobile });
+  await page.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
   page.setDefaultTimeout(15000);
   const errors = [];
   const fail = message => { errors.push(message); console.error(name, message); };

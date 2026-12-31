@@ -440,6 +440,7 @@ async function run(origin, name, viewport) {
   let log;
   try {
     const page = await browser.newPage({ viewport, deviceScaleFactor, hasTouch: mobile, isMobile: mobile });
+    await page.addInitScript(() => localStorage.setItem('kunlun_blade_welcome_auth_seen_v1', '1'));
     page.setDefaultTimeout(45000);
     log = observe(page, name);
     await page.goto(origin);

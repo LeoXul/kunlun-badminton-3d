@@ -13,9 +13,30 @@ export const PHYSICS = Object.freeze({
   PLAYER_SPEED: 5.4, MATCH_WIN_SCORE: 11, MATCH_MAX_SCORE: 15,
 });
 
+export const GAME_SPEED_DEFAULT = 0.9;
+export const GAME_SPEED_MIN = 0.7;
+export const GAME_SPEED_MAX = 1.2;
+export const GAME_SPEED_STEP = 0.1;
+export const GAME_SPEED_OPTIONS = Object.freeze([0.7, 0.8, 0.9, 1.0, 1.1, 1.2]);
+
 export const SHOT_TYPES = Object.freeze(['clear', 'drive', 'drop', 'smash', 'net', 'feint', 'serve']);
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+export function normalizeGameSpeed(value) {
+  const num = typeof value === 'number'
+    ? value
+    : (typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN);
+  if (!Number.isFinite(num)) return GAME_SPEED_DEFAULT;
+  return Math.round(clamp(num, GAME_SPEED_MIN, GAME_SPEED_MAX) * 10) / 10;
+}
+
+export function getFlightRate(gameSpeed = GAME_SPEED_DEFAULT) {
+  const speed = normalizeGameSpeed(gameSpeed);
+  return speed === GAME_SPEED_DEFAULT
+    ? PHYSICS.FLIGHT_RATE
+    : PHYSICS.FLIGHT_RATE * (speed / GAME_SPEED_DEFAULT);
+}
 const sideSign = side => side === 'near' ? 1 : -1;
 const opponent = side => side === 'near' ? 'far' : 'near';
 const sideAt = z => z > 0 ? 'near' : 'far';
@@ -132,6 +153,7 @@ export function addBladeEnergy(player, amount) {
 export function createMatchState(options = {}) {
   return {
     matchFormat: options.matchFormat === 'doubles' ? 'doubles' : 'singles',
+    gameSpeed: normalizeGameSpeed(options.gameSpeed),
     shuttleChanges: 0, serveType: ['high', 'flick'].includes(options.serveType) ? options.serveType : 'short',
     score: { near: 0, far: 0, ...options.score },
     winScore: options.winScore ?? PHYSICS.MATCH_WIN_SCORE,
@@ -266,8 +288,8 @@ function emptyResult() {
 }
 
 // 仅在实时入口换算，预测、固定步长和球速仍用物理时间。
-export function flightSeconds(realSeconds) {
-  return realSeconds * PHYSICS.FLIGHT_RATE;
+export function flightSeconds(realSeconds, gameSpeed = GAME_SPEED_DEFAULT) {
+  return realSeconds * getFlightRate(gameSpeed);
 }
 
 export function stepShuttle(shuttle, dt = PHYSICS.DT) {
@@ -741,8 +763,9 @@ export function resolvePoint(matchState, landingResult, shuttle) {
 
 export function applySoftMoveAssist(player, inputX, inputZ, shuttle, landing, options = {}) {
   const original = { moveX: inputX, moveZ: inputZ, assisted: false };
+  const rate = getFlightRate(options.gameSpeed);
   if (!player || !shuttle?.inFlight || !landing || landing.side !== player.side
-      || !landing.inBounds || !(landing.time / PHYSICS.FLIGHT_RATE <= 1.25)) return original;
+      || !landing.inBounds || !(landing.time / rate <= 1.25)) return original;
 
   const inputLength = Math.hypot(inputX, inputZ);
   if (!(inputLength > 0.15)) return original;

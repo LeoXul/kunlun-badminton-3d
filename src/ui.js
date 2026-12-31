@@ -1,5 +1,6 @@
 // 《昆仑羽刃》界面：首页 / 等房 / HUD / 播报 / 战报
 import { ATTR_MIN, ATTR_MAX, templateAttrs, CHARACTERS, RACKETS, getEffectiveAttributes, getCharacterBurstSpec, allPlayers, addCustomPlayer, deleteCustomPlayer, getCharacterById } from './profile.js';
+import { GAME_SPEED_DEFAULT, GAME_SPEED_OPTIONS, normalizeGameSpeed } from '../shared/physics.js';
 
 import { QUICK_DANMAKU } from './danmaku.js';
 import { createVfxSystem as buildVfx } from './vfx.js';
@@ -272,12 +273,23 @@ function ensureMatchUI() {
         <strong id="hud-shuttle-durability-val">100%</strong>
         <em id="hud-shuttle-frayed-tag" class="hud-frayed-tag">呲毛</em>
       </span>
+      <button id="btn-game-speed" class="tactic-btn tactic-btn-speed" type="button" title="点击切换对局速率" aria-label="对局速率 0.9x">⚡ 0.9x</button>
       <button id="btn-serve-tactic" class="tactic-btn" type="button" hidden title="切换发球战术">
         <span id="btn-serve-tactic-label" class="tactic-btn-label">发网前短球</span>
       </button>
       <button id="btn-doubles-tactic" class="tactic-btn tactic-btn-doubles" type="button" hidden title="切换双打战术">
         <span id="btn-doubles-tactic-label" class="tactic-btn-label">自动轮转</span>
       </button>
+    </div>`);
+  if (!$('btn-game-speed')) $('hud-shuttle-durability')?.insertAdjacentHTML?.('afterend',
+    '<button id="btn-game-speed" class="tactic-btn tactic-btn-speed" type="button" title="点击切换对局速率" aria-label="对局速率 0.9x">⚡ 0.9x</button>');
+  if (!$('setting-speed-row')) $('setting-sensitivity')?.closest?.('.setting-group')?.insertAdjacentHTML?.('beforebegin', `
+    <div class="setting-group setting-group-speed">
+      <div class="setting-row-head"><span class="field-label">对局速率</span><span id="setting-speed-val">0.9x</span></div>
+      <div id="setting-speed-row" class="speed-segment-row" role="radiogroup" aria-label="对局速率">
+        ${GAME_SPEED_OPTIONS.map((v) => `<button class="speed-seg-btn${v === GAME_SPEED_DEFAULT ? ' is-selected' : ''}" type="button" data-game-speed="${v.toFixed(1)}" role="radio" aria-checked="${v === GAME_SPEED_DEFAULT}">${v.toFixed(1)}x</button>`).join('')}
+      </div>
+      <p id="setting-speed-note" class="setting-speed-note" hidden></p>
     </div>`);
   if (!$('result-tactics-panel')) $('result-extra')?.insertAdjacentHTML?.('beforebegin', `
     <div id="result-tactics-panel" class="result-tactics-panel" hidden>
@@ -344,18 +356,27 @@ export function createUI(handlers = {}) {
   const btnAuthOpen = $('btn-auth-open');
   const btnAuthLogout = $('btn-auth-logout');
   const authModal = $('auth-modal');
+  const authModalTitle = $('auth-modal-title');
   const authTabLogin = $('auth-tab-login');
   const authTabRegister = $('auth-tab-register');
   const authNameInput = $('auth-name-input');
   const authPasswordInput = $('auth-password-input');
   const authErrorMsg = $('auth-error-msg');
   const authSubmitBtn = $('auth-submit-btn');
+  const authSwitchModeBtn = $('auth-switch-mode-btn');
+  const authSkipBtn = $('auth-skip-btn');
   const authCloseBtn = $('auth-close-btn');
   const authHint = $('auth-hint');
   const authForm = $('auth-form');
   const hudTacticStrip = $('hud-tactic-strip');
   const hudShuttleDurability = $('hud-shuttle-durability');
   const hudShuttleDurabilityVal = $('hud-shuttle-durability-val');
+  const btnGameSpeed = $('btn-game-speed');
+  const homeSpeedValue = $('home-speed-value');
+  const settingSpeedVal = $('setting-speed-val');
+  const settingSpeedNote = $('setting-speed-note');
+  const settingSpeedRow = $('setting-speed-row');
+  const gameSpeedBtns = Array.from(document.querySelectorAll('[data-game-speed]'));
   const btnServeTactic = $('btn-serve-tactic');
   const btnServeTacticLabel = $('btn-serve-tactic-label');
   const btnDoublesTactic = $('btn-doubles-tactic');
@@ -470,9 +491,11 @@ export function createUI(handlers = {}) {
   let cameraMode = 'behind';
   let cameraToastTimer = null;
   let authMode = 'login';
+  let authWelcome = false;
   let authPendingSuccess = null;
   let authSubmitting = false;
   let durabilityVisible = false;
+  let currentGameSpeed = GAME_SPEED_DEFAULT;
   let serveTacticVisible = false;
   let doublesTacticVisible = false;
   let serveTacticType = 'short';
@@ -954,7 +977,65 @@ export function createUI(handlers = {}) {
     if (settings.autoReplay !== undefined) {
       syncToggleEl(settingAutoReplay, settings.autoReplay);
     }
+    if (settings.gameSpeed !== undefined && (!hud || hud.hidden)) {
+      updateGameSpeed(settings.gameSpeed);
+    }
     if (settings.cameraMode !== undefined) updateCameraMode(settings.cameraMode);
+  }
+
+  function formatGameSpeed(speed) {
+    return `${normalizeGameSpeed(speed).toFixed(1)}x`;
+  }
+
+  function updateGameSpeed(speed, { locked = false, note = '' } = {}) {
+    const normalized = normalizeGameSpeed(speed);
+    const label = formatGameSpeed(normalized);
+    currentGameSpeed = normalized;
+    if (homeSpeedValue) {
+      homeSpeedValue.textContent = normalized === GAME_SPEED_DEFAULT ? `${label} · 默认` : label;
+    }
+    if (settingSpeedVal) settingSpeedVal.textContent = label;
+    for (const btn of gameSpeedBtns) {
+      const btnSpeed = normalizeGameSpeed(btn.dataset.gameSpeed);
+      const active = btnSpeed === normalized;
+      const inSettings = Boolean(settingSpeedRow?.contains?.(btn));
+      const disabled = locked && inSettings;
+      btn.classList.toggle('is-selected', active);
+      btn.classList.toggle('is-active', active);
+      btn.classList.toggle('is-locked', disabled);
+      btn.disabled = disabled;
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    }
+    if (settingSpeedNote) {
+      const text = String(note || '').trim();
+      settingSpeedNote.textContent = text;
+      settingSpeedNote.hidden = !text;
+    }
+    if (btnGameSpeed) {
+      btnGameSpeed.textContent = locked ? `🔒 ${label}` : `⚡ ${label}`;
+      btnGameSpeed.classList.toggle('is-locked', locked);
+      btnGameSpeed.dataset.gameSpeedValue = normalized.toFixed(1);
+      btnGameSpeed.title = locked
+        ? (note || `联机由房主控制速率（当前 ${label}）`)
+        : `点击切换对局速率（当前 ${label}）`;
+      btnGameSpeed.setAttribute('aria-label', btnGameSpeed.title);
+    }
+    return normalized;
+  }
+
+  function showSpeedToast(text) {
+    const label = String(text || '').trim();
+    if (!label) return;
+    if (hud && !hud.hidden && cameraModeToast) {
+      hideCameraToast();
+      cameraModeToast.textContent = label;
+      cameraModeToast.hidden = false;
+      void cameraModeToast.offsetWidth;
+      cameraModeToast.classList.add('is-visible');
+      cameraToastTimer = setTimeout(hideCameraToast, 1150);
+    } else {
+      announce(label, 'serve', 1000);
+    }
   }
 
   function syncSettingsUI(settings = {}) {
@@ -1127,6 +1208,7 @@ export function createUI(handlers = {}) {
       if (css) el.style.background = css;
       else el.style.removeProperty('background');
     }
+    syncHudStripOffset();
   }
 
   // v2.0 实时球速测速仪：紧凑转播标签 + 高光强度 + 对打全程常驻最近一次球速
@@ -1180,6 +1262,9 @@ export function createUI(handlers = {}) {
       authSubmitBtn.textContent = isRegister ? '注册并登录' : '登录';
       authSubmitBtn.disabled = false;
     }
+    if (authSwitchModeBtn) {
+      authSwitchModeBtn.textContent = isRegister ? '已有账号？切到登录' : '还没有账号？注册新账号';
+    }
     if (authPasswordInput) authPasswordInput.autocomplete = isRegister ? 'new-password' : 'current-password';
     setAuthError('');
   }
@@ -1207,23 +1292,35 @@ export function createUI(handlers = {}) {
     }
   }
 
-  function openAuthModal({ onSuccess, hint, mode } = {}) {
+  function openAuthModal({ onSuccess, hint, mode, welcome = false } = {}) {
+    authWelcome = Boolean(welcome);
     authPendingSuccess = typeof onSuccess === 'function' ? onSuccess : null;
+    if (authModalTitle) {
+      authModalTitle.textContent = authWelcome ? '欢迎来到《昆仑羽刃》' : '联机账号';
+    }
+    if (authSkipBtn) authSkipBtn.hidden = !authWelcome;
     if (authHint) {
-      const label = String(hint ?? '').trim();
+      const label = String(hint ?? (authWelcome
+        ? '输入一个名称和简单密码即可注册，下次进入自动免密登录。'
+        : '')).trim();
       authHint.textContent = label;
       authHint.hidden = !label;
     }
-    setAuthMode(mode || 'login');
+    setAuthMode(mode || (authWelcome ? 'register' : 'login'));
     if (authModal) authModal.hidden = false;
   }
 
-  function closeAuthModal() {
+  function closeAuthModal({ dismissed = false } = {}) {
+    const wasWelcome = authWelcome;
+    authWelcome = false;
     authPendingSuccess = null;
     authSubmitting = false;
     if (authModal) authModal.hidden = true;
+    if (authSkipBtn) authSkipBtn.hidden = true;
+    if (authModalTitle) authModalTitle.textContent = '联机账号';
     setAuthError('');
     if (authPasswordInput) authPasswordInput.value = '';
+    if (dismissed) handlers.onAuthDismiss?.(wasWelcome);
   }
 
   async function submitAuth(e) {
@@ -1269,9 +1366,20 @@ export function createUI(handlers = {}) {
   }
 
   // v3.1 局内轻量控件：羽毛球耐久度 / 发球战术 / 双打战术
+  let lastHudBottom = -1;
+  function syncHudStripOffset() {
+    if (!hudTacticStrip || !hud || hud.hidden) return;
+    const minTop = Math.ceil(hud.offsetTop + hud.offsetHeight + 14);
+    if (minTop > 0 && minTop !== lastHudBottom) {
+      lastHudBottom = minTop;
+      hudTacticStrip.style.setProperty('--hud-min-top', `${minTop}px`);
+    }
+  }
+
   function syncTacticStrip() {
     const active = durabilityVisible || serveTacticVisible || doublesTacticVisible;
     if (hudTacticStrip) hudTacticStrip.hidden = !(active && hud && !hud.hidden);
+    if (hud && !hud.hidden) syncHudStripOffset();
   }
 
   function updateShuttleDurability(durability, frayed) {
@@ -1489,6 +1597,7 @@ export function createUI(handlers = {}) {
     });
     if (hudPing) hudPing.hidden = !isOnline;
     if (modeLabel !== undefined) updateBars(undefined, undefined, modeLabel);
+    syncHudStripOffset();
   }
 
   function showWaiting({ roomId = '', inviteUrl = '', mode = 'room', status = '' } = {}) {
@@ -1540,6 +1649,7 @@ export function createUI(handlers = {}) {
     if (state.nearName && hudNameNear) hudNameNear.textContent = state.nearName;
     if (state.farName && hudNameFar) hudNameFar.textContent = state.farName;
     if (typeof state.pingMs === 'number') setPing(state.pingMs);
+    syncHudStripOffset();
   }
 
   function setLatency(ms) {
@@ -1970,11 +2080,23 @@ export function createUI(handlers = {}) {
   });
   authTabLogin?.addEventListener('click', () => setAuthMode('login'));
   authTabRegister?.addEventListener('click', () => setAuthMode('register'));
-  authCloseBtn?.addEventListener('click', closeAuthModal);
+  authSwitchModeBtn?.addEventListener('click', () => {
+    setAuthMode(authMode === 'register' ? 'login' : 'register');
+  });
+  authSkipBtn?.addEventListener('click', () => closeAuthModal({ dismissed: true }));
+  authCloseBtn?.addEventListener('click', () => closeAuthModal({ dismissed: true }));
   authForm?.addEventListener('submit', submitAuth);
   authModal?.addEventListener('click', (e) => {
-    if (e.target === authModal) closeAuthModal();
+    if (e.target === authModal) closeAuthModal({ dismissed: true });
   });
+  for (const btn of gameSpeedBtns) {
+    btn.addEventListener('click', () => {
+      const speed = Number(btn.dataset.gameSpeed);
+      if (!Number.isFinite(speed)) return;
+      handlers.onGameSpeedChange?.(speed);
+    });
+  }
+  btnGameSpeed?.addEventListener('click', () => handlers.onCycleGameSpeed?.());
   btnServeTactic?.addEventListener('click', () => {
     const next = { short: 'deep', deep: 'high', high: 'short' }[serveTacticType];
     setServeTactic(next);
@@ -1996,13 +2118,14 @@ export function createUI(handlers = {}) {
       if (e.target === settingsModal) closeSettings();
     });
   }
+  window.addEventListener('resize', syncHudStripOffset);
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') hideEmotePicker();
     if (e.key === 'Escape' && settingsModal && !settingsModal.hidden) {
       closeSettings();
     }
     if (e.key === 'Escape' && authModal && !authModal.hidden) {
-      closeAuthModal();
+      closeAuthModal({ dismissed: true });
     }
   });
 
@@ -2111,6 +2234,9 @@ export function createUI(handlers = {}) {
     showHitFeedback,
     applySettingsUI,
     syncSettingsUI,
+    updateGameSpeed,
+    getGameSpeed: () => currentGameSpeed,
+    showSpeedToast,
     updateCameraMode,
     openSettings,
     closeSettings,
@@ -2126,6 +2252,7 @@ export function createUI(handlers = {}) {
     updateAuthState,
     openAuthModal,
     closeAuthModal,
+    isAuthModalOpen: () => Boolean(authModal && !authModal.hidden),
     updateShuttleDurability,
     setServeTactic,
     setDoublesTactic
@@ -2144,8 +2271,10 @@ function createLobby(handlers) {
   const names = new Map();
   const ownIds = new Set();
   const statuses = { lobby: '大厅空闲', waiting: '等待中', playing: '对战中' };
+  const userKey = u => u.accountId || u.clientId;
   let users = [];
   let self;
+  let selfAccountId = null;
   let view = 'public';
   let peer;
   let tipTimer;
@@ -2182,10 +2311,12 @@ function createLobby(handlers) {
     feed.replaceChildren();
     const rows = [...users];
     for (const id of threads.keys()) {
-      if (id && !users.some(u => u.clientId === id)) rows.push({ clientId: id, name: names.get(id) });
+      if (id && !users.some(u => userKey(u) === id)) rows.push({ clientId: id, name: names.get(id) });
     }
-    for (const { clientId, name, loggedIn, status } of rows) {
-      const mine = clientId === self;
+    for (const u of rows) {
+      const { clientId, name, loggedIn, status } = u;
+      const key = userKey(u);
+      const mine = clientId === self || Boolean(selfAccountId && u.accountId === selfAccountId);
       const row = node('div', '', 'social-row');
       row.append(node('strong', name + (mine ? ' (我)' : '')));
       if (loggedIn) row.append(node('small', '已登录'));
@@ -2193,17 +2324,22 @@ function createLobby(handlers) {
       if (!mine && self) {
         const button = node('button', '私聊');
         const count = node('b', '', 'social-count');
-        badge(count, unread.get(clientId));
+        badge(count, unread.get(key));
         button.append(count);
-        button.onclick = () => select('dm', clientId);
+        button.onclick = () => select('dm', key);
         row.append(button);
       }
       feed.append(row);
     }
   }
 
+  function resolvePeerClientId() {
+    if (!peer) return null;
+    return users.find(u => userKey(u) === peer)?.clientId || peer;
+  }
+
   function updatePeer() {
-    const online = users.some(u => u.clientId === peer);
+    const online = users.some(u => userKey(u) === peer);
     peerBar.querySelector('strong').textContent = names.get(peer) + (online ? '' : ' · 离线');
     peerBar.querySelector('i').classList.toggle('offline', !online);
     $('social-invite').disabled = !online;
@@ -2252,8 +2388,11 @@ function createLobby(handlers) {
 
   function message(msg, history = false) {
     const dm = msg.type === 'dm_chat' || msg.fromClientId != null;
-    const mine = ownIds.has(dm ? msg.fromClientId : msg.clientId);
-    const id = dm ? (mine ? msg.toClientId : msg.fromClientId) : null;
+    const mine = ownIds.has(dm ? msg.fromClientId : msg.clientId)
+      || Boolean(dm && selfAccountId && msg.fromAccountId === selfAccountId);
+    const id = dm
+      ? (mine ? (msg.toAccountId || msg.toClientId) : (msg.fromAccountId || msg.fromClientId))
+      : null;
     if (dm) names.set(id, mine ? msg.toName : msg.fromName);
     const list = threads.get(id) || [];
     if (msg.id != null && list.some(item => item.msg.id === msg.id)) return;
@@ -2283,13 +2422,13 @@ function createLobby(handlers) {
   peopleTab.onclick = $('social-back').onclick = () => select('people');
   $('social-invite').onclick = () => {
     modal.close();
-    handlers.onLobbyInvite(peer);
+    handlers.onLobbyInvite(resolvePeerClientId());
   };
   $('social-form').onsubmit = event => {
     event.preventDefault();
     const text = input.value.trim();
     if (!text) return tip('请输入消息');
-    if (!self || !handlers.onLobbySend(text, peer)) return tip('大厅未连接，请稍后重试');
+    if (!self || !handlers.onLobbySend(text, resolvePeerClientId())) return tip('大厅未连接，请稍后重试');
     input.value = '';
     input.focus();
   };
@@ -2316,9 +2455,15 @@ function createLobby(handlers) {
         self = data.clientId;
         ownIds.add(self);
       }
+      if (data.accountId) selfAccountId = data.accountId;
       users = Array.isArray(data.users) ? data.users : [];
+      const selfUser = users.find(u => u.clientId === self);
+      if (selfUser?.accountId) selfAccountId = selfUser.accountId;
       for (const id of names.keys()) if (!threads.has(id)) names.delete(id);
-      for (const u of users) names.set(u.clientId, u.name);
+      for (const u of users) {
+        names.set(u.clientId, u.name);
+        if (u.accountId) names.set(u.accountId, u.name);
+      }
       for (const id of ['home-online-count', 'social-total', 'social-size']) {
         $(id).textContent = data.onlineCount ?? users.length;
       }

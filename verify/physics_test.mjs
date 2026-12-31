@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  COURT, PHYSICS, SHOT_TYPES, getNetHeightAt, createShuttleState, createPlayerState,
+  COURT, PHYSICS, GAME_SPEED_DEFAULT, GAME_SPEED_OPTIONS, normalizeGameSpeed, getFlightRate,
+  SHOT_TYPES, getNetHeightAt, createShuttleState, createPlayerState,
   createMatchState, resetForServe, isInBounds, flightSeconds, stepShuttle, predictLandingPoint,
   attemptSwing, computeShotVelocity, computePositioningScore, evaluateHitWindow, executeHit, resolvePoint, applySoftMoveAssist, updatePlayerMovement,
   detectStrokeHand, getStaminaSpeedFactor, resetForServeDoubles, triggerSplitStep,
   applyLoadoutToPlayer, updatePlayerStamina, canTriggerBurst, addBladeEnergy, replaceShuttle,
 } from '../shared/physics.js';
+import { DEFAULT_SETTINGS, loadSettings, saveSettings } from '../src/settings.js';
 import { CHARACTERS, getEffectiveAttributes, getCharacterBurstSpec, getCombinedLoadoutStats, loadProfile, setLoadout, getEasterEggCareerStats, recordMatchResult } from '../src/profile.js';
 import { speedMpsToKmh } from '../src/replay.js';
 import { AI_PRESETS, createDoublesAIController, createAIController } from '../src/ai.js';
@@ -1522,4 +1524,76 @@ test('玩家加速 5%，受压失误只作用于电脑对手', () => {
       { aiOpponent, aiPressure: 0.35, enableRealism: true, rng: () => 0.2 });
     assert.equal(result.missedByPosition, aiOpponent);
   }
+});
+
+test('对局速率规范化、钳制与飞行时间倍率精确映射', () => {
+  assert.equal(GAME_SPEED_DEFAULT, 0.9);
+  assert.deepEqual(GAME_SPEED_OPTIONS, [0.7, 0.8, 0.9, 1.0, 1.1, 1.2]);
+  assert.equal(normalizeGameSpeed(undefined), 0.9);
+  assert.equal(normalizeGameSpeed(null), 0.9);
+  assert.equal(normalizeGameSpeed(''), 0.9);
+  assert.equal(normalizeGameSpeed('bad'), 0.9);
+  assert.equal(normalizeGameSpeed(NaN), 0.9);
+  assert.equal(normalizeGameSpeed(Infinity), 0.9);
+  assert.equal(normalizeGameSpeed(true), 0.9);
+  assert.equal(normalizeGameSpeed(2.0), 1.2);
+  assert.equal(normalizeGameSpeed(0.1), 0.7);
+  assert.equal(normalizeGameSpeed('1.14'), 1.1);
+  assert.equal(normalizeGameSpeed(1.16), 1.2);
+
+  assert.equal(getFlightRate(0.9), 0.84);
+  assert.equal(getFlightRate(undefined), 0.84);
+  close(getFlightRate(0.7), 0.84 * (0.7 / 0.9));
+  close(getFlightRate(1.0), 0.84 * (1.0 / 0.9));
+  close(getFlightRate(1.1), 0.84 * (1.1 / 0.9));
+  close(getFlightRate(1.2), 0.84 * (1.2 / 0.9));
+  assert.equal(getFlightRate(2.0), getFlightRate(1.2));
+
+  assert.equal(DEFAULT_SETTINGS.gameSpeed, 0.9);
+  assert.equal(createMatchState().gameSpeed, 0.9);
+  assert.equal(createMatchState({ gameSpeed: 2.0 }).gameSpeed, 1.2);
+  assert.equal(saveSettings({ gameSpeed: 2.0 }).gameSpeed, 1.2);
+  assert.equal(loadSettings().gameSpeed, 0.9);
+});
+
+test('1.2x 严格快于 0.9x 且落点一致精准界内，软吸附随速率换算', () => {
+  const { near, shuttle, match } = setup();
+  executeHit(shuttle, near, 'serve', 0, 0, match, { serveType: 'high' });
+  for (const base of [
+    shuttle,
+    shot('clear', { x: 0, y: 2.6, z: 4 }),
+    shot('drive', { x: 0, y: 1.8, z: 4 }),
+    shot('net', { x: 0, y: 1.45, z: 1 }),
+  ]) {
+    const landing = predictLandingPoint(base);
+    assert.ok(landing.inBounds, `${base.shotType} 基准落点应界内`);
+    const slow = createShuttleState(base);
+    const fast = createShuttleState(base);
+    let slowFrames = 0, fastFrames = 0;
+    while (slow.inFlight && slowFrames < 400) {
+      stepShuttle(slow, flightSeconds(1 / 60, 0.9));
+      slowFrames++;
+    }
+    while (fast.inFlight && fastFrames < 400) {
+      stepShuttle(fast, flightSeconds(1 / 60, 1.2));
+      fastFrames++;
+    }
+    assert.ok(fastFrames < slowFrames, `${base.shotType} 1.2x 应快于 0.9x`);
+    close(fastFrames / slowFrames, 0.9 / 1.2, 0.05);
+    close(slow.pos.z, landing.z, 1e-6);
+    close(fast.pos.z, landing.z, 1e-6);
+    close(speedMpsToKmh(Math.hypot(...Object.values(base.vel))),
+      Math.round(Math.hypot(...Object.values(base.vel)) * 3.6));
+  }
+
+  const player = createPlayerState('near');
+  player.x = 0;
+  player.z = 3.6;
+  const active = createShuttleState({ inFlight: true, lastHitter: 'far', vel: { x: 0, y: 0, z: 5 } });
+  const border = { side: 'near', inBounds: true, x: 1.2, z: 3.25, time: 1.25 * getFlightRate(0.9) };
+  assert.equal(applySoftMoveAssist(player, 0.6, 0.8, active, border, { gameSpeed: 0.9 }).assisted, true);
+  assert.equal(applySoftMoveAssist(player, 0.6, 0.8, active, border, { gameSpeed: 1.2 }).assisted, true);
+  const lateForSlow = { ...border, time: 1.25 * getFlightRate(1.1) };
+  assert.equal(applySoftMoveAssist(player, 0.6, 0.8, active, lateForSlow, { gameSpeed: 0.9 }).assisted, false);
+  assert.equal(applySoftMoveAssist(player, 0.6, 0.8, active, lateForSlow, { gameSpeed: 1.2 }).assisted, true);
 });
