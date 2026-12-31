@@ -6,7 +6,7 @@ import {
   createPlayerState,
   createMatchState,
   resetForServe, resetForServeDoubles, detectStrokeHand, triggerSplitStep,
-  stepShuttle,
+  flightSeconds, stepShuttle,
   predictLandingPoint, computePositioningScore, positioningGrade,
   evaluateHitWindow,
   executeHit, attemptSwing,
@@ -1232,7 +1232,7 @@ function applyAuthoritativeScore(data, initial = false) {
       applyRemoteHit(data.currentHit, striker);
       // A late entrant catches up without submitting an extra point claim.
       if (shuttle.inFlight && Number.isFinite(data.flightAgeMs)) {
-        stepShuttle(shuttle, clamp(data.flightAgeMs / 1000, 0, 8));
+        stepShuttle(shuttle, flightSeconds(clamp(data.flightAgeMs / 1000, 0, 8)));
       }
     }
   }
@@ -1980,7 +1980,7 @@ function stepSimulation(dt, now) {
     moveZ *= 0.25;
   }
   updatePlayerStamina(nearPlayer, moveX, moveZ, dt);
-  updatePlayerMovement(nearPlayer, moveX, moveZ, dt);
+  updatePlayerMovement(nearPlayer, moveX, moveZ, dt, 1.05);
   checkDirectionChange(performance.now());
   if (tutorial) updateTutorial();
 
@@ -1995,7 +1995,7 @@ function stepSimulation(dt, now) {
     const hw = evaluateHitWindow(player, shuttle, matchState);
     if (!hw.canHit) continue;
     const res = executeHit(shuttle, player, cmd.shotType || hw.recommendedShot || 'drive', cmd.aimX, now, matchState,
-      { ...realism, aiOpponent: player.side === 'far', serveType: player.side === 'near' ? serveType : 'short' });
+      { ...realism, aiPressure: cmd.aiPressure, aiOpponent: player.side === 'far', serveType: player.side === 'near' ? serveType : 'short' });
     if (res?.missedByPosition) showMiss(player, res);
     if (!res?.ok) continue;
     matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);
@@ -2021,7 +2021,7 @@ function stepSimulation(dt, now) {
 
 function advanceShuttle(dt, now) {
   if (shuttle.inFlight) {
-    accumulator += dt;
+    accumulator += flightSeconds(dt);
     let substeps = 0;
     while (accumulator >= PHYSICS.DT && substeps < 12) {
       accumulator -= PHYSICS.DT;
@@ -2030,9 +2030,10 @@ function advanceShuttle(dt, now) {
       if (replayAccumulator >= 1 / REPLAY_FPS) pushReplayFrame();
       const step = stepShuttle(shuttle, PHYSICS.DT);
       if (!step) break;
-      replayTime += PHYSICS.DT;
-      replayAccumulator += PHYSICS.DT;
-      netVib *= Math.exp(-3.85 * PHYSICS.DT);
+      const realDt = PHYSICS.DT / PHYSICS.FLIGHT_RATE;
+      replayTime += realDt;
+      replayAccumulator += realDt;
+      netVib *= Math.exp(-3.85 * realDt);
       if ((step.hitNet || step.netClip) && now - lastNetSound > 180) {
         lastNetSound = now;
         netVib = 0.7;

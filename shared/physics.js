@@ -8,7 +8,7 @@ export const COURT = Object.freeze({
 });
 
 export const PHYSICS = Object.freeze({
-  DT: 1 / 120, GRAVITY: 9.81, DRAG_K: 0.22, SHUTTLE_RADIUS: 0.035,
+  DT: 1 / 120, FLIGHT_RATE: 0.84, GRAVITY: 9.81, DRAG_K: 0.22, SHUTTLE_RADIUS: 0.035,
   PLAYER_REACH_X: 1.55, PLAYER_REACH_Z: 1.45, PLAYER_REACH_Y: 2.95,
   PLAYER_SPEED: 5.4, MATCH_WIN_SCORE: 11, MATCH_MAX_SCORE: 15,
 });
@@ -263,6 +263,11 @@ function advance(p, v, steps, result, flight) {
 
 function emptyResult() {
   return { landed: false, landPos: null, hitNet: false, netClip: false, crossedNet: false };
+}
+
+// 仅在实时入口换算，预测、固定步长和球速仍用物理时间。
+export function flightSeconds(realSeconds) {
+  return realSeconds * PHYSICS.FLIGHT_RATE;
 }
 
 export function stepShuttle(shuttle, dt = PHYSICS.DT) {
@@ -580,7 +585,8 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
   const score = isServe ? 1 : Math.min(dive ? 0.5 : 1, computePositioningScore(player, shuttle, hit));
   const timingTag = isServe ? 'sweet' : hit.timingTag;
   const underhit = timingTag === 'early' || timingTag === 'late';
-  const pressure = Math.max(0, (shuttle.receiveDifficulty ?? 0.5) - 0.7);
+  const aiPressure = options.aiOpponent && !isServe ? options.aiPressure ?? 0 : 0;
+  const pressure = Math.max(aiPressure, (shuttle.receiveDifficulty ?? 0.5) - 0.7);
   const weakClear = options.aiOpponent && shotType === 'clear' && pressure > 0 && rng() < pressure * 1.2;
   const opportunityBall = !isServe && (underhit || score < 0.45 || weakClear);
   const receiveDifficulty = isServe ? 0.5 : opportunityBall ? 0.1 + 0.28 * score
@@ -591,8 +597,9 @@ export function executeHit(shuttle, player, shotType, aimX = 0, nowMs = 0, match
   const softReturn = strict && opportunityBall && !dive && !burst;
   const deviation = Math.max(1 - score, strict && underhit ? 0.55 : 0);
   const skill = shotSkill(player);
-  if (coupled && !dive && score < 0.45 && options.forceFrameShot !== true
-      && rng() < (0.58 - 0.16 * skill) * (1 - score / 0.45) ** 2) {
+  const missRisk = !dive && score < 0.45 ? (0.58 - 0.16 * skill) * (1 - score / 0.45) ** 2 : 0;
+  if (coupled && options.forceFrameShot !== true
+      && ((aiPressure > 0 && rng() < aiPressure * 0.65) || (missRisk > 0 && rng() < missRisk))) {
     return { ...position, ok: false, missedByPosition: true, shotType, actionType, hitTime: nowMs, isServe, speed: 0 };
   }
   player.matchFormat = matchState?.matchFormat ?? 'singles';
@@ -735,7 +742,7 @@ export function resolvePoint(matchState, landingResult, shuttle) {
 export function applySoftMoveAssist(player, inputX, inputZ, shuttle, landing, options = {}) {
   const original = { moveX: inputX, moveZ: inputZ, assisted: false };
   if (!player || !shuttle?.inFlight || !landing || landing.side !== player.side
-      || !landing.inBounds || !(landing.time <= 1.25)) return original;
+      || !landing.inBounds || !(landing.time / PHYSICS.FLIGHT_RATE <= 1.25)) return original;
 
   const inputLength = Math.hypot(inputX, inputZ);
   if (!(inputLength > 0.15)) return original;
@@ -759,7 +766,7 @@ export function applySoftMoveAssist(player, inputX, inputZ, shuttle, landing, op
   return { moveX: x * scale, moveZ: z * scale, assisted: true };
 }
 
-export function updatePlayerMovement(player, inputX, inputZ, dt) {
+export function updatePlayerMovement(player, inputX, inputZ, dt, speedScale = 1) {
   const sign = sideSign(player.side);
   const fatigueScale = getStaminaSpeedFactor((player.stamina ?? 1) * 100);
   player.isExhausted = player.stamina < 0.25;
@@ -776,7 +783,7 @@ export function updatePlayerMovement(player, inputX, inputZ, dt) {
       setStep(player, 'chasse', 0.14, inputX, inputZ);
     } else setStep(player, 'idle', 0);
   }
-  const speed = PHYSICS.PLAYER_SPEED * (player.moveSpeedScale || 1) * fatigueScale;
+  const speed = PHYSICS.PLAYER_SPEED * speedScale * (player.moveSpeedScale || 1) * fatigueScale;
   const scale = speed / Math.max(1, Math.hypot(inputX, inputZ));
   const x = clamp(player.x + inputX * scale * dt, -COURT.HALF_DOUBLES_WIDTH, COURT.HALF_DOUBLES_WIDTH);
   const z = sign * clamp(sign * (player.z + inputZ * scale * dt), 0.3, COURT.HALF_LENGTH);

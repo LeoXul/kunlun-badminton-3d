@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   COURT, PHYSICS, SHOT_TYPES, getNetHeightAt, createShuttleState, createPlayerState,
-  createMatchState, resetForServe, isInBounds, stepShuttle, predictLandingPoint,
+  createMatchState, resetForServe, isInBounds, flightSeconds, stepShuttle, predictLandingPoint,
   attemptSwing, computeShotVelocity, computePositioningScore, evaluateHitWindow, executeHit, resolvePoint, applySoftMoveAssist, updatePlayerMovement,
   detectStrokeHand, getStaminaSpeedFactor, resetForServeDoubles, triggerSplitStep,
   applyLoadoutToPlayer, updatePlayerStamina, canTriggerBurst, addBladeEnergy, replaceShuttle,
 } from '../shared/physics.js';
 import { CHARACTERS, getEffectiveAttributes, getCharacterBurstSpec, getCombinedLoadoutStats, loadProfile, setLoadout, getEasterEggCareerStats, recordMatchResult } from '../src/profile.js';
+import { speedMpsToKmh } from '../src/replay.js';
 import { AI_PRESETS, createDoublesAIController, createAIController } from '../src/ai.js';
 import { createEasterEggState, checkLinLeeDuel, onEasterEggHit, onEasterEggPoint, getEasterEggSummary } from '../src/easter_eggs.js';
 
@@ -68,7 +69,7 @@ test('微吸附朝两侧各自的接球位转向，保留摇杆推幅且斜向�
 test('微吸附随距离缩小而衰减，遵守距离、剩余时间和强度设置', () => {
   const player = createPlayerState('near'), shuttle = createShuttleState({ inFlight: true });
   const move = (x, time = 1.25, strength) => applySoftMoveAssist(player, 0.6, 0.8, shuttle,
-    { side: 'near', inBounds: true, x, z: 3.25, time }, { strength });
+    { side: 'near', inBounds: true, x, z: 3.25, time: time * PHYSICS.FLIGHT_RATE }, { strength });
   const closeMove = move(0.22), farMove = move(2.5);
   assert.ok(closeMove.assisted && farMove.assisted);
   assert.ok(closeMove.moveX > 0.6 && closeMove.moveX < farMove.moveX);
@@ -349,7 +350,7 @@ test('四档 AI 均能发球、跑位、接发并连续对打，切档后重置�
         const landing = predictLandingPoint(shuttle);
         assert.ok(landing.inBounds && landing.crossesNet && landing.side === other.side);
       }
-      const result = stepShuttle(shuttle, dt);
+      const result = stepShuttle(shuttle, dt * PHYSICS.FLIGHT_RATE);
       assert.ok(!result.landed, `${id} 第 ${match.rallyCount} 拍未回球`);
     }
     assert.ok(moved && match.rallyCount >= 10, id);
@@ -378,7 +379,7 @@ test('AI 根据对手位置选落点，放过出界来球，死球时不击球',
       break;
     }
     updatePlayerMovement(far, cmd.moveX, cmd.moveZ, dt);
-    stepShuttle(incoming, dt);
+    stepShuttle(incoming, dt * PHYSICS.FLIGHT_RATE);
   }
   assert.ok(sent);
   const out = createShuttleState({
@@ -593,10 +594,10 @@ test('省队和宗师在反应后立即抢扑或鱼跃，不等待常规击球�
     const s = incomingAt(far, type === 'net_kill' ? 2.3 : 0.6);
     if (type === 'dive_save') s.pos.x = 2.2;
     const ai = createAIController(id, { seed: 42 });
-    const cmd = ai.update(0.15, far, near, s, match, 150);
+    const cmd = ai.update(0.36, far, near, s, match, 360);
     assert.ok(cmd.wantHit);
     assert.equal(cmd.shotType, type);
-    assert.equal(executeHit(s, far, cmd.shotType, cmd.aimX, 150, match).actionType, type);
+    assert.equal(executeHit(s, far, cmd.shotType, cmd.aimX, 360, match).actionType, type);
   }
 });
 
@@ -728,7 +729,7 @@ function returnClears(ai, count) {
         break;
       }
       updatePlayerMovement(far, cmd.moveX, cmd.moveZ, dt);
-      stepShuttle(s, dt);
+      stepShuttle(s, dt * PHYSICS.FLIGHT_RATE);
     }
   }
   assert.equal(returns.length, count);
@@ -1373,7 +1374,7 @@ test('v3.4 早晚挥拍和失位送机会球，甜区压线提高接球难度', 
   }
 });
 
-test('v3.4 三档 AI 抢杀机会球，高压来球延迟反应', () => {
+test('三档 AI 等待反应后按概率抢杀机会球，高压来球延迟反应', () => {
   for (const id of ['club', 'provincial', 'master']) {
     const { near, far, match } = setup();
     match.phase = 'rally';
@@ -1383,7 +1384,10 @@ test('v3.4 三档 AI 抢杀机会球，高压来球延迟反应', () => {
     assert.ok(!respond().wantHit);
     s.receiveDifficulty = 0.2;
     s.opportunityBall = true;
-    assert.equal(respond().shotType, 'smash');
+    assert.equal(respond().wantHit, false);
+    const attacks = Array.from({ length: 64 }, (_, seed) => createAIController(id, { seed })
+      .update(0.5, far, near, s, match, 500).shotType).filter(type => type === 'smash').length;
+    assert.ok(attacks > 0 && attacks < 48);
   }
 });
 
@@ -1393,7 +1397,9 @@ test('四档对手逐级增强，双打队友保留原跑速和发球反应', ()
     const speed = [0.64, 0.86, 0.96, 1][i], delay = [320, 175, 105, 48][i];
     assert.ok(p.moveSpeedScale < speed && p.reactionDelayMs > delay);
     assert.ok(p.errorRadius > [0.94, 0.48, 0.24, 0.08][i]);
-    assert.ok(Math.abs(p.smashChance / [0.09, 0.25, 0.45, 0.64][i] - 0.75) < 0.051);
+    close(p.smashChance, [0.05, 0.14, 0.25, 0.36][i]);
+    close(p.moveSpeedScale, [0.43, 0.55, 0.68, 0.82][i]);
+    assert.equal(p.reactionDelayMs, [620, 470, 320, 190][i]);
     if (previous) {
       for (const k of ['moveSpeedScale', 'perfectChance', 'smashChance']) assert.ok(p[k] > previous[k]);
       for (const k of ['reactionDelayMs', 'errorRadius']) assert.ok(p[k] < previous[k]);
@@ -1480,5 +1486,40 @@ test('双方左右区高远发球越网后深落对角发球区', () => {
       const [min, max] = doubles ? [5.25, 5.75] : [5.85, 6.45];
       assert.ok(Math.abs(z) >= min && Math.abs(z) <= max);
     }
+  }
+});
+
+test('实时飞行按 0.84 倍推进，轨迹、落点和测速保持物理值', () => {
+  close(PHYSICS.FLIGHT_RATE, 0.84);
+  const { near, shuttle, match } = setup();
+  executeHit(shuttle, near, 'serve', 0, 0, match, { serveType: 'high' });
+  for (const ball of [shuttle, shot('clear', { x: 0, y: 2.6, z: 4 }),
+    shot('drive', { x: 0, y: 1.8, z: 4 }), shot('net', { x: 0, y: 1.45, z: 1 })]) {
+    const ref = createShuttleState(ball);
+    const landing = predictLandingPoint(ref);
+    let frames = 0;
+    while (ball.inFlight && frames < 300) {
+      stepShuttle(ball, flightSeconds(1 / 60));
+      stepShuttle(ref, 0.014);
+      assert.deepEqual(ball.pos, ref.pos);
+      assert.deepEqual(ball.vel, ref.vel);
+      close(speedMpsToKmh(Math.hypot(...Object.values(ball.vel))), Math.round(Math.hypot(...Object.values(ref.vel)) * 3.6));
+      frames++;
+    }
+    close(frames / 60, landing.time / 0.84, 0.03);
+    close(ball.pos.z, landing.z);
+  }
+});
+
+test('玩家加速 5%，受压失误只作用于电脑对手', () => {
+  const player = createPlayerState('near'), bot = createPlayerState('far');
+  updatePlayerMovement(player, 1, 0, 1 / 60, 1.05);
+  updatePlayerMovement(bot, 1, 0, 1 / 60);
+  close(player.vx, bot.vx * 1.05);
+  for (const aiOpponent of [true, false]) {
+    const p = createPlayerState('far');
+    const result = executeHit(incomingAt(p, 2.3), p, 'clear', 0, 0, null,
+      { aiOpponent, aiPressure: 0.35, enableRealism: true, rng: () => 0.2 });
+    assert.equal(result.missedByPosition, aiOpponent);
   }
 });

@@ -1,4 +1,4 @@
-import { createShuttleState, stepShuttle } from '../shared/physics.js';
+import { flightSeconds, createShuttleState, stepShuttle } from '../shared/physics.js';
 
 export const HIGHLIGHT_LABELS = Object.freeze({
   smash: 'SMASH 重杀',
@@ -183,16 +183,17 @@ function buildDemo(frames, fallbackState) {
     const s = f.shuttle;
     if (dt < 0) {
       // 高远来球在击球点连续衔接出拍轨迹。
-      s.x = hit.x + dt;
-      s.y = hit.y - 4 * dt - 4.905 * dt * dt;
-      s.z = hit.z + 6 * dt;
+      const flightDt = flightSeconds(dt);
+      s.x = hit.x + flightDt;
+      s.y = hit.y - 4 * flightDt - 4.905 * flightDt * flightDt;
+      s.z = hit.z + 6 * flightDt;
       s.vx = 1;
-      s.vy = -4 - 9.81 * dt;
+      s.vy = -4 - 9.81 * flightDt;
       s.vz = 6;
       s.shotType = 'clear';
       s.quality = 0.8;
     } else {
-      if (i > contact) stepShuttle(flight, 1 / DEMO_FPS);
+      if (i > contact) stepShuttle(flight, flightSeconds(1 / DEMO_FPS));
       s.x = flight.pos.x;
       s.y = flight.pos.y;
       s.z = flight.pos.z;

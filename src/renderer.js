@@ -1,3 +1,4 @@
+import { PHYSICS } from '../shared/physics.js';
 import * as THREE from '../vendor/three.module.js';
 import { buildCourtScene, buildShuttleMesh, COURT_DIMENSIONS } from './court_mesh.js';
 import { buildPlayerMesh } from './player_mesh.js';
@@ -1144,7 +1145,7 @@ export function createRenderer(canvas) {
     if (grade) positionRing.material.color.setHex(grade === 'good' ? 0x13ff96 : grade === 'mid' ? 0xffbf24 : 0xff354e);
     landingGroup.position.set(landing.x, 0.019, landing.z);
 
-    const timeLeft = Math.max(0, Number(landing.time) || 0);
+    const timeLeft = Math.max(0, Number(landing.time) / PHYSICS.FLIGHT_RATE || 0);
     const isParry = Boolean(hitWindow && hitWindow.isParryWindow);
     const isPerfect = Boolean(hitWindow && hitWindow.isPerfectWindow);
     const canHit = Boolean(hitWindow && hitWindow.canHit);
