@@ -1,6 +1,5 @@
 // 生涯档案、选手/球拍数据与扩展模式常量（纯离线 localStorage）
 const STORAGE_KEY = 'shuttle_blade_profile_v1';
-const STAT_KEYS = ['moveSpeedScale', 'powerScale', 'netControlScale', 'staminaDrainScale', 'techniqueScale', 'deceptionScale', 'backhandScale'];
 
 function withStats(character) {
   const { power, speed, stamina, technique } = character.attrs;
@@ -82,10 +81,17 @@ export function deleteCustomPlayer(id) {
 }
 
 export const RACKETS = [
-  { id: 'carbon', name: '碳素标准拍', desc: '均衡顺手', accentColor: 0x38bdf8, stats: { moveSpeedScale: 1.00, powerScale: 1.00, netControlScale: 1.00, staminaDrainScale: 1.00 } },
-  { id: 'heavy',  name: '重头进攻拍', desc: '扣杀加力', accentColor: 0xf59e0b, stats: { moveSpeedScale: 0.98, powerScale: 1.04, netControlScale: 0.99, staminaDrainScale: 1.03 } },
-  { id: 'aero',   name: '破风速挥拍', desc: '灵动省力', accentColor: 0x10b981, stats: { moveSpeedScale: 1.03, powerScale: 0.99, netControlScale: 1.00, staminaDrainScale: 0.95 } },
-  { id: 'flex',   name: '柔韧控网拍', desc: '网前细腻', accentColor: 0xa855f7, stats: { moveSpeedScale: 1.00, powerScale: 0.99, netControlScale: 1.04, staminaDrainScale: 0.98 } }
+  { id: 'carbon', name: '碳素均衡拍', tag: '均衡', desc: '均衡顺手', frameColor: 0x24354a, gripColor: 0x142134,
+    attrsDelta: { power: 0, speed: 0, stamina: 2, technique: 2 }, accentColor: 0x38bdf8, stats: { moveSpeedScale: 1.00, powerScale: 1.00, netControlScale: 1.00, staminaDrainScale: 1.00 } },
+  { id: 'heavy',  name: '重炮进攻拍', tag: '进攻', desc: '重杀拉满、挥重稍沉', frameColor: 0x991b1b, gripColor: 0x211713,
+    attrsDelta: { power: 10, speed: -4, stamina: -4, technique: 0 }, accentColor: 0xf59e0b, stats: { moveSpeedScale: 0.98, powerScale: 1.04, netControlScale: 0.99, staminaDrainScale: 1.03 } },
+  { id: 'aero',   name: '破风极速拍', tag: '极速', desc: '极速挥拍与跑动省力', frameColor: 0x075985, gripColor: 0xf0fdfa,
+    attrsDelta: { power: -3, speed: 9, stamina: 6, technique: 1 }, accentColor: 0x10b981, stats: { moveSpeedScale: 1.03, powerScale: 0.99, netControlScale: 1.00, staminaDrainScale: 0.95 } },
+  { id: 'flex',   name: '控球甜区拍', tag: '控球', desc: '超大甜区、假动作与搓网拉满', frameColor: 0x581c87, gripColor: 0xede9fe,
+    attrsDelta: { power: -3, speed: 1, stamina: 4, technique: 10 }, accentColor: 0xa855f7, stats: { moveSpeedScale: 1.00, powerScale: 0.99, netControlScale: 1.04, staminaDrainScale: 0.98 } },
+  { id: 'master', name: '昆仑玄刃拍', tag: '宗师', desc: '全维压迫旗舰涂装', frameColor: 0x161620, gripColor: 0x701818,
+    attrsDelta: { power: 6, speed: 5, stamina: 4, technique: 5 }, accentColor: 0xffd369,
+    stats: { moveSpeedScale: 1.04, powerScale: 1.05, netControlScale: 1.04, staminaDrainScale: 0.97 } }
 ];
 
 export const RANKS = [
@@ -230,14 +236,45 @@ export function getRacketById(id) {
   }
 }
 
-export function getCombinedLoadoutStats(characterId, racketId) {
-  const character = getCharacterById(characterId);
-  const racket = getRacketById(racketId);
-  const combined = {};
-  for (const key of STAT_KEYS) {
-    combined[key] = Number((character.stats[key] * (racket.stats[key] ?? 1)).toFixed(4));
+const bursts = {
+  xulei: { shotType: 'smash', name: '重炮爆杀', shortName: '爆杀', desc: '超高速陡峭重炮扣杀', theme: 'fire', powerMult: 1.24 },
+  liyan: { shotType: 'drive', name: '疾风连抽', shortName: '连抽', desc: '贴网激光级平抽压迫', theme: 'wind', powerMult: 1.22 },
+  huanglingsheng: { shotType: 'feint', name: '鬼手二次骗', shortName: '鬼手', desc: '极致停顿二次变线晃倒对手', theme: 'phantom', powerMult: 1.18 },
+  zhangli: { shotType: 'drop', name: '闪电劈吊', shortName: '劈吊', desc: '贴网极速急坠劈吊死角', theme: 'lightning', powerMult: 1.20 },
+  lindan: { shotType: 'smash', name: '超级重杀', shortName: '超杀', desc: '宗师级暴力跳杀钉地板', theme: 'gold', powerMult: 1.28 },
+  leechongwei: { shotType: 'drive', name: '闪电突击', shortName: '突击', desc: '宗师级极速贴网突击抽压', theme: 'thunder', powerMult: 1.26 },
+};
+
+export function getCharacterBurstSpec(characterOrId) {
+  const c = characterOrId?.id ? characterOrId : getCharacterById(characterOrId);
+  return { ...(bursts[c.templateId ?? c.id] ?? bursts.xulei) };
+}
+
+export function getEffectiveAttributes(characterOrId, racketOrId) {
+  const character = characterOrId?.attrs ? characterOrId : getCharacterById(characterOrId);
+  const racket = racketOrId?.attrsDelta ? racketOrId : getRacketById(racketOrId);
+  const base = { ...character.attrs }, delta = { ...racket.attrsDelta }, total = {};
+  for (const key of ['power', 'speed', 'stamina', 'technique']) {
+    total[key] = Math.max(35, Math.min(110, base[key] + delta[key]));
   }
-  return { ...combined, attrs: { ...character.attrs }, handedness: character.handedness, character };
+  return { character, racket, base, delta, total };
+}
+
+export function getCombinedLoadoutStats(characterOrId, racketOrId) {
+  const { character, base, total } = getEffectiveAttributes(characterOrId, racketOrId);
+  const { power, speed, stamina, technique } = total;
+  const scale = value => 1 + (value - 60) * (value < 60 ? 0.005 : 0.008);
+  return {
+    character, attrs: base, effectiveAttrs: total, handedness: character.handedness,
+    burstSpec: getCharacterBurstSpec(character),
+    moveSpeedScale: scale(speed), powerScale: scale(power),
+    staminaDrainScale: 2 - scale(stamina), staminaRecoveryScale: scale(stamina),
+    netControlScale: scale(technique), techniqueScale: scale(technique),
+    deceptionScale: scale(0.78 * technique + 0.22 * speed),
+    backhandScale: scale(0.8 * technique + 0.2 * power),
+    sweetSpotScale: scale(technique), accuracyScale: scale(0.7 * technique + 0.3 * stamina),
+    swingSpeedScale: scale(0.65 * speed + 0.35 * power),
+  };
 }
 
 export function loadProfile() {

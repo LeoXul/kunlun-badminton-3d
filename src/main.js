@@ -9,7 +9,7 @@ import {
   stepShuttle,
   predictLandingPoint, computePositioningScore, positioningGrade,
   evaluateHitWindow,
-  executeHit,
+  executeHit, attemptSwing,
   resolvePoint,
   applySoftMoveAssist,
   applyLoadoutToPlayer,
@@ -31,7 +31,7 @@ import { CAMERA_MODES, COURT_THEMES, loadSettings, saveSettings } from './settin
 import { createReplayBuffer, createReplayController, shouldTriggerHighlight, speedMpsToKmh } from './replay.js';
 import {
   TOURNAMENT_ROUNDS, getRankForPoints, getDailySeed, getCharacterById,
-  getCombinedLoadoutStats, loadProfile, setLoadout, recordMatchResult
+  getCombinedLoadoutStats, getEffectiveAttributes, getCharacterBurstSpec, loadProfile, setLoadout, recordMatchResult
 } from './profile.js';
 
 const EMOTE_LABELS = { nice: '好球!', steady: '稳住!', again: '再来!', fire: '燃起来!' };
@@ -317,8 +317,7 @@ let farPlayer = createPlayerState('far');
 let shuttle = createShuttleState();
 let aiController = null;
 let landing = null;
-let hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
-let bufferedShot = null;
+let hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState, true);
 
 let slowMoStart = -Infinity;
 let singleTimeMs = 0;
@@ -432,13 +431,14 @@ function remotePlayer(data) {
 
 function applyLoadout() {
   const configs = {};
-  function equip(key, player, id, racket = 'carbon') {
-    const c = getCharacterById(id);
-    applyLoadoutToPlayer(player, getCombinedLoadoutStats(c.id, racket));
+  function equip(key, player, id, racketId = 'carbon') {
+    const { character: c, racket } = getEffectiveAttributes(id, racketId);
+    const stats = getCombinedLoadoutStats(c, racket);
+    applyLoadoutToPlayer(player, stats);
     player.characterId = c.id;
     player.matchFormat = matchState.matchFormat;
     configs[key] = { characterId: c.id, handedness: c.handedness, primaryColor: c.primaryColor,
-      accentColor: c.accentColor };
+      accentColor: c.accentColor, racket };
   }
   equip('near', nearPlayer, mode === 'spectator' ? occupied(nearPlayer)?.characterId : profile.characterId, profile.racketId);
   if (nearPartner) {
@@ -446,7 +446,10 @@ function applyLoadout() {
     equip('far', farPlayer, occupied(farPlayer)?.characterId || 'leechongwei');
     equip('farPartner', farPartner, occupied(farPartner)?.characterId || occupied(farPlayer)?.partnerCharacterId || 'zhangli');
   }
+  // setPlayersConfig 将球拍传给对应 mesh.applyRacketVisual，换拍时保留动作。
   renderer.setPlayersConfig?.(configs);
+  controls.setBurstSpec(nearPlayer.burstSpec);
+  controls.setBurstState(canTriggerBurst(nearPlayer), nearPlayer.burstSpec);
 }
 
 function feintDeceived(player) {
@@ -531,7 +534,6 @@ function resetRally() {
     nearPlayer.stamina = nearStamina;
     farPlayer.stamina = farStamina;
   }
-  bufferedShot = null;
   landing = null;
   syncBroadcastHud();
   syncServeTactic();
@@ -658,7 +660,6 @@ function updateNetworkPause() {
   const paused = reconnecting || peerReconnecting;
   if (paused) {
     stopReplay();
-    bufferedShot = null;
     clearServeTimer();
     ui.hideEmotePicker?.();
   } else {
@@ -934,7 +935,6 @@ function pushReplayFrame(event = null) {
 function showReplay() {
   const { highlight, slowScale } = replayCtrl.getInfo();
   lastReplayFrameTime = performance.now();
-  bufferedShot = null;
   captureImpact = false;
   holdFrameUntil = 0;
   ui.showReplayOverlay({ ...highlight, slowScale });
@@ -1008,12 +1008,6 @@ function showMiss(player, result) {
   recordPosition(player, result.positioningScore);
   const slot = player === nearPartner ? 'nearPartner' : player === farPartner ? 'farPartner' : player.side;
   renderer.triggerSwing(slot, result.shotType, detectStrokeHand(player, shuttle.pos), 'late');
-  if (player === nearPlayer) {
-    matchStats.misses++;
-    matchStats.missTotal += result.positioningScore;
-    bufferedShot = null;
-    ui.showHitFeedback?.('脚步未到·挥空!', 'late');
-  }
 }
 
 function celebrateEgg(ev) {
@@ -1062,10 +1056,10 @@ function checkHitEggs(player, shotType, actionType, pos, speedKmh) {
   }
 }
 
-function showHit(player, shotType, quality, pos, actionType = hitAction(player, shotType, quality, pos)) {
+function showHit(player, shotType, quality, pos, actionType = hitAction(player, shotType, quality, pos), underhit = false) {
   missedPlayers.clear();
   if (shotType !== 'serve') recordPosition(player, shuttle.positioningScore);
-  const q = actionType === 'burst' ? 'burst' : effectQuality(shotType, quality);
+  const q = actionType === 'burst' ? 'burst' : underhit ? 'late' : effectQuality(shotType, quality);
   // 发球、双方回击和联机同步均在首个物理步衰减之前采样。
   const { x, y, z } = shuttle.releaseVelocity ?? shuttle.vel;
   const speed = Math.hypot(x, y, z);
@@ -1110,7 +1104,8 @@ function showHit(player, shotType, quality, pos, actionType = hitAction(player, 
   }
   if (player === nearPlayer && tutorial) updateTutorial(true);
   const poseHint = actionType === 'burst' ? 'jump_smash' : actionType === 'normal' ? undefined : actionType;
-  audio.playHit(shotType, quality, {
+  if (underhit) audio.playUnderhit();
+  if (!underhit || q === 'burst') audio.playHit(q === 'burst' ? 'burst' : shotType, quality, {
     isFrameShot: shuttle.isFrameShot, timingGrade: shuttle.timingGrade,
     power: 0.72 + 0.4 * clamp(speed / 55, 0, 1)
   });
@@ -1137,7 +1132,10 @@ function showHit(player, shotType, quality, pos, actionType = hitAction(player, 
   } else if (actionType === 'burst') {
     renderer.triggerBurstActivation?.(player.side, pos);
     renderer.triggerShake(1.25, 0.35);
-    ui.showHitFeedback?.('羽刃必杀!', 'burst');
+    const character = getCharacterById(player.characterId ?? occupied(player)?.characterId);
+    const spec = player.burstSpec ?? getCharacterBurstSpec(character.id);
+    ui.showHitFeedback?.(spec.name + '!', 'burst');
+    ui.showEasterEggBanner?.({ badge: '⚡', title: `${character.name} · ${spec.name}！` });
     controls.triggerHaptic?.('perfect');
   }
   if (player === nearPlayer && shuttle.positioningGrade === 'poor') {
@@ -1240,7 +1238,6 @@ function applyAuthoritativeScore(data, initial = false) {
   if (matchState.phase === 'point_over' || matchState.phase === 'match_over') {
     shuttle.inFlight = false;
     shuttleCorrection = null;
-    bufferedShot = null;
   }
   if (data.rallyCount !== undefined) matchState.rallyCount = data.rallyCount;
   // 本地已判分时，服务端确认同一分不再欢呼。
@@ -1271,7 +1268,12 @@ function applyRemoteHit(hit, player) {
   }
   const before = matchState.rallyCount;
   let actionType = hit.actionType;
-  const shotType = actionType === 'burst' || hit.quality === 'burst' ? 'burst' : hit.shotType || 'drive';
+  if (hit.burst || hit.quality === 'burst') actionType = 'burst';
+  const shotType = hit.shotType || 'drive';
+  if (hit.burst && hit.burstCharacterId) {
+    player.characterId = getCharacterById(hit.burstCharacterId).id;
+    player.burstSpec = getCharacterBurstSpec(player.characterId);
+  }
   const quality = hit.quality ?? (hit.isParry ? 1.2 : hit.isPerfect ? 1 : 0.6);
   const q = hit.isParry ? 'parry' : hit.isPerfect ? 'perfect' : effectQuality(shotType, quality);
   const pos = hit.pos || null;
@@ -1297,7 +1299,10 @@ function applyRemoteHit(hit, player) {
     }
     shuttle.strokeHand = hit.strokeHand ?? detectStrokeHand(player, shuttle.pos);
     shuttle.isFeint = shotType === 'feint';
-    shuttle.feintSteps = shuttle.isFeint && hit.delayedRelease ? 10 : 0;
+    shuttle.feintSteps = shuttle.isFeint && hit.delayedRelease ? (hit.burst ? 18 : 10) : 0;
+    shuttle.receiveDifficulty = Number.isFinite(hit.receiveDifficulty) ? clamp(hit.receiveDifficulty, 0, 1) : 0.5;
+    shuttle.opportunityBall = !!hit.opportunityBall;
+    shuttle.burst = !!hit.burst;
     shuttle.releaseVelocity = shuttle.feintSteps ? vel : null;
     if (shuttle.feintSteps) shuttle.vel = { x: -Math.sign(vel.x || 1) * 0.6, y: 0, z: 0 };
     shuttle.netSpin = Number.isFinite(hit.netSpin) ? hit.netSpin : 0;
@@ -1330,10 +1335,10 @@ function applyRemoteHit(hit, player) {
   matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);
   matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
 
-  const isParry = q === 'parry';
-  const isPerfect = q === 'perfect';
+  const isParry = actionType !== 'burst' && !hit.underhit && q === 'parry';
+  const isPerfect = actionType !== 'burst' && !hit.underhit && q === 'perfect';
   lastHitstopMs = isParry ? 90 : isPerfect ? 75 : 0;
-  showHit(player, shotType, q, pos || shuttle.pos, actionType);
+  showHit(player, shotType, q, pos || shuttle.pos, actionType, hit.underhit);
   if (isParry) renderer.triggerShake(0.7, 0.25);
   else if (isPerfect) renderer.triggerShake(0.85, 0.3);
   if (isParry) ui.announce?.('极限弹反!', 'parry');
@@ -1358,7 +1363,6 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   lastFastMove = null;
   previousFootwork = null;
   lastSqueakMs = -Infinity;
-  bufferedShot = null;
   joiningInvite = false;
   danmaku.clear();
   lastCrowdMs = -Infinity;
@@ -1406,7 +1410,7 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
   applyLoadout();
   if (!nearPartner) renderer.setPlayerColors('far', { characterId: '', handedness: 'right', primaryColor: round?.opponentColor ?? 0xe11d48, accentColor: 0xf8fafc });
   landing = null;
-  hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
+  hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState, true);
   matchStats = freshStats();
   slowMoStart = -Infinity;
   holdFrameUntil = 0;
@@ -1597,7 +1601,6 @@ function backHome() {
   roomId = spectatorNearName = '';
   myRole = 'p1';
   resetInterpolation();
-  bufferedShot = null;
   mode = 'idle';
   updateSpectators(0);
   ui.setReconnectBanner?.('');
@@ -1666,7 +1669,7 @@ function doServe() {
   return res;
 }
 
-function attemptPlayerShot(shotType, aimX, force = false) {
+function attemptPlayerShot(shotType, aimX, options = {}) {
   if (replayCtrl.isActive() || !canPlay() || matchState.phase === 'match_over') return null;
   audio.unlock();
   if (matchState.phase === 'serve') {
@@ -1674,34 +1677,41 @@ function attemptPlayerShot(shotType, aimX, force = false) {
   }
   if (matchState.phase !== 'rally') return null;
 
-  const hw = evaluateHitWindow(nearPlayer, shuttle, matchState);
-  if (missedPlayers.has(nearPlayer)) return null;
-  if (!force && !hw.canHit) {
-    bufferedShot = { shotType, aimX, expiresAt: performance.now() + 180 };
-    return null;
-  }
-  if (!force && shuttle.inFlight === false) return null;
-
-  const effectiveShot = shotType === 'burst' && !canTriggerBurst(nearPlayer)
-    ? 'smash' : shotType || hw.recommendedShot || 'drive';
+  const spec = nearPlayer.burstSpec;
+  const effectiveShot = shotType || 'drive';
+  if (!SHOT_TYPES.includes(effectiveShot) || effectiveShot === 'serve') return null;
+  const burst = canTriggerBurst(nearPlayer) && spec?.shotType === effectiveShot && options.burst !== false;
   const beforeStats = { ...matchState.stats };
   const beforeRally = matchState.rallyCount;
   if (aimX == null && (effectiveShot === 'feint' || effectiveShot === 'net')) {
     const axis = controls.getMoveVector().x;
     aimX = Math.abs(axis) > 0.15 ? axis : effectiveShot === 'feint' ? -Math.sign(shuttle.pos.x || 1) * 0.8 : 0;
   }
-  const res = executeHit(shuttle, nearPlayer, effectiveShot, aimX, performance.now(), matchState, realism);
-  if (res?.missedByPosition) showMiss(nearPlayer, res);
-  if (!res || res.ok === false) return res || null;
+  const res = attemptSwing(shuttle, nearPlayer, effectiveShot, aimX, performance.now(), matchState,
+    { ...realism, burst, strictTiming: true });
+  if (res.reason === 'cooldown') return res;
+  controls.setSwingCooldown(1);
+  if (res.swung && res.whiff) {
+    const hand = detectStrokeHand(nearPlayer, shuttle.pos);
+    renderer.triggerSwing('near', effectiveShot, hand, 0.5, 'whiff');
+    audio.playSwingWhoosh(false);
+    ui.showHitFeedback?.('挥空!', 'late');
+    const score = computePositioningScore(nearPlayer, shuttle, evaluateHitWindow(nearPlayer, shuttle, matchState, true));
+    recordPosition(nearPlayer, score);
+    matchStats.misses++;
+    matchStats.missTotal += score;
+    return res;
+  }
+  if (!res.hit) return res;
+  controls.setBurstState(canTriggerBurst(nearPlayer), spec);
 
   shuttleCorrection = null;
-  bufferedShot = null;
   if (mode === 'training') {
     trainingStreak++;
     bestTrainingStreak = Math.max(bestTrainingStreak, trainingStreak);
   }
   const q = res.quality ?? 0.5;
-  const effect = effectQuality(res.shotType || effectiveShot, q);
+  const effect = res.burst ? 'burst' : res.underhit ? 'late' : effectQuality(res.shotType || effectiveShot, q);
   const isParry = effect === 'parry';
   const isPerfect = effect === 'perfect';
 
@@ -1724,11 +1734,16 @@ function attemptPlayerShot(shotType, aimX, force = false) {
 
   lastHitstopMs = isParry ? 90 : isPerfect ? 75 : 0;
   const actualShot = res.shotType || effectiveShot;
-  const actionType = showHit(nearPlayer, actualShot, q, res.pos || shuttle.pos, res.actionType);
-  if (actionType === 'normal' || actionType === 'jump_smash' || res.timingGrade === 'sweetspot') playerHitFeedback(res);
+  const actionType = showHit(nearPlayer, actualShot, q, res.pos || shuttle.pos,
+    res.burst ? 'burst' : res.actionType, res.underhit);
+  if (res.underhit) {
+    ui.showHitFeedback?.(`时机偏${res.timingTag === 'early' ? '早' : '晚'} · 没打到位`, 'late');
+  } else if (!res.burst && (actionType === 'normal' || actionType === 'jump_smash' || res.timingGrade === 'sweetspot')) {
+    playerHitFeedback(res);
+  }
   if (isParry) renderer.triggerShake(0.72, 0.24);
   else if (isPerfect) renderer.triggerShake(0.95, 0.3);
-  else if (effectiveShot === 'smash') renderer.triggerShake(0.35, 0.15);
+  else if (!res.burst && effectiveShot === 'smash') renderer.triggerShake(0.35, 0.15);
 
   if (isParry) ui.announce('极限弹反!', 'parry');
   else if (isPerfect) ui.announce('完美重杀!', 'perfect');
@@ -1742,11 +1757,12 @@ function attemptPlayerShot(shotType, aimX, force = false) {
 function sendShot(player, res, actionType, isPerfect, isParry) {
   const actualShot = res.shotType;
   const kind = actionType === 'normal' ? actualShot : actionType;
-  const wireShot = kind === 'dive_save' ? 'clear'
+  const wireShot = res.burst && SHOT_TYPES.includes(actualShot) ? actualShot : kind === 'dive_save' ? 'clear'
     : ['burst', 'net_kill', 'jump_smash'].includes(kind) ? 'smash'
     : SHOT_TYPES.includes(actualShot) ? actualShot : 'drive';
   const release = shuttle.releaseVelocity;
   netClient.sendHit({ ...res, durability: shuttle.durability, actionType, shotType: wireShot, isPerfect, isParry,
+    burstCharacterId: res.burst ? player.characterId : undefined,
     aiPartner: player === nearPartner, footworkState: player.footworkState,
     jumpHeightScale: player.jumpHeightScale, netSpin: shuttle.netSpin, feintDeception: shuttle.feintDeception,
     delayedRelease: !!release, vel: release ? { vx: release.x, vy: release.y, vz: release.z } : res.vel });
@@ -1759,7 +1775,7 @@ const controls = createControls({
   isReplaying: () => replayCtrl.isActive(),
   onCameraCycle: cycleCameraMode,
   onCameraSelect: setCameraMode,
-  onShot: (shotType) => attemptPlayerShot(shotType, undefined, false),
+  onShot: (shotType, options) => attemptPlayerShot(shotType, undefined, options),
   onServe: () => doServe()
 });
 
@@ -1980,7 +1996,7 @@ function stepSimulation(dt, now) {
     if (!res?.ok) continue;
     matchStats.longestRally = Math.max(matchStats.longestRally, matchState.rallyCount);
     matchState.stats.longestRally = Math.max(matchState.stats.longestRally || 0, matchState.rallyCount);
-    showHit(player, res.shotType, res.quality, res.pos, res.actionType);
+    showHit(player, res.shotType, res.quality, res.pos, res.burst ? 'burst' : res.actionType);
     if (res.isServe) ui.announce(player === nearPartner ? '队友发球' : '对手发球', 'serve', 800);
     if (mode === 'online') sendShot(player, res, res.actionType);
   }
@@ -2078,24 +2094,15 @@ function frame(now) {
   }
 
   if (mode !== 'idle') {
-    hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
-    if (bufferedShot && canPlay()) {
-      if (matchState.phase !== 'rally' || performance.now() > bufferedShot.expiresAt) {
-        bufferedShot = null;
-      } else if (hitWindow.canHit) {
-        const { shotType, aimX } = bufferedShot;
-        bufferedShot = null;
-        attemptPlayerShot(shotType, aimX);
-        hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState);
-      }
-    }
-    if (missedPlayers.has(nearPlayer)) hitWindow.canHit = false;
+    hitWindow = evaluateHitWindow(nearPlayer, shuttle, matchState, true);
     landing = shuttle.inFlight ? predictLandingPoint(shuttle) : null;
-    if (!missedPlayers.has(nearPlayer) && landing?.z > 0 && shuttle.lastHitter === 'far' && shuttle.vel.z > 0) {
+    if (landing?.z > 0 && shuttle.lastHitter === 'far' && shuttle.vel.z > 0) {
       const target = hitWindow.canHit ? shuttle : { pos: landing };
       hitWindow.positioningGrade = positioningGrade(computePositioningScore(nearPlayer, target, hitWindow));
     }
     const { energy, stamina } = nearPlayer;
+    controls.setBurstState(canTriggerBurst(nearPlayer), nearPlayer.burstSpec);
+    controls.setSwingCooldown(clamp(nearPlayer.swingCooldown / 0.38, 0, 1));
     controls.setFeintCooldown?.(nearPlayer.feintCooldown / 3.2);
     if (lowStamina !== (stamina < 0.25)) {
       lowStamina = stamina < 0.25;
@@ -2269,7 +2276,7 @@ window.__game = {
   spectateRoom,
   copySpectateLink,
   startQuickMatch,
-  triggerShot: (shotType, aimX) => attemptPlayerShot(shotType, aimX, true),
+  triggerShot: (shotType, aimX) => attemptPlayerShot(shotType, aimX),
   forceServe: () => doServe(),
   setPlayerPos: (x, z) => {
     if (mode === 'spectator') return getState();

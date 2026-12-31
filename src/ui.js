@@ -1,5 +1,5 @@
 // 《昆仑羽刃》界面：首页 / 等房 / HUD / 播报 / 战报
-import { ATTR_MIN, ATTR_MAX, templateAttrs, CHARACTERS, allPlayers, addCustomPlayer, deleteCustomPlayer, getCharacterById } from './profile.js';
+import { ATTR_MIN, ATTR_MAX, templateAttrs, CHARACTERS, RACKETS, getEffectiveAttributes, getCharacterBurstSpec, allPlayers, addCustomPlayer, deleteCustomPlayer, getCharacterById } from './profile.js';
 
 import { QUICK_DANMAKU } from './danmaku.js';
 import { createVfxSystem as buildVfx } from './vfx.js';
@@ -669,9 +669,39 @@ export function createUI(handlers = {}) {
   };
   renderCards();
 
-  function renderCharacterStats(characterId) {
-    const character = getCharacterById(characterId);
-    const attrs = character?.attrs || {};
+  $('online-entry')?.addEventListener('click', () => {
+    $('create-room-btn')?.scrollIntoView({ block: 'center' });
+    $('create-room-btn')?.focus({ preventScroll: true });
+  });
+
+  function signed(value) {
+    return value > 0 ? `+${value}` : String(value);
+  }
+
+  if (racketGrid) {
+    racketGrid.replaceChildren();
+    for (const racket of RACKETS) {
+      const card = appendText(racketGrid, 'button', '', 'loadout-card');
+      card.type = 'button';
+      card.dataset.racket = racket.id;
+      card.setAttribute('role', 'radio');
+      card.title = racket.desc;
+      appendText(card, 'strong', racket.name);
+      appendText(card, 'span', racket.tag, 'racket-tag');
+      const badges = appendText(card, 'span', '', 'racket-deltas');
+      for (const { key, label } of ATTR_FIELDS) {
+        const change = racket.attrsDelta[key];
+        if (change) appendText(badges, 'span', label + signed(change), change > 0 ? 'gain' : 'loss');
+      }
+    }
+  }
+
+  function renderCharacterStats(characterId, racketId) {
+    const { character, total, delta } = getEffectiveAttributes(characterId, racketId);
+    const burst = getCharacterBurstSpec(characterId);
+    const shots = { smash: '杀球', drive: '平抽', clear: '高远', drop: '吊球', net: '搓网', feint: '假动作' };
+    const preview = $('burst-preview');
+    if (preview) preview.textContent = `⚡ 满能进化：[${shots[burst.shotType]}] → ${burst.name}`;
     if (characterStats) characterStats.dataset.character = character.id;
     const nameEl = $('character-stats-name');
     const handEl = $('character-stats-hand');
@@ -687,12 +717,16 @@ export function createUI(handlers = {}) {
     }
     if (titleEl) titleEl.textContent = character.title || '';
     for (const { key } of ATTR_FIELDS) {
-      const value = Math.max(1, Math.min(100, Number(attrs[key]) || 1));
+      const value = total[key];
       const fill = $(`attr-${key}-fill`);
       const val = $(`attr-${key}-val`);
       const row = characterStats?.querySelector?.(`.attr-row[data-attr="${key}"]`);
-      if (fill) fill.style.width = `${value}%`;
-      if (val) val.textContent = String(value);
+      if (fill) fill.style.width = `${value / 110 * 100}%`;
+      if (val) {
+        val.textContent = String(value);
+        const change = delta[key];
+        appendText(val, 'span', ` (${signed(change)})`, change > 0 ? 'gain' : change < 0 ? 'loss' : 'neutral');
+      }
       if (row) row.dataset.value = String(value);
     }
   }
@@ -777,7 +811,6 @@ export function createUI(handlers = {}) {
         card.setAttribute('aria-checked', active ? 'true' : 'false');
         card.setAttribute('aria-pressed', active ? 'true' : 'false');
       }
-      renderCharacterStats(selectedCharacter);
     }
     if (teammateId && allPlayers().some((c) => c.id === teammateId) && teammateId !== selectedCharacter) {
       selectedTeammate = String(teammateId);
@@ -795,6 +828,7 @@ export function createUI(handlers = {}) {
         card.setAttribute('aria-pressed', active ? 'true' : 'false');
       }
     }
+    renderCharacterStats(selectedCharacter, selectedRacket);
     renderTeammateSelector();
   }
 

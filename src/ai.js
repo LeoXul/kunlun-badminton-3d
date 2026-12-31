@@ -9,18 +9,18 @@ export const AI_PRESETS = Object.freeze({
     smashChance: 0.09, dropChance: 0.1, perfectChance: 0.05,
   },
   club: {
-    id: 'club', name: '社团', desc: '稳健跑位，平抽结合劈吊',
-    moveSpeedScale: 0.8, reactionDelayMs: 210, errorRadius: 0.6,
+    id: 'club', name: '业余', desc: '稳健跑位，平抽结合劈吊',
+    moveSpeedScale: 0.86, reactionDelayMs: 175, errorRadius: 0.48,
     smashChance: 0.25, dropChance: 0.2, perfectChance: 0.3,
   },
   provincial: {
-    id: 'provincial', name: '省队', desc: '快速抢点，善用变线进攻',
-    moveSpeedScale: 0.93, reactionDelayMs: 125, errorRadius: 0.32,
+    id: 'provincial', name: '进阶', desc: '快速抢点，善用变线进攻',
+    moveSpeedScale: 0.96, reactionDelayMs: 105, errorRadius: 0.24,
     smashChance: 0.45, dropChance: 0.24, perfectChance: 0.62,
   },
   master: {
     id: 'master', name: '宗师', desc: '预判落点，积极抢杀与弹反',
-    moveSpeedScale: 1, reactionDelayMs: 65, errorRadius: 0.12,
+    moveSpeedScale: 1, reactionDelayMs: 48, errorRadius: 0.08,
     smashChance: 0.64, dropChance: 0.29, perfectChance: 0.9,
   },
 });
@@ -57,17 +57,19 @@ function planReturn(shuttle, player, preset, random) {
   const landing = predictLandingPoint(shuttle);
   if (!landing.inBounds || landing.side !== player.side) return null;
   const intercept = createShuttleState(shuttle);
-  const delay = landing.time * (0.72 + preset.errorRadius * 0.09);
+  const pressure = unit(((shuttle.receiveDifficulty ?? 0.5) - 0.5) * 2);
+  const rush = shuttle.opportunityBall;
+  const delay = landing.time * (rush ? 0.59 : 0.72 + preset.errorRadius * 0.09);
   stepShuttle(intercept, delay);
   const angle = random() * Math.PI * 2;
-  const error = preset.errorRadius * Math.sqrt(random());
+  const error = (rush ? 0.08 : preset.errorRadius + pressure * 0.48) * Math.sqrt(random());
   // 快球留给引拍的时间短，预判偏晚会错过击球点。
   const timingError = shuttle.shotType === 'serve' ? 0
     : (2 * random() - 1) * preset.errorRadius * 0.28;
   return {
     x: intercept.pos.x + Math.cos(angle) * error,
     z: intercept.pos.z + Math.sin(angle) * error,
-    delay: delay + timingError, perfect: random() < preset.perfectChance,
+    delay: delay + (rush ? 0 : timingError + pressure * 0.055), perfect: random() < preset.perfectChance * (1 - pressure * 0.6),
   };
 }
 
@@ -75,7 +77,7 @@ const unit = n => Math.max(0, Math.min(1, n));
 
 // 属性支持 0–1 和百分制，未装配角色时使用现有装备倍率。
 function attribute(player, key, scale) {
-  const value = player.attrs?.[key] ?? player.attributes?.[key] ?? player.stats?.[key] ?? (key === 'stamina' ? undefined : player[key]);
+  const value = player.effectiveAttrs?.[key] ?? player.attrs?.[key] ?? player.attributes?.[key] ?? player.stats?.[key] ?? (key === 'stamina' ? undefined : player[key]);
   return Number.isFinite(value) ? unit(value > 1 ? value / 100 : value)
     : unit(0.5 + ((player[scale] ?? 1) - 1) * (key === 'stamina' ? -3 : 3));
 }
@@ -83,6 +85,8 @@ function attribute(player, key, scale) {
 function selectShot(preset, player, human, shuttle, hit, plan, random) {
   const deep = Math.abs(human.z) > 4.4;
   const atNet = Math.abs(human.z) < 2.2;
+  if (shuttle.opportunityBall) return hit.isNetKillWindow ? 'net_kill' : shuttle.pos.y >= 1.85 ? 'smash' : 'drive';
+  if (shuttle.receiveDifficulty > 0.74 && random() < (shuttle.receiveDifficulty - 0.7) * 2.5) return 'clear';
   if (hit.isParryWindow) return 'drive';
   const energy = unit(player.stamina ?? 1);
   const endurance = attribute(player, 'stamina', 'staminaDrainScale');
@@ -153,7 +157,7 @@ export function createAIController(difficultyId = 'club', options = {}) {
           wrongX = length ? dx / length : 1;
           wrongZ = length ? dz / length : 0;
           staggered = aiPlayer;
-          aiPlayer.staggerTimer = staggerDuration = 0.25 + random() * 0.13;
+          aiPlayer.staggerTimer = staggerDuration = (shuttle.burst ? 0.44 : 0.25) + random() * 0.13;
           onFeintDeceived?.(aiPlayer.side);
         }
       }
@@ -183,7 +187,11 @@ export function createAIController(difficultyId = 'club', options = {}) {
       }
       staggered = null;
     }
-    if (elapsed < reaction) return idle();
+    const pressure = training ? 0 : unit(((shuttle.receiveDifficulty ?? 0.5) - 0.5) * 2);
+    const rush = !training && shuttle.opportunityBall;
+    const crossCourt = Math.abs(shuttle.pos.x - aiPlayer.x) > 3.1;
+    const latency = rush ? reaction * 0.42 : reaction + pressure * (crossCourt ? 0.21 : 0.105);
+    if (plan === undefined && elapsed < latency) return idle();
     if (plan === undefined) {
       plan = planReturn(shuttle, aiPlayer, preset, random);
       if (plan) plan.delay += elapsed;
@@ -195,15 +203,16 @@ export function createAIController(difficultyId = 'club', options = {}) {
     const special = advanced && (aiPlayer.stamina ?? 1) > 0.3 && hit.isNetKillWindow ? 'net_kill'
       : advanced && hit.isDiveSaveWindow ? 'dive_save' : null;
     const earlyAttack = training ? hit.isPerfectWindow : (hit.isPerfectWindow || hit.isParryWindow) && plan.perfect;
-    if (!hit.canHit || (elapsed < plan.delay && !earlyAttack && !special)) {
-      return approach(aiPlayer, plan, preset.moveSpeedScale, dt);
+    if (!hit.canHit || (elapsed < plan.delay && !earlyAttack && !special && !(rush && hit.timingTag === 'sweet'))) {
+      return approach(aiPlayer, plan, preset.moveSpeedScale * (rush ? 1 : 0.97 - pressure * 0.16), dt);
     }
     const shotType = training ? (random() < 0.85 ? 'smash' : 'drive')
       : special ?? selectShot(preset, aiPlayer, humanPlayer, shuttle, hit, plan, random);
     const direction = shotType === 'feint' && Math.abs(shuttle.pos.x) > 0.4
       ? -Math.sign(shuttle.pos.x) : Math.abs(humanPlayer.x) > 0.45 ? -Math.sign(humanPlayer.x)
       : random() < 0.5 ? -1 : 1;
-    const width = (0.45 + 0.4 * random()) * preset.moveSpeedScale ** 2;
+    const width = Math.min(0.85, (0.64 + 0.28 * random() + (rush ? 0.1 : 0))
+      * preset.moveSpeedScale * (1 - pressure * 0.4));
     return { ...idle(), wantHit: true, shotType, aimX: direction * width };
   }
 

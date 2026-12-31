@@ -109,7 +109,7 @@ function makeCourtMatMaps(THREE) {
     albedo.data[offset] = albedo.data[offset + 1] = albedo.data[offset + 2] = speck;
     albedo.data[offset + 3] = 255;
     grain.data[offset] = 255 * h;
-    grain.data[offset + 1] = 246 - 40 * h;
+    grain.data[offset + 1] = 249 - 49 * h;
     grain.data[offset + 3] = 255;
   }
   ctx.putImageData(albedo, 0, 0);
@@ -608,8 +608,8 @@ function makeNetTexture(THREE) {
   const data = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const dx = Math.abs(x % 32 - 15.5);
-      const dy = Math.abs(y % 32 - 15.5);
+      const dx = Math.abs((x + y) % 32 - 15.5);
+      const dy = Math.abs((x - y + size) % 32 - 15.5);
       const over = (x < 32) === (y < 32);
       const knot = Math.hypot(dx, dy) < 2.4;
       const thread = Math.min(dx, dy) < 1.5;
@@ -620,7 +620,7 @@ function makeNetTexture(THREE) {
   }
   const texture = new THREE.DataTexture(data, size, size);
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(192, 22); // ~16 mm square mesh
+  texture.repeat.set(136, 15.5); // ~16 mm between diagonal strands
   texture.magFilter = THREE.LinearFilter;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.generateMipmaps = true;
@@ -893,6 +893,8 @@ function buildOfficials(THREE) {
     addFixtureParts(THREE, chair, box, trim, fittings);
     addFixtureParts(THREE, chair, box, cushion, [
       [0, seatY, 0, 0.48, 0.082, 0.53],
+      [0, seatY + 0.045, 0, 0.45, 0.026, 0.49],
+      ...(high ? [-0.24, 0.24].map(z => [0.015, seatY + 0.319, z, 0.38, 0.038, 0.064]) : []),
       [-0.223, seatY + 0.32, 0, 0.068, 0.29, 0.51, 0, 0, 0.1],
     ]);
     for (const part of chair.children) part.castShadow = part.receiveShadow = true;
@@ -1157,7 +1159,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
   // Higher-resolution subdivided Net Mesh for smooth damped sine wave ripples
   const netWidth = C.DOUBLES_WIDTH - 0.05;
-  const tapeHeight = 0.055;
+  const tapeHeight = 0.064;
   const netHeight = 0.76 - tapeHeight;
   const segX = 40;
   const segY = 10;
@@ -1179,6 +1181,14 @@ export function buildCourtScene(THREE = DefaultTHREE) {
   posAttr.needsUpdate = true;
   netGeo.computeVertexNormals();
 
+  const anchors = [];
+  for (const sign of [-1, 1]) {
+    anchors.push([sign * postX, 0.081, 0, 0.045, 0.032, 0.045]);
+    for (const z of [-0.135, 0.135]) {
+      anchors.push([sign * (postX + 0.205), 0.069, z, 0.014, 0.009, 0.014]);
+    }
+  }
+  addFixtureParts(THREE, netAssembly, new THREE.CylinderGeometry(1, 1, 1, 12), chromeMat, anchors);
   const netTex = makeNetTexture(THREE);
   const netMat = new THREE.MeshStandardMaterial({
     color: 0xf2f8fc,
@@ -1197,7 +1207,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
   netAssembly.add(netMesh);
 
   // Crisp White Top Tape (subdivided identically to ripple in lockstep with net cord)
-  const tapeGeo = new THREE.BoxGeometry(netWidth, tapeHeight, 0.006, segX, 1, 1);
+  const tapeGeo = new THREE.BoxGeometry(netWidth, tapeHeight, 0.009, segX, 1, 1);
   const tapePos = tapeGeo.attributes.position;
   const tapeBasePositions = new Float32Array(tapePos.array.length);
   for (let i = 0; i < tapePos.count; i++) {
@@ -1256,7 +1266,8 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     const pulley = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.06, 16), chromeMat);
     pulley.rotation.x = Math.PI / 2;
     pulley.position.set(postX * side, C.NET_HEIGHT_POST - 0.022, 0);
-    const tie = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.35, 8), tapeMat);
+    const tie = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.35, 8), tapeMat);
+    tie.rotation.z = -side * 0.048;
     tie.position.set(side * (postX + 0.029), C.NET_HEIGHT_POST - 0.18, 0);
     const cleat = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.021, 0.04), chromeMat);
     cleat.position.set(side * postX, C.NET_HEIGHT_POST - 0.35, 0);
@@ -1771,6 +1782,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
     sbTex = new THREE.CanvasTexture(sbCanvas);
     sbTex.colorSpace = THREE.SRGBColorSpace;
     sbTex.anisotropy = 4;
+    officials.userData.materials.displayMat.map = sbTex;
   }
 
   // Dark metallic jumbotron chassis & recessed screen frame
@@ -2260,7 +2272,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
       offMats.metal.color.setHex(isNeon ? 0x6f7f91 : isCampus ? 0x8e928c : 0x98a7b1);
       offMats.cushion.color.setHex(isNeon ? 0x141d2e : isCampus ? 0x243b30 : 0x173456);
       offMats.trim.color.setHex(isNeon ? 0x0e1422 : isCampus ? 0x232422 : 0x142233);
-      offMats.displayMat.color.setHex(isNeon ? 0x2d8a9c : isCampus ? 0x4b7464 : 0x447487);
+      offMats.displayMat.color.setHex(sbTex ? 0xffffff : isNeon ? 0x2d8a9c : isCampus ? 0x4b7464 : 0x447487);
     }
 
     sbScreenMat.color.setHex(
@@ -2310,7 +2322,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
       // Deep charcoal-teal anti-slip matte PVC playing surface (extreme contrast for white shuttle)
       courtMat.color.setHex(0x142f39);
-      courtMat.roughness = 0.92;
+      courtMat.roughness = 0.88;
       courtMat.metalness = 0;
       courtMat.emissive.setHex(0x000000);
       courtMat.emissiveIntensity = 0;
@@ -2339,7 +2351,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
       netMat.color.setHex(0xedf5fa);
       netMat.opacity = 0.88;
-      tapeMat.color.setHex(0xf6fafc);
+      tapeMat.color.setHex(0xffffff);
       tapeMat.emissive.setHex(0x2b3c4a);
       tapeMat.emissiveIntensity = 0.24;
 
@@ -2424,7 +2436,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
       netMat.color.setHex(0xf3f0e8);
       netMat.opacity = 0.89;
-      tapeMat.color.setHex(0xfcfaf4);
+      tapeMat.color.setHex(0xffffff);
       tapeMat.emissive.setHex(0x3b362d);
       tapeMat.emissiveIntensity = 0.20;
 
@@ -2481,7 +2493,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
       // Fine-grain deep emerald matte PVC with gentle overhead light reflection
       courtMat.color.setHex(0x197652);
-      courtMat.roughness = 0.92;
+      courtMat.roughness = 0.88;
       courtMat.metalness = 0;
       courtMat.emissive.setHex(0x000000);
       courtMat.emissiveIntensity = 0;
@@ -2504,7 +2516,7 @@ export function buildCourtScene(THREE = DefaultTHREE) {
 
       netMat.color.setHex(0xf2f8fc);
       netMat.opacity = 0.88;
-      tapeMat.color.setHex(0xf8fafc);
+      tapeMat.color.setHex(0xffffff);
       tapeMat.emissive.setHex(0x3b4d63);
       tapeMat.emissiveIntensity = 0.28;
 
@@ -3492,14 +3504,16 @@ function makeVaneTexture(THREE) {
   if (!canvas) return null;
   const ctx = canvas.getContext('2d');
   const wash = ctx.createLinearGradient(0, 0, 128, 0);
-  wash.addColorStop(0, '#c4ced7');
+  wash.addColorStop(0, '#ffffff');
+  wash.addColorStop(0.09, '#becbd5');
   wash.addColorStop(0.45, '#f4f6f5');
   wash.addColorStop(0.55, '#ffffff');
-  wash.addColorStop(1, '#e4eaec');
+  wash.addColorStop(0.91, '#e0e8ec');
+  wash.addColorStop(1, '#ffffff');
   ctx.fillStyle = wash;
   ctx.fillRect(0, 0, 128, 384);
   ctx.strokeStyle = 'rgba(99, 119, 133, 0.24)';
-  for (let y = 0; y < 470; y += 6) {
+  for (let y = 0; y < 470; y += 5) {
     ctx.beginPath();
     ctx.moveTo(0, y - 76);
     ctx.lineTo(64, y);
@@ -3520,7 +3534,23 @@ export function buildShuttleMesh(THREE = DefaultTHREE) {
   body.scale.setScalar(2.45); // Preserve the game's mobile visibility scale.
   group.add(body);
 
-  const corkMat = new THREE.MeshStandardMaterial({ color: 0xfffdf7, roughness: 0.73 });
+  // One packed map for cork grain (red) and matte variation (green).
+  const random = createSeededRandom(34016);
+  const pores = new Uint8Array(64 * 64 * 4);
+  for (let i = 0; i < pores.length; i += 4) {
+    const grain = random();
+    pores[i] = 255 * grain;
+    pores[i + 1] = 202 + 53 * grain;
+    pores[i + 3] = 255;
+  }
+  const corkMap = new THREE.DataTexture(pores, 64, 64);
+  corkMap.magFilter = THREE.LinearFilter;
+  corkMap.minFilter = THREE.LinearMipmapLinearFilter;
+  corkMap.generateMipmaps = corkMap.needsUpdate = true;
+  const corkMat = new THREE.MeshStandardMaterial({
+    color: 0xffedd1, roughness: 0.85, roughnessMap: corkMap,
+    bumpMap: corkMap, bumpScale: 0.000045,
+  });
   const dome = new THREE.Mesh(
     new THREE.SphereGeometry(0.013, 32, 12, 0, Math.PI * 2, 0, Math.PI / 2),
     corkMat
@@ -3536,20 +3566,22 @@ export function buildShuttleMesh(THREE = DefaultTHREE) {
     body.add(mesh);
   }
   collar(0.013, 0.012, 0.014, corkMat);
-  collar(0.01315, 0.0024, 0.0117, new THREE.MeshStandardMaterial({ color: 0xb61d33, roughness: 0.53 }));
-  collar(0.01315, 0.0014, 0.0091, new THREE.MeshStandardMaterial({ color: 0x087352, roughness: 0.53 }));
+  collar(0.01335, 0.0026, 0.0117, new THREE.MeshStandardMaterial({ color: 0xba2139, roughness: 0.38 }));
+  collar(0.01328, 0.0016, 0.0091, new THREE.MeshStandardMaterial({ color: 0x086455, roughness: 0.41 }));
 
   const count = 16;
   const featherMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, map: makeVaneTexture(THREE), roughness: 0.84,
+    color: 0xffffff, map: makeVaneTexture(THREE), roughness: 0.63,
+    transparent: true, opacity: 0.94, forceSinglePass: true,
     side: THREE.DoubleSide, emissive: 0x323639,
   });
   const threadMat = new THREE.MeshStandardMaterial({ color: 0xfaf8ee, roughness: 0.78 });
   const feathers = new THREE.InstancedMesh(makeFeatherVane(THREE), featherMat, count);
+  feathers.renderOrder = 1;
   feathers.name = 'Feathers';
   const start = new THREE.Vector3(quillRadius(0), 0, 0.008);
   const end = new THREE.Vector3(quillRadius(0.065), 0, -0.057);
-  const shaft = new THREE.CylinderGeometry(0.00018, 0.00084, start.distanceTo(end), 8);
+  const shaft = new THREE.CylinderGeometry(0.00026, 0.00091, start.distanceTo(end), 8);
   shaft.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(
     new THREE.Vector3(0, 1, 0), end.clone().sub(start).normalize()
   ));
@@ -3566,7 +3598,7 @@ export function buildShuttleMesh(THREE = DefaultTHREE) {
   body.add(feathers, quills);
   for (const d of [0.009, 0.019]) {
     const cord = new THREE.Mesh(
-      new THREE.TorusGeometry(quillRadius(d) + 0.00055, 0.00048, 6, 64), threadMat
+      new THREE.TorusGeometry(quillRadius(d) + 0.00062, 0.00059, 6, 64), threadMat
     );
     cord.name = 'BindingCord';
     cord.position.z = 0.008 - d;

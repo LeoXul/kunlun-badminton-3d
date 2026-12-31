@@ -12,15 +12,14 @@ const HAPTICS = {
 
 const FLICK_WINDOW_MS = 140;
 const FLICK_SPEED = 0.3; // px/ms
-const DOUBLE_SMASH_MS = 280;
 
 const SHOT_BUTTONS = [
   { type: 'net', label: '搓网', key: 'U/H' },
   { type: 'feint', label: '假动作', key: 'I/F' },
   { type: 'clear', label: '高远', key: 'J' },
   { type: 'drive', label: '平抽', key: 'K' },
-  { type: 'drop', label: '劈吊', key: 'L' },
-  { type: 'smash', label: '重杀', key: 'SPACE' }
+  { type: 'drop', label: '吊球', key: 'L' },
+  { type: 'smash', label: '杀球', key: 'SPACE' }
 ];
 
 const KEY_TO_SHOT = {
@@ -28,8 +27,7 @@ const KEY_TO_SHOT = {
   KeyU: 'net', KeyH: 'net', KeyI: 'feint', KeyF: 'feint',
   KeyK: 'drive',
   KeyL: 'drop',
-  Space: 'smash',
-  KeyB: 'burst'
+  Space: 'smash'
 };
 
 const MOVE_KEYS = {
@@ -78,13 +76,13 @@ export function createControls({
   ring.appendChild(thumb);
   const hint = document.createElement('div');
   hint.className = 'onehand-hint';
-  hint.textContent = '滑动走位 · 上高远/平滑抽/下重杀/点吊球';
+  hint.textContent = '滑动走位 · 上高远/平滑抽/下杀球/点吊球';
   onehandZone.appendChild(ring);
   onehandZone.appendChild(hint);
 
   const pcHints = document.createElement('div');
   pcHints.className = 'pc-hints';
-  pcHints.textContent = 'WASD / 方向键 走位 · J 高远 · K 平抽 · L 劈吊 · U/H 搓网 · I/F 假动作 · B 必杀 · Space 重杀/发球';
+  pcHints.textContent = 'WASD / 方向键 走位 · J 高远 · K 平抽 · L 吊球 · U/H 搓网 · I/F 假动作 · Space 杀球/发球';
 
   root.appendChild(moveZone);
   root.appendChild(swipeZone);
@@ -92,69 +90,22 @@ export function createControls({
   root.appendChild(onehandZone);
   root.appendChild(pcHints);
 
+  const pad = document.createElement('div');
+  pad.className = 'shot-pad';
+  root.appendChild(pad);
   const buttons = new Map();
   for (const cfg of SHOT_BUTTONS) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'shot-btn';
+    btn.className = `shot-btn shot-btn-${cfg.type}`;
     btn.dataset.shot = cfg.type;
     btn.setAttribute('aria-label', `${cfg.label}（${cfg.key}）`);
-    btn.innerHTML = `<span class="shot-label">${cfg.label}</span><span class="shot-key">${cfg.key}</span>`;
-    root.appendChild(btn);
+    btn.innerHTML = `<span class="shot-label">${cfg.label}</span><span class="shot-sub shot-key">${cfg.key}</span>`;
+    pad.appendChild(btn);
     buttons.set(cfg.type, btn);
   }
 
-  const burstButton = document.createElement('button');
-  burstButton.type = 'button';
-  burstButton.className = 'shot-btn shot-btn-burst';
-  burstButton.dataset.shot = 'burst';
-  burstButton.hidden = true;
-  burstButton.innerHTML = '⚡羽刃必杀<small>B</small>';
-  root.appendChild(burstButton);
-  buttons.set('burst', burstButton);
-
-  // 四键最高沿为安全区上方 196px。窄屏给浮动摇杆留出半径，单手模式放在手势区上方。
-  const burstStyle = document.createElement('style');
-  burstStyle.textContent = `
-    .touch-layer.mode-onehand .shot-btn:is([data-shot="net"],[data-shot="feint"]) {
-      display:flex;
-    }
-    @media (orientation: landscape) and (max-height: 540px) {
-      .touch-layer .shot-btn:is([data-shot="net"],[data-shot="feint"]) {
-        --edge: 220px;
-        bottom: calc(var(--safe-bottom, 0px) + 32px);
-      }
-      .touch-layer .shot-btn[data-shot="net"] { bottom: calc(var(--safe-bottom, 0px) + 86px); }
-    }
-    .touch-layer .shot-btn[data-shot="feint"]:disabled {
-      background:linear-gradient(to top,#485163 var(--remaining),#105364 var(--remaining));
-      opacity:.72;
-    }
-    .touch-layer .shot-btn-burst.is-burst-ready {
-      display: flex;
-      right: calc(12px * var(--ctrl-scale, 1));
-      bottom: calc(var(--safe-bottom, 0px) + 208px * var(--ctrl-scale, 1));
-      width: calc(50% - 86px);
-      min-width: 44px;
-      max-width: calc(104px * var(--ctrl-scale, 1));
-      height: calc(46px * var(--ctrl-scale, 1));
-      padding: 0;
-      border: 2px solid #fff4b0;
-      border-radius: calc(23px * var(--ctrl-scale, 1));
-      background: linear-gradient(165deg, #fff7bb, #ffca29 48%, #f5820b);
-      color: #422000;
-      font-size: calc(13px * var(--ctrl-scale, 1));
-      line-height: 1.1;
-      white-space: normal;
-      animation: gold-pulse 0.65s ease-in-out infinite alternate;
-    }
-    .touch-layer.controls-left-handed .shot-btn-burst { left: calc(12px * var(--ctrl-scale, 1)); right: auto; }
-    .touch-layer.mode-onehand .shot-btn-burst { bottom: calc(50% + 8px); }
-  `;
-  root.appendChild(burstStyle);
-
   const smashButton = buttons.get('smash');
-  const smashLabel = smashButton.querySelector('.shot-label');
   const timingTargets = [smashButton, ring];
   host.appendChild(root);
 
@@ -162,8 +113,8 @@ export function createControls({
   let visible = false;
   let phase = 'serve';
   let burstReady = false;
-  let pendingSmash = null;
-  let smashTime = 0;
+  let burstSpec = null;
+  let cooling = false;
   let perfect = false;
   let parry = false;
   let joyPointerId = null;
@@ -203,7 +154,7 @@ export function createControls({
     pcHints.hidden = single;
     moveZone.hidden = swipeZone.hidden = joyBase.hidden = single;
     for (const btn of buttons.values()) {
-      if (btn !== burstButton) btn.hidden = single && !['net', 'feint'].includes(btn.dataset.shot);
+      btn.hidden = single && !['net', 'feint'].includes(btn.dataset.shot);
     }
   }
 
@@ -217,36 +168,32 @@ export function createControls({
   function dispatchShot(shotType) {
     if (buttons.get(shotType)?.disabled) return;
     if (!visible) return;
-    cancelPendingSmash();
     if (phase === 'serve' && typeof onServe === 'function') {
       if (shotType) onServe(shotType);
       else onServe();
     } else if (shotType && typeof onShot === 'function') {
-      onShot(shotType);
+      if (burstReady && burstSpec?.shotType === shotType) onShot(shotType, { burst: true, burstSpec });
+      else onShot(shotType);
     }
   }
 
-  function cancelPendingSmash() {
-    if (pendingSmash === null) return;
-    clearTimeout(pendingSmash);
-    pendingSmash = null;
-  }
-
-  // 仅满能时等待第二次按下，避免第一次普通重杀抢先消耗击球机会。
-  function pressShotButton(type, time) {
-    if (type !== 'smash' || !burstReady) {
-      dispatchShot(type);
-      return;
+  function setBurstState(isReady, spec = burstSpec) {
+    if (burstReady === !!isReady && burstSpec === spec) return;
+    burstReady = !!isReady;
+    burstSpec = spec;
+    for (const { type, label, key } of SHOT_BUTTONS) {
+      const btn = buttons.get(type);
+      const evolved = burstReady && spec?.shotType === type;
+      btn.classList.toggle('is-burst-evolved', evolved);
+      if (evolved) btn.dataset.burstTheme = spec.theme;
+      else delete btn.dataset.burstTheme;
+      const title = evolved ? spec.shortName : label;
+      btn.querySelector('.shot-label').textContent = title;
+      const sub = btn.querySelector('.shot-sub');
+      sub.classList.toggle('shot-key', !evolved);
+      sub.textContent = evolved ? '满能必杀' : key;
+      btn.setAttribute('aria-label', `${evolved ? spec.name : title}（${key}）`);
     }
-    if (pendingSmash !== null) {
-      if (time - smashTime <= DOUBLE_SMASH_MS) {
-        dispatchShot('burst');
-        return;
-      }
-      dispatchShot('smash');
-    }
-    smashTime = time;
-    pendingSmash = setTimeout(() => dispatchShot('smash'), DOUBLE_SMASH_MS);
   }
 
   function resetJoystick() {
@@ -427,7 +374,7 @@ export function createControls({
         activeButtonPointers.set(e.pointerId, type);
         btn.classList.add('is-pressed');
         try { btn.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-        pressShotButton(type, e.timeStamp);
+        dispatchShot(type);
       },
       up(e) {
         if (activeButtonPointers.get(e.pointerId) !== type) return;
@@ -451,7 +398,7 @@ export function createControls({
       if (!visible || btn.hidden || e.detail > 0 || activeButtonPointers.size > 0) return;
       e.preventDefault();
       e.stopPropagation();
-      pressShotButton(type, e.timeStamp);
+      dispatchShot(type);
     };
     btn.addEventListener('click', onClick);
     buttonCleanup.push(() => {
@@ -501,8 +448,6 @@ export function createControls({
       return;
     }
     const shot = KEY_TO_SHOT[e.code];
-    // B 键在对拉中直接请求必杀，能量不足时由比赛逻辑处理回退。
-    if (shot === 'burst' && phase !== 'rally') return;
     if (shot) {
       e.preventDefault();
       dispatchShot(shot);
@@ -519,7 +464,6 @@ export function createControls({
   }
 
   function resetPointers() {
-    cancelPendingSmash();
     activeButtonPointers.clear();
     for (const btn of buttons.values()) btn.classList.remove('is-pressed');
     swipePointerId = null;
@@ -571,24 +515,27 @@ export function createControls({
       if (mag > 1) { x /= mag; z /= mag; }
       return { x, z };
     },
+    setBurstState,
+    setBurstSpec(spec) { setBurstState(burstReady, spec); },
+    setBurstReady(ready) { setBurstState(ready); },
+    setSwingCooldown(ratio) {
+      if (cooling === (ratio > 0)) return;
+      cooling = ratio > 0;
+      for (const btn of buttons.values()) btn.classList.toggle('is-cooldown', cooling || btn.disabled);
+    },
     setFeintCooldown(ratio) {
       const btn = buttons.get('feint');
       const remaining = Math.ceil(Math.min(1, Math.max(0, Number(ratio) || 0)) * 100);
       if (remaining === Number(btn.dataset.remaining)) return;
       btn.dataset.remaining = String(remaining);
       btn.disabled = remaining > 0;
-      btn.classList.toggle('is-cooldown', btn.disabled);
+      btn.classList.toggle('is-cooldown', cooling || btn.disabled);
       btn.style.setProperty('--remaining', remaining + '%');
     },
     updateHitWindowUI(hitWindow, currentPhase, myServe, extra = {}) {
       phase = currentPhase || 'rally';
-      const ready = currentPhase === 'rally' && extra?.energy >= 100;
-      if (ready !== burstReady) {
-        burstReady = ready;
-        burstButton.hidden = !ready;
-        burstButton.classList.toggle('is-burst-ready', ready);
-        if (!ready) cancelPendingSmash();
-      }
+      const sweet = phase === 'rally' && hitWindow?.timingTag === 'sweet';
+      for (const btn of buttons.values()) btn.classList.toggle('is-sweet-ready', sweet && !cooling && !btn.disabled);
       perfect = !!(hitWindow && hitWindow.isPerfectWindow);
       parry = !!(hitWindow && hitWindow.isParryWindow);
       const canHit = !!(hitWindow && hitWindow.canHit);
@@ -597,8 +544,6 @@ export function createControls({
         target.classList.toggle('is-timing-perfect', perfect);
         target.classList.toggle('is-timing-parry', parry);
       }
-      const label = phase === 'serve' && myServe ? '发球' : '重杀';
-      if (smashLabel && smashLabel.textContent !== label) smashLabel.textContent = label;
     },
     setVisible(value) {
       visible = !!value;

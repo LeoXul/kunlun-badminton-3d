@@ -8,8 +8,11 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const VERSION = '3.3';
+const VERSION = '3.4';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const ADMIN_NAME_MAX = 24;
+const ADMIN_NOTE_MAX = 120;
 const PBKDF2_ITERATIONS = 50000;
 const SALT_BYTES = 16;
 const PLAYER_NAME_MAX = 16;
@@ -34,9 +37,12 @@ function createPasswordHash(password) {
 }
 
 function constantTimeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  let diff = a.length ^ b.length;
+  const length = Math.max(a.length, b.length);
+  for (let i = 0; i < length; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
   return diff === 0;
 }
 
@@ -54,22 +60,60 @@ function publicPlayer(row) {
   };
 }
 
+function adminPlayer(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    note: row.note ?? '',
+    disabled: Boolean(row.disabled),
+    matches: row.matches,
+    wins: row.wins,
+    losses: row.losses,
+    doublesWins: row.doubles_wins,
+    bestSmashKmh: row.max_smash_kmh,
+    createdAt: row.created_at,
+    lastActiveAt: row.last_seen,
+  };
+}
+
+function adminNumber(value, fallback = 0, integer = false) {
+  if (value === undefined || value === null || value === '' || typeof value === 'boolean') return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  return integer ? Math.floor(num) : num;
+}
+
+function adminStats(body, defaults = {}) {
+  return {
+    matches: adminNumber(body.matches, defaults.matches ?? 0, true),
+    wins: adminNumber(body.wins, defaults.wins ?? 0, true),
+    losses: adminNumber(body.losses, defaults.losses ?? 0, true),
+    doubles_wins: adminNumber(body.doublesWins, defaults.doubles_wins ?? 0, true),
+    max_smash_kmh: adminNumber(body.bestSmashKmh, defaults.max_smash_kmh ?? 0),
+  };
+}
+
+function adminNote(value, fallback = '') {
+  return typeof value === 'string' ? value.trim().slice(0, ADMIN_NOTE_MAX) : fallback;
+}
+
 function bearerToken(header) {
   const match = /^Bearer\s+(\S+)$/i.exec(String(header || '').trim());
   return match ? match[1] : null;
 }
 
-function createApiHandler(dbPath) {
+function createApiHandler(dbPath, getRoomInfo) {
   let db;
   try {
     const parsed = JSON.parse(readFileSync(dbPath, 'utf8'));
     db = {
       players: Array.isArray(parsed.players) ? parsed.players : [],
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      admin_sessions: Array.isArray(parsed.admin_sessions) ? parsed.admin_sessions : [],
     };
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    db = { players: [], sessions: [] };
+    db = { players: [], sessions: [], admin_sessions: [] };
   }
 
   function save() {
@@ -123,9 +167,185 @@ function createApiHandler(dbPath) {
     return db.players.find(item => item.id === session.player_id) || null;
   }
 
+  function adminSession(header) {
+    const token = bearerToken(header);
+    if (!token) return null;
+    const now = Date.now();
+    const session = db.admin_sessions.find(item => item.token === token);
+    if (!session) return null;
+    if (session.expires_at <= now) {
+      db.admin_sessions = db.admin_sessions.filter(item => item.token !== token);
+      save();
+      return null;
+    }
+    return session;
+  }
+
+  async function handleAdminApi(req, res, path, method) {
+    const adminPassword = typeof process.env.ADMIN_PASSWORD === 'string' ? process.env.ADMIN_PASSWORD : '';
+    if (path === '/api/admin/login') {
+      if (method !== 'POST') return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
+      if (!adminPassword) return json(res, { ok: false, error: 'ADMIN_PASSWORD 未配置' }, 503);
+      const body = await readBody(req);
+      if (!body) return json(res, { ok: false, error: '无效 JSON' }, 400);
+      const password = typeof body.password === 'string' ? body.password : '';
+      if (!constantTimeEqual(password, adminPassword)) {
+        return json(res, { ok: false, error: '管理员口令错误' }, 401);
+      }
+      const now = Date.now();
+      const token = randomBytes(32).toString('hex');
+      const expiresAt = now + ADMIN_SESSION_TTL_MS;
+      db.admin_sessions.push({ token, created_at: now, expires_at: expiresAt });
+      db.admin_sessions = db.admin_sessions.filter(item => item.expires_at > now);
+      save();
+      return json(res, { ok: true, token, expiresAt });
+    }
+
+    if (!adminSession(req.headers.authorization)) {
+      return json(res, { ok: false, error: '未授权，请先登录后台' }, 401);
+    }
+
+    if (path === '/api/admin/overview') {
+      if (method !== 'GET') return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'GET' });
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const todayMs = todayStart.getTime();
+      let totalMatches = 0, totalWins = 0, topSmashKmh = 0, activeToday = 0, disabledUsers = 0;
+      for (const player of db.players) {
+        totalMatches += player.matches || 0;
+        totalWins += player.wins || 0;
+        topSmashKmh = Math.max(topSmashKmh, player.max_smash_kmh || 0);
+        if (player.last_seen >= todayMs) activeToday++;
+        if (player.disabled) disabledUsers++;
+      }
+      const roomInfo = getRoomInfo();
+      return json(res, {
+        ok: true,
+        version: VERSION,
+        stats: {
+          totalUsers: db.players.length,
+          activeToday,
+          disabledUsers,
+          totalMatches,
+          totalWins,
+          topSmashKmh,
+          ...roomInfo,
+        },
+        rooms: roomInfo.rooms,
+      });
+    }
+
+    if (path === '/api/admin/users') {
+      if (method === 'GET') {
+        const q = (new URL('http://localhost' + req.url).searchParams.get('q') ?? '').trim().toLowerCase();
+        const users = db.players
+          .filter(row => !q || row.name.toLowerCase().includes(q) || (row.note ?? '').toLowerCase().includes(q))
+          .sort((a, b) => b.created_at - a.created_at)
+          .map(adminPlayer);
+        return json(res, { ok: true, users });
+      }
+      if (method === 'POST') {
+        const body = await readBody(req);
+        if (!body) return json(res, { ok: false, error: '无效 JSON' }, 400);
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        if (!name || name.length > ADMIN_NAME_MAX) {
+          return json(res, { ok: false, error: '姓名需为 1-24 个字符' }, 400);
+        }
+        if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
+          return json(res, { ok: false, error: '密码至少 4 位' }, 400);
+        }
+        const nameLower = name.toLowerCase();
+        if (db.players.some(item => item.name_lower === nameLower)) {
+          return json(res, { ok: false, error: '该姓名已被注册' }, 409);
+        }
+        const { salt, hash } = createPasswordHash(password);
+        const now = Date.now();
+        const stats = adminStats(body);
+        const player = {
+          id: randomUUID(), name, name_lower: nameLower, password_hash: hash, salt,
+          note: adminNote(body.note), disabled: body.disabled === true ? 1 : 0,
+          matches: stats.matches, wins: stats.wins, losses: stats.losses,
+          doubles_wins: stats.doubles_wins, max_smash_kmh: stats.max_smash_kmh,
+          created_at: now, last_seen: now,
+        };
+        db.players.push(player);
+        save();
+        return json(res, { ok: true, user: adminPlayer(player) }, 201);
+      }
+      return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'GET, POST' });
+    }
+
+    const userMatch = /^\/api\/admin\/users\/([^/]+)$/.exec(path);
+    if (userMatch) {
+      let id;
+      try { id = decodeURIComponent(userMatch[1]); } catch { return json(res, { ok: false, error: '用户不存在' }, 404); }
+      const row = db.players.find(item => item.id === id);
+      if (!row) return json(res, { ok: false, error: '用户不存在' }, 404);
+
+      if (method === 'PATCH') {
+        const body = await readBody(req);
+        if (!body) return json(res, { ok: false, error: '无效 JSON' }, 400);
+        const wasDisabled = Boolean(row.disabled);
+        let nextHash = null;
+        if (typeof body.password === 'string' && body.password !== '') {
+          if (body.password.length < PASSWORD_MIN || body.password.length > PASSWORD_MAX) {
+            return json(res, { ok: false, error: '密码至少 4 位' }, 400);
+          }
+          nextHash = createPasswordHash(body.password);
+        }
+        if (body.name !== undefined) {
+          const name = typeof body.name === 'string' ? body.name.trim() : '';
+          if (!name || name.length > ADMIN_NAME_MAX) {
+            return json(res, { ok: false, error: '姓名需为 1-24 个字符' }, 400);
+          }
+          const nameLower = name.toLowerCase();
+          if (db.players.some(item => item.name_lower === nameLower && item.id !== id)) {
+            return json(res, { ok: false, error: '该姓名已被注册' }, 409);
+          }
+          row.name = name;
+          row.name_lower = nameLower;
+        }
+        if (body.note !== undefined) row.note = adminNote(body.note);
+        if (body.disabled !== undefined) row.disabled = body.disabled === true ? 1 : 0;
+        const stats = adminStats(body, row);
+        row.matches = stats.matches;
+        row.wins = stats.wins;
+        row.losses = stats.losses;
+        row.doubles_wins = stats.doubles_wins;
+        row.max_smash_kmh = stats.max_smash_kmh;
+        // Disabled users are blocked with 403 by /api/auth/login and /api/auth/me;
+        // re-enabling or resetting the password revokes all pre-existing sessions.
+        if (nextHash) {
+          row.salt = nextHash.salt;
+          row.password_hash = nextHash.hash;
+        }
+        if (nextHash || (wasDisabled && !row.disabled)) {
+          db.sessions = db.sessions.filter(item => item.player_id !== id);
+        }
+        save();
+        return json(res, { ok: true, user: adminPlayer(row) });
+      }
+
+      if (method === 'DELETE') {
+        db.sessions = db.sessions.filter(item => item.player_id !== id);
+        db.players = db.players.filter(item => item.id !== id);
+        save();
+        return json(res, { ok: true, deletedId: id });
+      }
+      return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'PATCH, DELETE' });
+    }
+
+    return json(res, { ok: false, error: '接口不存在' }, 404);
+  }
+
   return async function handleApi(req, res, path) {
     const method = req.method;
     try {
+      if (path.startsWith('/api/admin/')) {
+        return await handleAdminApi(req, res, path, method);
+      }
+
       if (path === '/api/auth/register') {
         if (method !== 'POST') return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
         const body = await readBody(req);
@@ -165,6 +385,9 @@ function createApiHandler(dbPath) {
         if (!row || !constantTimeEqual(hash, row.password_hash)) {
           return json(res, { ok: false, error: '姓名或密码错误' }, 401);
         }
+        if (row.disabled) {
+          return json(res, { ok: false, error: '账号已被管理员禁用' }, 403);
+        }
         const now = Date.now();
         row.last_seen = now;
         const token = issueSession(row.id, now);
@@ -176,6 +399,7 @@ function createApiHandler(dbPath) {
         if (method !== 'GET') return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'GET' });
         const player = sessionPlayer(req.headers.authorization);
         if (!player) return json(res, { ok: false, error: '未登录或登录已过期' }, 401);
+        if (player.disabled) return json(res, { ok: false, error: '账号已被管理员禁用' }, 403);
         return json(res, { ok: true, player: publicPlayer(player) });
       }
 
@@ -183,6 +407,7 @@ function createApiHandler(dbPath) {
         if (method !== 'POST') return json(res, { ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
         const player = sessionPlayer(req.headers.authorization);
         if (!player) return json(res, { ok: false, error: '未登录或登录已过期' }, 401);
+        if (player.disabled) return json(res, { ok: false, error: '账号已被管理员禁用' }, 403);
         const body = await readBody(req);
         if (!body) return json(res, { ok: false, error: '无效 JSON' }, 400);
         const won = body.won === true;
@@ -231,8 +456,9 @@ async function serveHttp(req, res, getStats, handleApi) {
     return res.end(JSON.stringify({ ok: true, runtime: 'node', version: VERSION, ...getStats() }));
   }
   if (path === '/') path = '/index.html';
+  if (path === '/admin' || path === '/admin/') path = '/admin.html';
   const mime = MIME.get(extname(path));
-  const isPublic = /^\/(index\.html|styles\.css|(src|shared|vendor|assets)\/.+)$/.test(path);
+  const isPublic = /^\/(index\.html|admin\.html|styles\.css|(src|shared|vendor|assets)\/.+)$/.test(path);
   if (!mime || !isPublic || /[\\\0]/.test(path) || path.split('/').some(part => part.startsWith('.'))) {
     return res.writeHead(404).end();
   }
@@ -563,8 +789,25 @@ export function createGameServer(options = {}) {
   const rooms = new Map();
   const queue = new Set();
   const getStats = () => ({ connections: wss.clients.size, rooms: rooms.size, waiting: queue.size });
+  const getRoomInfo = () => {
+    const list = [...rooms.values()].map(room => ({
+      roomId: room.id,
+      mode: room.matchFormat,
+      playerCount: SLOTS.filter(slot => room[slot]).length,
+      spectators: room.spectators.size,
+      status: room.started ? 'active' : 'waiting',
+      createdAt: room.createdAt ?? 0,
+    }));
+    return {
+      rooms: list,
+      activeRoomsCount: list.filter(room => room.status === 'active').length,
+      waitingRoomsCount: list.filter(room => room.status === 'waiting').length,
+      onlinePlayersCount: wss.clients.size,
+    };
+  };
   const handleApi = createApiHandler(
     options.playersDbPath || process.env.PLAYERS_DB_PATH || join(ROOT, 'server', 'players_db.json'),
+    getRoomInfo,
   );
   const server = createServer((req, res) => serveHttp(req, res, getStats, handleApi));
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
@@ -601,7 +844,7 @@ export function createGameServer(options = {}) {
       id, rallyId: 1, rematch: new Set(), spectators: new Set(), chatHistory: [],
       matchFormat: options.matchFormat === 'doubles' ? 'doubles' : 'singles',
       teamMode: options.matchFormat === 'doubles' && options.teamMode === 'coop' ? 'coop' : 'versus',
-      started: false, disconnects: {},
+      started: false, disconnects: {}, createdAt: Date.now(),
     };
     rooms.set(id, room);
     seatPlayer(room, 'p1', p1, options);

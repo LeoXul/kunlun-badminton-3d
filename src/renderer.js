@@ -350,10 +350,10 @@ export function createRenderer(canvas) {
 
     hemiLight.color.setHex(preset.hemiSky);
     hemiLight.groundColor.setHex(preset.hemiGround);
-    hemiLight.intensity = preset.hemiIntensity;
+    hemiLight.intensity = preset.hemiIntensity * 1.13;
 
     mainLight.color.setHex(preset.mainColor);
-    baseKeyIntensity = mainLight.intensity = preset.mainIntensity;
+    baseKeyIntensity = mainLight.intensity = preset.mainIntensity * 0.96;
     mainLight.position.fromArray(preset.mainPos);
 
     baseBankIntensity = preset.bankIntensity ?? BANK_INTENSITY;
@@ -367,7 +367,7 @@ export function createRenderer(canvas) {
     rimLight.visible = rimInt > 0;
     if (rimLight.visible) {
       rimLight.color.setHex(preset.rimColor ?? 0xffffff);
-      rimLight.intensity = rimInt;
+      rimLight.intensity = rimInt * 1.24;
       if (preset.rimPos) rimLight.position.fromArray(preset.rimPos);
     }
 
@@ -463,6 +463,11 @@ export function createRenderer(canvas) {
       rawPrimary = primaryColor.primaryColor ?? primaryColor.primary ?? character?.primaryColor;
       rawAccent = primaryColor.accentColor ?? primaryColor.accent ?? accentColor ?? character?.accentColor;
     }
+    // Equipment-only changes preserve the animated rig, trail and footwork.
+    if (primaryColor?.racket !== undefined) {
+      current.racket = primaryColor.racket;
+      slot.mesh.applyRacketVisual(current.racket);
+    }
     const nextPrimary = resolveColorHex(rawPrimary, current.primaryColor);
     const nextAccent = resolveColorHex(rawAccent, current.accentColor);
     if (nextPrimary === current.primaryColor && nextAccent === current.accentColor &&
@@ -482,6 +487,10 @@ export function createRenderer(canvas) {
     slot.remaining = 0;
   }
 
+  function applyRacketVisual(side, racket) {
+    if (slots.has(side)) setPlayerColors(side, { racket });
+  }
+
   function setPlayersConfig(config = {}) {
     for (const [key, options] of Object.entries(config)) {
       if (options && slots.has(key)) setPlayerColors(key, options);
@@ -495,6 +504,7 @@ export function createRenderer(canvas) {
   const shafts = body.getObjectByName('Quills');
   const tilt = new THREE.Matrix4();
   const vaneMatrix = new THREE.Matrix4();
+  const cleanFeather = vanes.material.color.clone();
   let wasFrayed = false;
 
   function updateFeathers(shuttle) {
@@ -505,6 +515,8 @@ export function createRenderer(canvas) {
     if (!frayed && !wasFrayed) return;
     wasFrayed = frayed;
     const wear = frayed ? 0.65 + 0.35 * THREE.MathUtils.clamp(1 - remaining, 0, 1) : 0;
+    vanes.material.color.copy(cleanFeather).multiplyScalar(1 - 0.12 * wear);
+    vanes.material.opacity = 0.94 - 0.11 * wear;
     const flutter = shuttle.inFlight ? wear : 0;
     body.rotation.x = flutter * 0.063 * Math.sin(elapsedTime * 23);
     body.rotation.y = flutter * 0.048 * Math.cos(elapsedTime * 17);
@@ -1590,6 +1602,7 @@ export function createRenderer(canvas) {
     render,
     setPlayerColors,
     setPlayersConfig,
+    applyRacketVisual,
     setMatchFormat,
     updatePlayers,
     triggerSwing,

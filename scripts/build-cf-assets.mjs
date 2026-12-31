@@ -4,7 +4,7 @@ import { extname, join, resolve } from 'node:path';
 const ROOT = resolve(decodeURIComponent(new URL('..', import.meta.url).pathname));
 const OUT_DIR = join(ROOT, 'dist-cf');
 
-const ENTRY_FILES = ['index.html', 'styles.css'];
+const ENTRY_FILES = ['index.html', 'admin.html', 'styles.css'];
 const ENTRY_DIRS = ['src', 'shared', 'vendor', 'assets'];
 
 const RUNTIME_EXTENSIONS = new Set([
@@ -23,6 +23,7 @@ const HEADERS_RULES = [
   ['/vendor/*.js', 'application/javascript; charset=utf-8'],
   ['/styles.css', 'text/css; charset=utf-8'],
   ['/index.html', 'text/html; charset=utf-8'],
+  ['/admin.html', 'text/html; charset=utf-8'],
 ];
 
 const IGNORED_NAMES = new Set([

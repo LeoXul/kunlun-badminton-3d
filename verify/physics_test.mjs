@@ -3,11 +3,11 @@ import test from 'node:test';
 import {
   COURT, PHYSICS, SHOT_TYPES, getNetHeightAt, createShuttleState, createPlayerState,
   createMatchState, resetForServe, isInBounds, stepShuttle, predictLandingPoint,
-  computeShotVelocity, computePositioningScore, evaluateHitWindow, executeHit, resolvePoint, applySoftMoveAssist, updatePlayerMovement,
+  attemptSwing, computeShotVelocity, computePositioningScore, evaluateHitWindow, executeHit, resolvePoint, applySoftMoveAssist, updatePlayerMovement,
   detectStrokeHand, getStaminaSpeedFactor, resetForServeDoubles, triggerSplitStep,
   applyLoadoutToPlayer, updatePlayerStamina, canTriggerBurst, addBladeEnergy, replaceShuttle,
 } from '../shared/physics.js';
-import { CHARACTERS, getCombinedLoadoutStats, loadProfile, setLoadout, getEasterEggCareerStats, recordMatchResult } from '../src/profile.js';
+import { CHARACTERS, getEffectiveAttributes, getCharacterBurstSpec, getCombinedLoadoutStats, loadProfile, setLoadout, getEasterEggCareerStats, recordMatchResult } from '../src/profile.js';
 import { AI_PRESETS, createAIController } from '../src/ai.js';
 import { createEasterEggState, checkLinLeeDuel, onEasterEggHit, onEasterEggPoint, getEasterEggSummary } from '../src/easter_eggs.js';
 
@@ -1079,6 +1079,12 @@ test('旧档回退、自建选手保存重载、应用装备和删除', async ()
       const attrs = api.templateAttrs(template.id);
       assert.deepEqual(attrs, template.attrs);
       const player = api.addCustomPlayer({ ...input, templateId: template.id, attrs });
+      const spec = api.getCharacterBurstSpec(player.id);
+      assert.deepEqual(spec, api.getCharacterBurstSpec(template));
+      const custom = createPlayerState('near', api.getCombinedLoadoutStats(player.id, 'carbon'));
+      custom.energy = 100;
+      const burst = executeHit(incomingAt(custom, 2.3), custom, spec.shotType, 0.7, 0, null, { burst: true });
+      assert.ok(burst.ok && burst.burst && burst.burstShotType === spec.shotType && custom.energy === 0);
       assert.ok(player.specialty && player.specialty === template.specialty);
       api.deleteCustomPlayer(player.id);
     }
@@ -1260,5 +1266,122 @@ test('生涯档案兼容旧数据，过滤异常计数并累加两种赛后统�
   } finally {
     if (original) Object.defineProperty(globalThis, 'localStorage', original);
     else delete globalThis.localStorage;
+  }
+});
+
+test('v3.4 双向平抽贴网且比高远、劈吊更快，必杀进一步压低过网点', () => {
+  for (const sign of [-1, 1]) {
+    const pos = { x: 0, y: 2.1, z: sign * 3.3 };
+    function flight(type, burst = false) {
+      const { vx, vy, vz } = computeShotVelocity(sign > 0 ? 'near' : 'far', pos, type, 0.65, 0.8, null, { burst });
+      const s = createShuttleState({ pos, vel: { x: vx, y: vy, z: vz }, inFlight: true });
+      const landing = predictLandingPoint(s);
+      assert.ok(landing.crossesNet && landing.inBounds);
+      while (s.inFlight && sign * s.pos.z > 0) {
+        const { y, z } = s.pos;
+        stepShuttle(s);
+        if (sign * s.pos.z <= 0) return {
+          height: y + (s.pos.y - y) * z / (z - s.pos.z), speed: Math.hypot(vx, vz), depth: Math.abs(landing.z),
+        };
+      }
+      assert.fail('未过网');
+    }
+    const flat = flight('drive'), high = flight('clear'), burst = flight('drive', true);
+    assert.ok(flat.height >= 1.68 && flat.height <= 1.92 && flat.height < high.height - 1);
+    assert.ok(flat.depth >= 3.8 && flat.depth <= 5.6);
+    assert.ok(flat.speed > 1.15 * Math.max(high.speed, flight('drop').speed));
+    assert.ok(burst.height >= 1.68 && burst.height < flat.height && burst.speed > flat.speed);
+  }
+});
+
+test('v3.4 球拍四维融合改变实测移速、球速、恢复和甜区', () => {
+  const stats = id => getCombinedLoadoutStats('liyan', id);
+  const heavy = stats('heavy'), aero = stats('aero'), flex = stats('flex');
+  assert.deepEqual(getEffectiveAttributes(CHARACTERS[1], 'heavy').total,
+    { power: 72, speed: 57, stamina: 59, technique: 60 });
+  assert.deepEqual(aero.effectiveAttrs, { power: 59, speed: 70, stamina: 69, technique: 61 });
+  assert.ok(aero.swingSpeedScale > heavy.swingSpeedScale && flex.accuracyScale > heavy.accuracyScale);
+  const measure = stats => {
+    const p = createPlayerState('near', stats), s = incomingAt(p, 1.9);
+    s.pos.x = 0.96;
+    const tag = evaluateHitWindow(p, s).timingTag;
+    const speed = executeHit(s, p, 'drive', 0.5).speed;
+    updatePlayerMovement(p, 1, 0, 0.05);
+    p.stamina = 0.5;
+    updatePlayerStamina(p, 0, 0, 1);
+    return { speed, tag, vx: p.vx, stamina: p.stamina };
+  };
+  const h = measure(heavy), a = measure(aero);
+  assert.ok(h.speed > a.speed * 1.05 && h.vx < a.vx && h.stamina < a.stamina);
+  assert.equal(h.tag, 'early');
+  assert.equal(measure(flex).tag, 'sweet');
+});
+
+test('v3.4 六位选手满能标准键进化，命中才扣能', () => {
+  const types = ['smash', 'drive', 'feint', 'drop', 'smash', 'drive'];
+  const names = ['重炮爆杀', '疾风连抽', '鬼手二次骗', '闪电劈吊', '超级重杀', '闪电突击'];
+  for (const [i, c] of CHARACTERS.entries()) {
+    const spec = getCharacterBurstSpec(c.id);
+    assert.deepEqual([spec.shotType, spec.name], [types[i], names[i]]);
+    const p = createPlayerState('near', getCombinedLoadoutStats(c, 'carbon'));
+    p.energy = 100;
+    const s = incomingAt(p, 2.3);
+    s.pos.x += 0.42;
+    s.pos.z -= 0.32;
+    const hit = attemptSwing(s, p, types[i], 0.75);
+    assert.ok(hit.hit && hit.burst && hit.burstShotType === types[i] && p.energy === 0);
+    assert.ok(predictLandingPoint(s).inBounds && s.receiveDifficulty === 0.98);
+    if (spec.shotType === 'feint') assert.ok(s.feintSteps > 10 && s.feintDeception === 1);
+  }
+});
+
+test('v3.4 挥空保留来球和能量，冷却结束才可再挥', () => {
+  const p = createPlayerState('near'), s = incomingAt(p);
+  p.energy = 100;
+  s.pos.z = -1;
+  const before = structuredClone(s);
+  const miss = attemptSwing(s, p, 'smash', 0, 0, null, { burst: true });
+  assert.ok(miss.swung && miss.whiff && !miss.hit && p.swingCooldown > 0 && p.energy === 100);
+  assert.deepEqual(s, before);
+  assert.deepEqual(attemptSwing(s, p, 'drive'), { hit: false, swung: false, reason: 'cooldown' });
+  updatePlayerMovement(p, 0, 0, 0.4);
+  assert.ok(attemptSwing(incomingAt(p), p, 'drive').hit);
+});
+
+test('v3.4 早晚挥拍和失位送机会球，甜区压线提高接球难度', () => {
+  function play(vy, offset = 0) {
+    const p = createPlayerState('near'), s = incomingAt(p, 2.2);
+    s.pos.x += 0.42;
+    s.pos.z -= 0.32;
+    p.z += offset;
+    s.vel.y = vy;
+    const hit = attemptSwing(s, p, 'drive', 0.85, 0, null, { rng: () => 0.9 });
+    assert.equal(hit.receiveDifficulty, s.receiveDifficulty);
+    assert.equal(hit.opportunityBall, s.opportunityBall);
+    return { ...hit, landing: predictLandingPoint(s) };
+  }
+  const good = play(-2), early = play(2), late = play(-2, -0.9);
+  assert.ok(good.positioningScore >= 0.78 && good.receiveDifficulty > 0.7 && !good.opportunityBall && !good.underhit);
+  assert.equal(early.timingTag, 'early');
+  assert.equal(late.timingTag, 'late');
+  assert.ok(late.positioningScore < 0.45);
+  for (const h of [early, late]) {
+    assert.ok(h.hit && h.underhit && h.opportunityBall && h.receiveDifficulty < 0.45);
+    assert.ok(h.speed < good.speed * 0.8 && Math.abs(h.landing.x) < 1.2);
+    assert.ok(h.landing.z < -2.4 && h.landing.z > -4.2);
+  }
+});
+
+test('v3.4 三档 AI 抢杀机会球，高压来球延迟反应', () => {
+  for (const id of ['club', 'provincial', 'master']) {
+    const { near, far, match } = setup();
+    match.phase = 'rally';
+    const s = incomingAt(far, 2.3);
+    const respond = () => createAIController(id, { seed: 12 }).update(0.1, far, near, s, match, 100);
+    s.receiveDifficulty = 0.98;
+    assert.ok(!respond().wantHit);
+    s.receiveDifficulty = 0.2;
+    s.opportunityBall = true;
+    assert.equal(respond().shotType, 'smash');
   }
 });

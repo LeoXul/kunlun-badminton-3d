@@ -724,6 +724,13 @@ button { cursor: pointer; }
   color: #fff3c4;
   border-color: rgba(255, 209, 102, 0.72);
 }
+/* 选中态即时切换，避免过渡期间旧卡片残留金色边框；焦点不进行金色高亮。 */
+#racket-grid .loadout-card { transition: transform 0.12s ease; }
+#racket-grid .loadout-card:focus { outline: none; }
+#racket-grid .loadout-card:focus-visible:not(.is-selected):not(.is-active) {
+  outline: 2px solid rgba(148, 190, 216, 0.55);
+  outline-offset: -2px;
+}
 
 /* ---------------- 3 列扩展玩法入口 ---------------- */
 #mode-actions,
@@ -1317,80 +1324,6 @@ button { cursor: pointer; }
 .shot-btn .shot-label { font-size: 14px; line-height: 1.1; }
 .shot-btn .shot-key { font-size: 9px; color: var(--text-dim); letter-spacing: 0.06em; }
 
-.shot-btn[data-shot="clear"] { width: 54px; height: 54px; right: 128px; bottom: calc(var(--safe-bottom) + 142px); }
-.shot-btn[data-shot="drive"] { width: 54px; height: 54px; right: 56px; bottom: calc(var(--safe-bottom) + 134px); }
-.shot-btn[data-shot="drop"]  { width: 54px; height: 54px; right: 134px; bottom: calc(var(--safe-bottom) + 78px); }
-
-.shot-btn[data-shot="smash"] {
-  width: 92px;
-  height: 92px;
-  right: 16px;
-  bottom: calc(var(--safe-bottom) + 20px);
-  border-color: rgba(255, 184, 48, 0.75);
-  background: radial-gradient(circle at 34% 26%, rgba(255, 209, 102, 0.96), rgba(244, 129, 32, 0.88) 62%, rgba(154, 66, 12, 0.92));
-  color: #211806;
-  box-shadow: 0 0 22px rgba(255, 184, 48, 0.42), 0 8px 22px rgba(0, 0, 0, 0.42);
-}
-.shot-btn[data-shot="smash"] .shot-label { font-size: 20px; letter-spacing: 0.04em; }
-.shot-btn[data-shot="smash"] .shot-key { color: rgba(33, 24, 6, 0.72); font-size: 10px; font-weight: 800; }
-
-/* 羽刃必杀脉冲按键：右下主按键组上方安全区 */
-.touch-layer .shot-btn.shot-btn-burst[data-shot="burst"],
-.shot-btn[data-shot="burst"] {
-  position: absolute;
-  z-index: 4;
-  right: 12px;
-  bottom: calc(var(--safe-bottom, 0px) + 208px);
-  width: clamp(92px, 50% - 80px, 114px);
-  height: 46px;
-  padding: 0 10px;
-  flex-direction: row;
-  gap: 5px;
-  border-radius: 999px;
-  border: 2px solid #fff5b8;
-  background: linear-gradient(125deg, #fff8c4 0%, #ffd23f 42%, #ff8a1e 82%, #ea384c 100%);
-  color: #3a1400;
-  font-size: 13px;
-  font-weight: 900;
-  letter-spacing: 0.03em;
-  line-height: 1;
-  white-space: nowrap;
-  text-shadow: 0 1px 0 rgba(255, 250, 220, 0.65);
-  box-shadow: 0 0 20px rgba(255, 194, 48, 0.78), 0 0 38px rgba(255, 94, 32, 0.52), 0 8px 20px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 240, 0.8);
-  animation: burst-gold-pulse 0.58s ease-in-out infinite alternate;
-}
-.touch-layer .shot-btn.shot-btn-burst[data-shot="burst"] small,
-.shot-btn[data-shot="burst"] small {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-  border-radius: 5px;
-  background: rgba(58, 20, 0, 0.22);
-  border: 1px solid rgba(58, 20, 0, 0.25);
-  color: #3a1400;
-  font-size: 9.5px;
-  font-weight: 900;
-  line-height: 1;
-}
-.touch-layer .shot-btn.shot-btn-burst[data-shot="burst"]:active,
-.touch-layer .shot-btn.shot-btn-burst[data-shot="burst"].is-pressed {
-  transform: scale(0.92);
-}
-
-@keyframes burst-gold-pulse {
-  from {
-    box-shadow: 0 0 16px rgba(255, 196, 48, 0.72), 0 0 30px rgba(255, 86, 32, 0.44), 0 8px 18px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 235, 0.75);
-    transform: scale(1);
-  }
-  to {
-    box-shadow: 0 0 28px rgba(255, 236, 136, 0.98), 0 0 52px rgba(255, 96, 36, 0.82), 0 8px 22px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 245, 0.95);
-    transform: scale(1.06);
-  }
-}
-
 .shot-btn.is-hit-ready { border-color: rgba(61, 240, 166, 0.75); box-shadow: 0 0 14px rgba(18, 217, 138, 0.32), 0 6px 18px rgba(0, 0, 0, 0.38); }
 .shot-btn.is-timing-perfect {
   border-color: #fff2b2;
@@ -1437,12 +1370,6 @@ button { cursor: pointer; }
 .controls-left-handed .swipe-zone { right: auto; left: 0; }
 .controls-left-handed .joy-base { left: auto; right: 16px; }
 .controls-left-handed .joy-base.is-floating { right: auto; }
-.controls-left-handed .shot-btn[data-shot="clear"] { right: auto; left: 128px; }
-.controls-left-handed .shot-btn[data-shot="drive"] { right: auto; left: 56px; }
-.controls-left-handed .shot-btn[data-shot="drop"]  { right: auto; left: 134px; }
-.controls-left-handed .shot-btn[data-shot="smash"] { right: auto; left: 16px; }
-.touch-layer.controls-left-handed .shot-btn.shot-btn-burst[data-shot="burst"],
-.controls-left-handed .shot-btn[data-shot="burst"] { right: auto; left: 12px; }
 
 /* ---------------- 单手智能划屏模式 (.mode-onehand / .onehand-zone) ---------------- */
 .onehand-zone {
@@ -1549,13 +1476,8 @@ button { cursor: pointer; }
 
 .mode-onehand .move-zone,
 .mode-onehand .swipe-zone,
-.mode-onehand .joy-base,
-.mode-onehand .shot-btn:not([data-shot="burst"]) {
+.mode-onehand .joy-base {
   display: none;
-}
-.touch-layer.mode-onehand .shot-btn.shot-btn-burst[data-shot="burst"],
-.mode-onehand .shot-btn[data-shot="burst"] {
-  bottom: calc(50% + 8px);
 }
 .mode-onehand .onehand-zone {
   display: block;
@@ -1565,22 +1487,8 @@ button { cursor: pointer; }
 @media (max-height: 700px) {
   .joy-base { width: 96px; height: 96px; bottom: calc(var(--safe-bottom) + 18px); }
   .joy-knob { width: 42px; height: 42px; margin: -21px 0 0 -21px; }
-  .shot-btn[data-shot="clear"] { width: 50px; height: 50px; right: 116px; bottom: calc(var(--safe-bottom) + 134px); }
-  .shot-btn[data-shot="drive"] { width: 50px; height: 50px; right: 50px; bottom: calc(var(--safe-bottom) + 124px); }
-  .shot-btn[data-shot="drop"]  { width: 50px; height: 50px; right: 120px; bottom: calc(var(--safe-bottom) + 76px); }
-  .shot-btn[data-shot="smash"] { width: 84px; height: 84px; right: 14px; bottom: calc(var(--safe-bottom) + 16px); }
-  .touch-layer .shot-btn.shot-btn-burst[data-shot="burst"],
-  .shot-btn[data-shot="burst"] { height: 42px; right: 12px; bottom: calc(var(--safe-bottom, 0px) + 194px); font-size: 12px; }
-  .shot-btn .shot-label { font-size: 12px; }
-  .shot-btn[data-shot="smash"] .shot-label { font-size: 18px; }
   .controls-left-handed .joy-base { left: auto; right: 16px; }
   .controls-left-handed .joy-base.is-floating { right: auto; }
-  .controls-left-handed .shot-btn[data-shot="clear"] { right: auto; left: 116px; }
-  .controls-left-handed .shot-btn[data-shot="drive"] { right: auto; left: 50px; }
-  .controls-left-handed .shot-btn[data-shot="drop"]  { right: auto; left: 120px; }
-  .controls-left-handed .shot-btn[data-shot="smash"] { right: auto; left: 14px; }
-  .touch-layer.controls-left-handed .shot-btn.shot-btn-burst[data-shot="burst"],
-  .controls-left-handed .shot-btn[data-shot="burst"] { right: auto; left: 12px; }
   .onehand-zone { --hint-bottom: calc(var(--safe-bottom, 0px) + 12px); }
 }
 
@@ -1589,19 +1497,7 @@ button { cursor: pointer; }
   .move-zone { display: none; }
   .joy-base { display: none; }
   .pc-hints { display: block; }
-  .shot-btn[data-shot="clear"] { width: 60px; height: 60px; right: 152px; bottom: 108px; }
-  .shot-btn[data-shot="drive"] { width: 60px; height: 60px; right: 74px; bottom: 108px; }
-  .shot-btn[data-shot="drop"]  { width: 60px; height: 60px; right: 118px; bottom: 36px; }
-  .shot-btn[data-shot="smash"] { width: 86px; height: 86px; right: 20px; bottom: 26px; }
-  .touch-layer .shot-btn.shot-btn-burst[data-shot="burst"],
-  .shot-btn[data-shot="burst"] { width: 120px; height: 48px; right: 20px; bottom: 184px; font-size: 13.5px; }
   .controls-left-handed .pc-hints { left: auto; right: 16px; }
-  .controls-left-handed .shot-btn[data-shot="clear"] { right: auto; left: 152px; }
-  .controls-left-handed .shot-btn[data-shot="drive"] { right: auto; left: 74px; }
-  .controls-left-handed .shot-btn[data-shot="drop"]  { right: auto; left: 118px; }
-  .controls-left-handed .shot-btn[data-shot="smash"] { right: auto; left: 20px; }
-  .touch-layer.controls-left-handed .shot-btn.shot-btn-burst[data-shot="burst"],
-  .controls-left-handed .shot-btn[data-shot="burst"] { right: auto; left: 20px; }
   .swipe-zone { pointer-events: none; }
   .hud { left: 50%; right: auto; transform: translateX(-50%); width: min(620px, 92vw); padding: 5px 12px 4px; }
   .hud-icon-btn { width: 30px; height: 30px; }
@@ -2651,8 +2547,7 @@ button { cursor: pointer; }
 
 /* -------- 窄屏手机隐藏触控击球按钮内的 J/K/L/SPACE 键位提示 -------- */
 @media (max-width: 640px) {
-  .shot-btn .shot-key,
-  .shot-btn[data-shot="burst"] small {
+  .shot-btn .shot-key {
     display: none !important;
   }
 }
@@ -2721,8 +2616,7 @@ body.is-touch .touch-layer:not(.mode-onehand) .move-zone { display: block; }
 body.is-touch .touch-layer:not(.mode-onehand) .joy-base { display: block; }
 body.is-touch .touch-layer:not(.mode-onehand) .swipe-zone { pointer-events: auto; }
 body.is-touch .touch-layer .pc-hints { display: none; }
-body.is-touch .shot-btn .shot-key,
-body.is-touch .shot-btn[data-shot="burst"] small {
+body.is-touch .shot-btn .shot-key {
   display: none !important;
 }
 
@@ -2731,22 +2625,13 @@ body.is-touch .shot-btn[data-shot="burst"] small {
   body:not(.is-spectating) .touch-layer:not(.mode-onehand) .joy-base { display: block; }
   body:not(.is-spectating) .touch-layer:not(.mode-onehand) .swipe-zone { pointer-events: auto; }
   body .touch-layer .pc-hints { display: none; }
-  .shot-btn .shot-key,
-  .shot-btn[data-shot="burst"] small {
+  .shot-btn .shot-key {
     display: none !important;
   }
 }
 
 /* 触控宽屏 / 平板横屏：恢复手机风格拇指布局与左手镜像 */
 @media (min-aspect-ratio: 85/100) and (min-width: 700px) {
-  body.is-touch .touch-layer .shot-btn[data-shot="clear"] { width: 58px; height: 58px; right: 138px; bottom: calc(var(--safe-bottom) + 148px); }
-  body.is-touch .touch-layer .shot-btn[data-shot="drive"] { width: 58px; height: 58px; right: 60px; bottom: calc(var(--safe-bottom) + 140px); }
-  body.is-touch .touch-layer .shot-btn[data-shot="drop"]  { width: 58px; height: 58px; right: 144px; bottom: calc(var(--safe-bottom) + 82px); }
-  body.is-touch .touch-layer .shot-btn[data-shot="smash"] { width: 96px; height: 96px; right: 18px; bottom: calc(var(--safe-bottom) + 22px); }
-  body.is-touch .touch-layer.controls-left-handed .shot-btn[data-shot="clear"] { right: auto; left: 138px; }
-  body.is-touch .touch-layer.controls-left-handed .shot-btn[data-shot="drive"] { right: auto; left: 60px; }
-  body.is-touch .touch-layer.controls-left-handed .shot-btn[data-shot="drop"]  { right: auto; left: 144px; }
-  body.is-touch .touch-layer.controls-left-handed .shot-btn[data-shot="smash"] { right: auto; left: 18px; }
   body.is-touch .touch-layer.controls-left-handed .joy-base { left: auto; right: 16px; }
   body.is-touch .touch-layer.controls-left-handed .joy-base.is-floating { right: auto; }
 }
@@ -2863,62 +2748,12 @@ body.is-wide-portrait .touch-layer .joy-knob {
   height: calc(48px * var(--ctrl-scale, 1.9));
   margin: calc(-24px * var(--ctrl-scale, 1.9)) 0 0 calc(-24px * var(--ctrl-scale, 1.9));
 }
-body.is-wide-portrait .touch-layer .shot-btn[data-shot="clear"] {
-  width: calc(54px * var(--ctrl-scale, 1.9));
-  height: calc(54px * var(--ctrl-scale, 1.9));
-  right: calc(128px * var(--ctrl-scale, 1.9));
-  bottom: calc(var(--safe-bottom) + 142px * var(--ctrl-scale, 1.9));
-}
-body.is-wide-portrait .touch-layer .shot-btn[data-shot="drive"] {
-  width: calc(54px * var(--ctrl-scale, 1.9));
-  height: calc(54px * var(--ctrl-scale, 1.9));
-  right: calc(56px * var(--ctrl-scale, 1.9));
-  bottom: calc(var(--safe-bottom) + 134px * var(--ctrl-scale, 1.9));
-}
-body.is-wide-portrait .touch-layer .shot-btn[data-shot="drop"] {
-  width: calc(54px * var(--ctrl-scale, 1.9));
-  height: calc(54px * var(--ctrl-scale, 1.9));
-  right: calc(134px * var(--ctrl-scale, 1.9));
-  bottom: calc(var(--safe-bottom) + 78px * var(--ctrl-scale, 1.9));
-}
-body.is-wide-portrait .touch-layer .shot-btn[data-shot="smash"] {
-  width: calc(92px * var(--ctrl-scale, 1.9));
-  height: calc(92px * var(--ctrl-scale, 1.9));
-  right: calc(16px * var(--ctrl-scale, 1.9));
-  bottom: calc(var(--safe-bottom) + 20px * var(--ctrl-scale, 1.9));
-}
-body.is-wide-portrait .touch-layer .shot-btn .shot-label {
-  font-size: calc(14px * var(--ctrl-scale, 1.9));
-}
-body.is-wide-portrait .touch-layer .shot-btn[data-shot="smash"] .shot-label {
-  font-size: calc(20px * var(--ctrl-scale, 1.9));
-}
 body.is-wide-portrait .touch-layer.controls-left-handed .joy-base {
   left: auto;
   right: calc(16px * var(--ctrl-scale, 1.9));
 }
 body.is-wide-portrait .touch-layer.controls-left-handed .joy-base.is-floating {
   right: auto;
-}
-body.is-wide-portrait .touch-layer.controls-left-handed .shot-btn[data-shot="clear"] {
-  right: auto;
-  left: calc(128px * var(--ctrl-scale, 1.9));
-}
-body.is-wide-portrait .touch-layer.controls-left-handed .shot-btn[data-shot="drive"] {
-  right: auto;
-  left: calc(56px * var(--ctrl-scale, 1.9));
-}
-body.is-wide-portrait .touch-layer.controls-left-handed .shot-btn[data-shot="drop"] {
-  right: auto;
-  left: calc(134px * var(--ctrl-scale, 1.9));
-}
-body.is-wide-portrait .touch-layer.controls-left-handed .shot-btn[data-shot="smash"] {
-  right: auto;
-  left: calc(16px * var(--ctrl-scale, 1.9));
-}
-body.is-wide-portrait .touch-layer.controls-left-handed .shot-btn[data-shot="burst"] {
-  right: auto;
-  left: calc(12px * var(--ctrl-scale, 1.9));
 }
 body.is-wide-portrait .touch-layer .onehand-zone .onehand-ring {
   width: calc(104px * var(--ctrl-scale, 1.9));
@@ -3242,49 +3077,6 @@ body.is-wide-portrait .touch-layer .onehand-zone .onehand-hint {
 #hit-feedback.is-feint-label,
 .hit-feedback.is-feint-label {
   font-size: clamp(13px, 3.8vw, 20px);
-}
-
-/* -------- 搓网 (net) / 假动作 (feint) 紧凑按键 --------
-   与 controls.js 注入的 .touch-layer 规则同构：底部横排药丸，按 --ctrl-scale 缩放，
-   390×844 手机竖屏与 980×1900 桌面模式竖屏均不溢出、不与主按键/摇杆重叠。 */
-.touch-layer .shot-btn:is([data-shot="net"], [data-shot="feint"]) {
-  --unit: var(--ctrl-scale, 1);
-  --edge: calc(14px * var(--unit));
-  display: flex;
-  flex-direction: row;
-  right: var(--edge);
-  bottom: calc(var(--safe-bottom, 0px) + 264px * var(--unit));
-  width: calc(72px * var(--unit));
-  height: calc(46px * var(--unit));
-  padding: 0;
-  border-radius: calc(17px * var(--unit));
-  border: 1.5px solid rgba(75, 232, 255, 0.66);
-  gap: 0;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
-}
-.touch-layer .shot-btn[data-shot="net"] {
-  --edge: calc(94px * var(--unit));
-  background: radial-gradient(circle at 35% 28%, rgba(29, 108, 138, 0.92), rgba(7, 35, 56, 0.94));
-  color: #d8faff;
-}
-.touch-layer .shot-btn[data-shot="feint"] {
-  background: radial-gradient(circle at 35% 28%, rgba(90, 62, 145, 0.92), rgba(28, 20, 56, 0.94));
-  color: #f0dcff;
-}
-.touch-layer .shot-btn:is([data-shot="net"], [data-shot="feint"]) .shot-label {
-  font-size: calc(11.5px * var(--unit));
-  line-height: 1.05;
-}
-/* 假动作冷却 / 禁用态（controls.js 设置 disabled / is-cooldown） */
-.touch-layer .shot-btn[data-shot="feint"]:disabled,
-.touch-layer .shot-btn[data-shot="feint"].is-cooldown,
-.touch-layer .shot-btn[data-shot="feint"].is-disabled {
-  opacity: 0.62;
-  filter: saturate(0.45);
-}
-.touch-layer.controls-left-handed .shot-btn:is([data-shot="net"], [data-shot="feint"]) {
-  right: auto;
-  left: var(--edge);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -4002,4 +3794,107 @@ body.is-wide-portrait .auth-card {
   .dm-item { padding-block: 1px; font-size: 11px; }
   #chat-drawer { gap: 4px; padding: 5px 8px; }
   #chat-drawer header { position: sticky; top: 0; background: var(--navy-900); }
+}
+
+/* v3.4 · 以安全区内侧为原点，左右手共用同一组圆心间距。 */
+.touch-layer {
+  --fan-unit: clamp(.8px, min(0.26vw, 0.26vh), 1px);
+  --fan-inset: env(safe-area-inset-right, 0px);
+}
+@media (min-width: 760px) and (min-height: 600px) {
+  .touch-layer { --fan-unit: 1.2px; }
+}
+.touch-layer.controls-left-handed { --fan-inset: env(safe-area-inset-left, 0px); }
+.touch-layer .shot-btn[data-shot="smash"] {
+  --x: 10; --y: 32; --size: 62;
+  background: radial-gradient(circle at 35% 22%, #ff9860, #db391a 68%, #982411);
+  border-color: #ffbd87;
+  text-shadow: 0 1px 3px #84200c;
+}
+.touch-layer .shot-btn[data-shot="drive"] { --x: 81; --y: 20; }
+.touch-layer .shot-btn[data-shot="clear"] { --x: 14; --y: 105; }
+.touch-layer .shot-btn[data-shot="drop"]  { --x: 77; --y: 166; }
+.touch-layer .shot-btn[data-shot="net"]   { --x: 149; --y: 66; }
+.touch-layer .shot-btn[data-shot="feint"] { --x: 145; --y: 136; }
+body .touch-layer .shot-btn[data-shot] {
+  --edge: calc(var(--fan-inset) + var(--x) * var(--fan-unit));
+  right: var(--edge);
+  bottom: calc(var(--safe-bottom) + var(--y) * var(--fan-unit));
+  width: calc(var(--size, 54) * var(--fan-unit));
+  height: calc(var(--size, 54) * var(--fan-unit));
+  padding: 0;
+  transition: transform .09s ease, opacity .1s ease, box-shadow .14s ease;
+}
+body .touch-layer.controls-left-handed .shot-btn[data-shot] { right: auto; left: var(--edge); }
+/* 杀球键始终保留 >= 10px 呼吸边距。 */
+body .touch-layer .shot-btn[data-shot="smash"] {
+  right: max(var(--edge), 10px);
+  bottom: max(calc(var(--safe-bottom) + var(--y) * var(--fan-unit)), calc(var(--safe-bottom) + 10px));
+}
+body .touch-layer.controls-left-handed .shot-btn[data-shot="smash"] {
+  right: auto;
+  left: max(var(--edge), 10px);
+}
+.touch-layer .shot-btn .shot-label { font-size: calc(13 * var(--fan-unit)); }
+.touch-layer .shot-btn[data-shot="smash"] .shot-label { font-size: calc(16 * var(--fan-unit)); }
+.touch-layer .shot-btn.is-burst-evolved[data-shot] {
+  background: linear-gradient(125deg, #ffac20, #fffbd1, #ffc333, #ff9717, #fffbd1) 0 50% / 250% 100%;
+  border-color: #fff7bf;
+  color: #391d00;
+  text-shadow: none;
+  box-shadow: 0 0 12px #ffb300;
+  animation: burst-evolve-pulse 1s ease-in-out infinite alternate;
+}
+.shot-btn.is-burst-evolved .shot-key { color: inherit; }
+@keyframes burst-evolve-pulse {
+  to { background-position: 100% 50%; box-shadow: 0 0 0 5px #ffe16c52, 0 0 22px #ffa600; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .touch-layer .shot-btn.is-burst-evolved[data-shot] { animation: none; }
+}
+.touch-layer .shot-btn.is-cooldown { opacity: .55; transform: scale(.92); }
+
+/* 赛制和开赛入口放在可滚动的装备区之前。 */
+.match-actions { display: grid; grid-template-columns: 3fr 2fr; gap: 8px; margin-bottom: 10px; }
+.match-actions .btn { min-width: 0; min-height: 44px; padding: 8px; }
+#racket-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#racket-grid .loadout-card {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: center;
+  padding: 7px;
+  text-align: left;
+  gap: 5px;
+}
+#racket-grid strong { font-size: 13px; }
+.racket-tag { color: #ffda80; font-size: 11px; font-weight: 700; }
+.racket-deltas { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 3px; }
+.racket-deltas span { padding: 2px 4px; border-radius: 5px; background: #03142194; font-size: 11px; }
+#racket-grid .loadout-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.gain { color: #70f6bc; }
+.loss { color: #ffa196; }
+.neutral { color: var(--text-dim); }
+.character-stats {
+  background: linear-gradient(125deg, #164158a8, #071b31da);
+  backdrop-filter: blur(12px);
+}
+.stats-heading, #burst-preview { display: block; font-size: 13px; }
+.stats-heading { margin-bottom: 8px; color: #98e6ff; }
+.character-stats .attr-label, .character-stats .attr-val { font-size: 12px; white-space: nowrap; }
+.attr-val span { font-size: 11px; }
+#burst-preview { margin-top: 10px; color: #ffda80; }
+.burst-tip { font-size: 12px; line-height: 1.5; color: #bfd4e6; margin: 4px 0 0; }
+@media (max-width: 440px) {
+  .home-screen .panel { padding: 10px; }
+  .home-screen .brand { margin-bottom: 10px; }
+  .home-screen .brand-title { font-size: 34px; }
+  #match-format-switch { margin-bottom: 6px; }
+  .match-format-switch .format-btn { min-height: 40px; }
+  .character-stats .attr-row { gap: 3px; }
+}
+@media (max-width: 350px) {
+  .character-stats .attr-list { grid-template-columns: 1fr; }
+}
+.touch-layer .shot-btn[data-shot="feint"]:disabled {
+  background: linear-gradient(to top, #485163 var(--remaining), #105364 var(--remaining));
 }

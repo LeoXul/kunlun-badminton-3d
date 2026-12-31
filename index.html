@@ -74,7 +74,7 @@
           <span class="hud-bar-tag">体力</span>
           <div class="hud-bar-track"><div id="hud-stamina-fill" class="hud-bar-fill" style="width:100%"></div></div>
         </div>
-        <div class="hud-bar hud-bar-energy" title="羽刃必杀能量">
+        <div class="hud-bar hud-bar-energy" title="能量满 100% 时，当前选手的招牌打法键自动流金进化为专属必杀技！">
           <span class="hud-bar-tag">羽刃</span>
           <div class="hud-bar-track"><div id="hud-energy-fill" class="hud-bar-fill" style="width:0%"></div></div>
           <span id="hud-energy-label" class="hud-bar-label">0%</span>
@@ -189,6 +189,11 @@
             <button id="format-doubles-btn" class="format-btn" type="button" data-format="doubles" role="radio" aria-checked="false">双打 2v2</button>
           </div>
 
+          <div class="match-actions">
+            <button id="start-single-btn" class="btn btn-primary" type="button">开始对战</button>
+            <button id="online-entry" class="btn btn-emerald" type="button">联机竞技</button>
+          </div>
+
           <div id="profile-banner" class="profile-banner">
             <div class="profile-banner-head">
               <span class="profile-banner-kicker">生涯段位</span>
@@ -211,7 +216,9 @@
           </div>
           <div id="character-grid" class="loadout-grid loadout-grid-characters" role="radiogroup" aria-label="选择选手"></div>
 
+          <div id="racket-grid" class="loadout-grid" role="radiogroup" aria-label="选择球拍"></div>
           <div id="character-stats" class="character-stats" data-character="xulei" aria-live="polite">
+            <strong class="stats-heading">实战综合属性（人物 + 球拍）</strong>
             <div class="character-stats-head">
               <div class="character-stats-identity">
                 <strong id="character-stats-name">徐磊</strong>
@@ -241,6 +248,8 @@
                 <strong id="attr-technique-val" class="attr-val">82</strong>
               </div>
             </div>
+            <strong id="burst-preview"></strong>
+            <p class="burst-tip">能量满 100% 时，当前选手的招牌打法键自动流金进化为专属必杀技！</p>
           </div>
 
           <div id="teammate-selector" class="teammate-selector" hidden>
@@ -249,21 +258,6 @@
               <strong id="teammate-summary" class="teammate-summary">徐磊 + 李岩</strong>
             </div>
             <div id="teammate-grid" class="teammate-grid" role="radiogroup" aria-label="选择双打搭档"></div>
-          </div>
-
-          <div id="racket-grid" class="loadout-grid" role="radiogroup" aria-label="选择球拍">
-            <button class="loadout-card is-selected" type="button" data-racket="carbon" role="radio" aria-checked="true">
-              <span class="loadout-badge">01</span><strong>碳素标准拍</strong><small>均衡顺手</small>
-            </button>
-            <button class="loadout-card" type="button" data-racket="heavy" role="radio" aria-checked="false">
-              <span class="loadout-badge">02</span><strong>重头进攻拍</strong><small>扣杀加力</small>
-            </button>
-            <button class="loadout-card" type="button" data-racket="aero" role="radio" aria-checked="false">
-              <span class="loadout-badge">03</span><strong>破风速挥拍</strong><small>灵动省力</small>
-            </button>
-            <button class="loadout-card" type="button" data-racket="flex" role="radio" aria-checked="false">
-              <span class="loadout-badge">04</span><strong>柔韧控网拍</strong><small>网前细腻</small>
-            </button>
           </div>
 
           <div class="section-head">
@@ -284,7 +278,6 @@
               <span class="diff-level">04</span><strong>宗师</strong><small>极限反应</small>
             </button>
           </div>
-          <button id="start-single-btn" class="btn btn-primary btn-block" type="button">开始对决</button>
           <div id="mode-actions" class="mode-actions">
             <button id="start-tournament-btn" class="btn btn-outline" type="button">🏆 锦标赛</button>
             <button id="start-training-btn" class="btn btn-outline" type="button">🛡 接杀特训</button>

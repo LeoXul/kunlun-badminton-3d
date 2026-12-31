@@ -1,9 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
-const VERSION = '3.3';
+const VERSION = '3.4';
 const RUNTIME = 'cloudflare-workers';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const ADMIN_NAME_MAX = 24;
+const ADMIN_NOTE_MAX = 120;
 const PBKDF2_ITERATIONS = 50000;
 const SALT_BYTES = 16;
 const PLAYER_NAME_MAX = 16;
@@ -101,9 +104,12 @@ async function createPasswordHash(password) {
 }
 
 function constantTimeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  let diff = a.length ^ b.length;
+  const length = Math.max(a.length, b.length);
+  for (let i = 0; i < length; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
   return diff === 0;
 }
 
@@ -131,6 +137,43 @@ function publicPlayer(row) {
     created_at: row.created_at,
     last_seen: row.last_seen,
   };
+}
+
+function adminPlayer(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    note: row.note ?? '',
+    disabled: Boolean(row.disabled),
+    matches: row.matches,
+    wins: row.wins,
+    losses: row.losses,
+    doublesWins: row.doubles_wins,
+    bestSmashKmh: row.max_smash_kmh,
+    createdAt: row.created_at,
+    lastActiveAt: row.last_seen,
+  };
+}
+
+function adminNumber(value, fallback = 0, integer = false) {
+  if (value === undefined || value === null || value === '' || typeof value === 'boolean') return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  return integer ? Math.floor(num) : num;
+}
+
+function adminStats(body, defaults = {}) {
+  return {
+    matches: adminNumber(body.matches, defaults.matches ?? 0, true),
+    wins: adminNumber(body.wins, defaults.wins ?? 0, true),
+    losses: adminNumber(body.losses, defaults.losses ?? 0, true),
+    doubles_wins: adminNumber(body.doublesWins, defaults.doubles_wins ?? 0, true),
+    max_smash_kmh: adminNumber(body.bestSmashKmh, defaults.max_smash_kmh ?? 0),
+  };
+}
+
+function adminNote(value, fallback = '') {
+  return typeof value === 'string' ? value.trim().slice(0, ADMIN_NOTE_MAX) : fallback;
 }
 
 function bearerToken(request) {
@@ -1366,6 +1409,7 @@ export class BadmintonRoom extends BadmintonHubBase {}
 export class Matchmaker extends BadmintonHubBase {
   constructor(ctx, env) {
     super(ctx, env);
+    this.env = env;
     this.initSql();
   }
 
@@ -1385,9 +1429,16 @@ export class Matchmaker extends BadmintonHubBase {
       created_at INTEGER NOT NULL,
       last_seen INTEGER NOT NULL
     )`);
+    try { sql.exec("ALTER TABLE players ADD COLUMN note TEXT DEFAULT '';"); } catch {}
+    try { sql.exec('ALTER TABLE players ADD COLUMN disabled INTEGER DEFAULT 0;'); } catch {}
     sql.exec(`CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY,
       player_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    )`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS admin_sessions (
+      token TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     )`);
@@ -1422,6 +1473,200 @@ export class Matchmaker extends BadmintonHubBase {
     return this.sqlOne('SELECT * FROM players WHERE id = ?', session.player_id);
   }
 
+  adminSession(token) {
+    if (!token) return null;
+    const now = Date.now();
+    const session = this.sqlOne('SELECT * FROM admin_sessions WHERE token = ?', token);
+    if (!session) return null;
+    if (session.expires_at <= now) {
+      this.ctx.storage.sql.exec('DELETE FROM admin_sessions WHERE token = ?', token);
+      return null;
+    }
+    return session;
+  }
+
+  roomInfo() {
+    const rooms = [...this.rooms.values()].map(room => ({
+      roomId: room.id,
+      mode: room.matchFormat,
+      playerCount: SLOTS.filter(slot => room[slot]).length,
+      spectators: room.spectators.size,
+      status: room.started ? 'active' : 'waiting',
+      createdAt: room.createdAt ?? 0,
+    }));
+    return {
+      rooms,
+      activeRoomsCount: rooms.filter(room => room.status === 'active').length,
+      waitingRoomsCount: rooms.filter(room => room.status === 'waiting').length,
+      onlinePlayersCount: this.players.size,
+    };
+  }
+
+  async handleAdminApi(request, path, method) {
+    const adminPassword = typeof this.env?.ADMIN_PASSWORD === 'string' ? this.env.ADMIN_PASSWORD : '';
+    if (path === '/api/admin/login') {
+      if (method !== 'POST') return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
+      if (!adminPassword) return apiJson({ ok: false, error: 'ADMIN_PASSWORD 未配置' }, 503);
+      const body = await readJsonBody(request);
+      if (!body) return apiJson({ ok: false, error: '无效 JSON' }, 400);
+      const password = typeof body.password === 'string' ? body.password : '';
+      if (!constantTimeEqual(password, adminPassword)) {
+        return apiJson({ ok: false, error: '管理员口令错误' }, 401);
+      }
+      const now = Date.now();
+      const token = generateToken(32);
+      const expiresAt = now + ADMIN_SESSION_TTL_MS;
+      this.ctx.storage.sql.exec(
+        'INSERT INTO admin_sessions (token, created_at, expires_at) VALUES (?, ?, ?)',
+        token, now, expiresAt,
+      );
+      return apiJson({ ok: true, token, expiresAt });
+    }
+
+    if (!this.adminSession(bearerToken(request))) {
+      return apiJson({ ok: false, error: '未授权，请先登录后台' }, 401);
+    }
+
+    if (path === '/api/admin/overview') {
+      if (method !== 'GET') return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'GET' });
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const [agg] = this.sqlAll(
+        `SELECT COUNT(*) AS total_users,
+                SUM(CASE WHEN last_seen >= ? THEN 1 ELSE 0 END) AS active_today,
+                SUM(CASE WHEN disabled = 1 THEN 1 ELSE 0 END) AS disabled_users,
+                COALESCE(SUM(matches), 0) AS total_matches,
+                COALESCE(SUM(wins), 0) AS total_wins,
+                COALESCE(MAX(max_smash_kmh), 0) AS top_smash_kmh
+         FROM players`, todayStart.getTime(),
+      );
+      const roomInfo = this.roomInfo();
+      return apiJson({
+        ok: true,
+        version: VERSION,
+        stats: {
+          totalUsers: agg?.total_users ?? 0,
+          activeToday: agg?.active_today ?? 0,
+          disabledUsers: agg?.disabled_users ?? 0,
+          totalMatches: agg?.total_matches ?? 0,
+          totalWins: agg?.total_wins ?? 0,
+          topSmashKmh: agg?.top_smash_kmh ?? 0,
+          ...roomInfo,
+        },
+        rooms: roomInfo.rooms,
+      });
+    }
+
+    if (path === '/api/admin/users') {
+      if (method === 'GET') {
+        const q = (new URL(request.url).searchParams.get('q') ?? '').trim().toLowerCase();
+        const rows = this.sqlAll('SELECT * FROM players ORDER BY created_at DESC');
+        const users = rows
+          .filter(row => !q || row.name.toLowerCase().includes(q) || (row.note ?? '').toLowerCase().includes(q))
+          .map(adminPlayer);
+        return apiJson({ ok: true, users });
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(request);
+        if (!body) return apiJson({ ok: false, error: '无效 JSON' }, 400);
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        if (!name || name.length > ADMIN_NAME_MAX) {
+          return apiJson({ ok: false, error: '姓名需为 1-24 个字符' }, 400);
+        }
+        if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
+          return apiJson({ ok: false, error: '密码至少 4 位' }, 400);
+        }
+        const nameLower = name.toLowerCase();
+        if (this.sqlOne('SELECT id FROM players WHERE name_lower = ?', nameLower)) {
+          return apiJson({ ok: false, error: '该姓名已被注册' }, 409);
+        }
+        const { salt, hash } = await createPasswordHash(password);
+        const now = Date.now();
+        const id = generateToken(16);
+        const stats = adminStats(body);
+        try {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO players
+               (id, name, name_lower, password_hash, salt, note, disabled,
+                matches, wins, losses, doubles_wins, max_smash_kmh, created_at, last_seen)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            id, name, nameLower, hash, salt, adminNote(body.note), body.disabled === true ? 1 : 0,
+            stats.matches, stats.wins, stats.losses, stats.doubles_wins, stats.max_smash_kmh, now, now,
+          );
+        } catch (error) {
+          if (String(error?.message ?? error).includes('UNIQUE')) {
+            return apiJson({ ok: false, error: '该姓名已被注册' }, 409);
+          }
+          throw error;
+        }
+        return apiJson({ ok: true, user: adminPlayer(this.sqlOne('SELECT * FROM players WHERE id = ?', id)) }, 201);
+      }
+      return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'GET, POST' });
+    }
+
+    const userMatch = /^\/api\/admin\/users\/([^/]+)$/.exec(path);
+    if (userMatch) {
+      let id;
+      try { id = decodeURIComponent(userMatch[1]); } catch { return apiJson({ ok: false, error: '用户不存在' }, 404); }
+      const row = this.sqlOne('SELECT * FROM players WHERE id = ?', id);
+      if (!row) return apiJson({ ok: false, error: '用户不存在' }, 404);
+
+      if (method === 'PATCH') {
+        const body = await readJsonBody(request);
+        if (!body) return apiJson({ ok: false, error: '无效 JSON' }, 400);
+        const updates = {};
+        if (body.name !== undefined) {
+          const name = typeof body.name === 'string' ? body.name.trim() : '';
+          if (!name || name.length > ADMIN_NAME_MAX) {
+            return apiJson({ ok: false, error: '姓名需为 1-24 个字符' }, 400);
+          }
+          const nameLower = name.toLowerCase();
+          const dup = this.sqlOne('SELECT id FROM players WHERE name_lower = ? AND id != ?', nameLower, id);
+          if (dup) return apiJson({ ok: false, error: '该姓名已被注册' }, 409);
+          updates.name = name;
+          updates.name_lower = nameLower;
+        }
+        if (body.note !== undefined) updates.note = adminNote(body.note);
+        if (body.disabled !== undefined) updates.disabled = body.disabled === true ? 1 : 0;
+        const stats = adminStats(body, row);
+        updates.matches = stats.matches;
+        updates.wins = stats.wins;
+        updates.losses = stats.losses;
+        updates.doubles_wins = stats.doubles_wins;
+        updates.max_smash_kmh = stats.max_smash_kmh;
+        if (typeof body.password === 'string' && body.password !== '') {
+          if (body.password.length < PASSWORD_MIN || body.password.length > PASSWORD_MAX) {
+            return apiJson({ ok: false, error: '密码至少 4 位' }, 400);
+          }
+          const { salt, hash } = await createPasswordHash(body.password);
+          updates.salt = salt;
+          updates.password_hash = hash;
+        }
+        const fields = Object.keys(updates);
+        this.ctx.storage.sql.exec(
+          `UPDATE players SET ${fields.map(field => `${field} = ?`).join(', ')} WHERE id = ?`,
+          ...fields.map(field => updates[field]), id,
+        );
+        // Disabled users are blocked with 403 by /api/auth/login and /api/auth/me;
+        // re-enabling or resetting the password revokes all pre-existing sessions.
+        if (updates.password_hash !== undefined || (row.disabled && updates.disabled === 0)) {
+          this.ctx.storage.sql.exec('DELETE FROM sessions WHERE player_id = ?', id);
+        }
+        return apiJson({ ok: true, user: adminPlayer(this.sqlOne('SELECT * FROM players WHERE id = ?', id)) });
+      }
+
+      if (method === 'DELETE') {
+        this.ctx.storage.sql.exec('DELETE FROM sessions WHERE player_id = ?', id);
+        this.ctx.storage.sql.exec('DELETE FROM players WHERE id = ?', id);
+        return apiJson({ ok: true, deletedId: id });
+      }
+      return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'PATCH, DELETE' });
+    }
+
+    return apiJson({ ok: false, error: '接口不存在' }, 404);
+  }
+
   async fetch(request) {
     if (new URL(request.url).pathname.startsWith('/api/')) {
       return this.handleApi(request);
@@ -1434,6 +1679,10 @@ export class Matchmaker extends BadmintonHubBase {
     const method = request.method;
 
     try {
+      if (path.startsWith('/api/admin/')) {
+        return await this.handleAdminApi(request, path, method);
+      }
+
       if (path === '/api/auth/register') {
         if (method !== 'POST') return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
         const body = await readJsonBody(request);
@@ -1480,6 +1729,9 @@ export class Matchmaker extends BadmintonHubBase {
         if (!row || !constantTimeEqual(hash, row.password_hash)) {
           return apiJson({ ok: false, error: '姓名或密码错误' }, 401);
         }
+        if (row.disabled) {
+          return apiJson({ ok: false, error: '账号已被管理员禁用' }, 403);
+        }
         const now = Date.now();
         this.ctx.storage.sql.exec('UPDATE players SET last_seen = ? WHERE id = ?', now, row.id);
         const token = this.issueSession(row.id, now);
@@ -1490,6 +1742,7 @@ export class Matchmaker extends BadmintonHubBase {
         if (method !== 'GET') return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'GET' });
         const player = this.sessionPlayer(bearerToken(request));
         if (!player) return apiJson({ ok: false, error: '未登录或登录已过期' }, 401);
+        if (player.disabled) return apiJson({ ok: false, error: '账号已被管理员禁用' }, 403);
         return apiJson({ ok: true, player: publicPlayer(player) });
       }
 
@@ -1497,6 +1750,7 @@ export class Matchmaker extends BadmintonHubBase {
         if (method !== 'POST') return apiJson({ ok: false, error: '方法不允许' }, 405, { Allow: 'POST' });
         const player = this.sessionPlayer(bearerToken(request));
         if (!player) return apiJson({ ok: false, error: '未登录或登录已过期' }, 401);
+        if (player.disabled) return apiJson({ ok: false, error: '账号已被管理员禁用' }, 403);
         const body = await readJsonBody(request);
         if (!body) return apiJson({ ok: false, error: '无效 JSON' }, 400);
         const won = body.won === true;
@@ -1598,6 +1852,10 @@ export default {
           status: 404,
           headers: { 'Cache-Control': 'no-store' },
         });
+      }
+
+      if (url.pathname === '/admin' || url.pathname === '/admin/') {
+        return env.ASSETS.fetch(new Request(new URL('/admin.html', url), request));
       }
 
       const response = await env.ASSETS.fetch(request);

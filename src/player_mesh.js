@@ -38,6 +38,8 @@ function resolveSkinColor(T, skinTone, fallbackHex) {
 }
 
 function rgbStr(color, alpha = 1) {
+  // Three stores linear RGB. Canvas albedo is sampled as sRGB.
+  color = color.clone().convertLinearToSRGB();
   const r = Math.round(clamp(color.r) * 255);
   const g = Math.round(clamp(color.g) * 255);
   const b = Math.round(clamp(color.b) * 255);
@@ -206,8 +208,8 @@ function createFaceSkinTexture(T, skinColor, hairColor) {
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(ex - sign * 12.8, eyeY + 1.4);
-      ctx.quadraticCurveTo(ex - sign * 1.8, eyeY - 6.5, ex + sign * 12.8, eyeY + 0.4);
-      ctx.quadraticCurveTo(ex, eyeY + 5.8, ex - sign * 12.8, eyeY + 1.4);
+      ctx.quadraticCurveTo(ex - sign * 1.8, eyeY - 8.8, ex + sign * 12.8, eyeY + 0.4);
+      ctx.quadraticCurveTo(ex, eyeY + 7.4, ex - sign * 12.8, eyeY + 1.4);
       ctx.closePath();
       ctx.clip();
 
@@ -254,7 +256,7 @@ function createFaceSkinTexture(T, skinColor, hairColor) {
       // Tiny crisp stadium catchlight
       ctx.fillStyle = 'rgba(255,252,248,0.82)';
       ctx.beginPath();
-      ctx.arc(irisX - 1.4, irisY - 1.5, 1.1, 0, TAU);
+      ctx.arc(irisX - 1.4, irisY - 1.2, 1.45, 0, TAU);
       ctx.fill();
       ctx.restore();
 
@@ -264,7 +266,7 @@ function createFaceSkinTexture(T, skinColor, hairColor) {
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(ex - sign * 11.8, eyeY + 1.0);
-      ctx.quadraticCurveTo(ex - sign * 1.4, eyeY - 6.4, ex + sign * 13.0, eyeY + 0.3);
+      ctx.quadraticCurveTo(ex - sign * 1.4, eyeY - 8.7, ex + sign * 13.0, eyeY + 0.3);
       ctx.stroke();
 
       // Delicate lower lid rim
@@ -272,15 +274,15 @@ function createFaceSkinTexture(T, skinColor, hairColor) {
       ctx.lineWidth = 1.0;
       ctx.beginPath();
       ctx.moveTo(ex - sign * 10.5, eyeY + 2.0);
-      ctx.quadraticCurveTo(ex, eyeY + 6.0, ex + sign * 11.5, eyeY + 1.2);
+      ctx.quadraticCurveTo(ex, eyeY + 7.6, ex + sign * 11.5, eyeY + 1.2);
       ctx.stroke();
 
       // Feathered natural eyebrows (aligned with 3D brow ridge at fy=0.418)
       const browY = h * 0.422;
       ctx.strokeStyle = rgbStr(browTone, 0.78);
       ctx.lineCap = 'round';
-      for (let s = 0; s < 14; s++) {
-        const t = s / 13;
+      for (let s = 0; s < 21; s++) {
+        const t = s / 20;
         const bx = ex - sign * 13 + sign * t * 29;
         const arch = Math.sin(t * PI) * 4.4 - t * 1.4;
         const len = (1 - Math.abs(t - 0.38) * 0.85) * 4.4;
@@ -442,6 +444,11 @@ function createJerseyTextures(T, primary, accent, shortsColor, numberText, chara
       ctx.closePath();
       ctx.fill();
 
+      ctx.fillStyle = 'rgba(5,14,26,0.28)';
+      for (let y = 164; y < h - 22; y += 8) {
+        for (let x = 222 + (y % 16) / 2; x < 278; x += 8) ctx.fillRect(x, y, 3, 4);
+      }
+
       // Crisp diagonal raglan shoulder splice (world-tour pro kit styling)
       ctx.fillStyle = rgbStr(darkPanel, 0.92);
       ctx.beginPath();
@@ -534,12 +541,17 @@ function createJerseyTextures(T, primary, accent, shortsColor, numberText, chara
     ctx.fillStyle = rgbStr(trimCol, 0.78);
     ctx.fillRect(454, 108, 116, 6);
 
-    const name = { xulei: 'XU LEI', lindan: 'LIN DAN', leechongwei: 'LEE CHONG WEI', liyan: 'LI YAN', huanglingsheng: 'HUANG LINGSHENG', zhangli: 'ZHANG LI' }[characterId] ?? allPlayers().find(c => c.id === characterId)?.name;
+    const name = { xulei: 'XU LEI', lindan: 'LIN DAN', leechongwei: 'LEE CHONG WEI', liyan: 'LI YAN', huanglingsheng: 'HUANG LINGSHENG', zhangli: 'ZHANG LI' }[characterId] ?? allPlayers().find(c => c.id === characterId)?.name ?? 'KUNLUN';
     if (name) {
       ctx.textAlign = 'center';
       ctx.font = 'bold 32px Arial, sans-serif';
       ctx.fillStyle = '#f5f4eb';
+      ctx.strokeStyle = rgbStr(darkPanel);
+      ctx.lineWidth = 3;
+      ctx.strokeText(name, 512, 94, 260);
       ctx.fillText(name, 512, 94, 260);
+    }
+    if (characterId) {
       // Narrow woven national colours on the opposite chest.
       const stripes = characterId === 'leechongwei'
         ? ['#143578', '#ffffff', '#cf2334'] : ['#df1828', '#ffd351', '#df1828'];
@@ -608,7 +620,9 @@ function createShortsTexture(T, shortsColor, accent, primary) {
     // Side seam accent piping (left/right sides at u=0.25 and u=0.75)
     for (const sx of [w * 0.25, w * 0.75]) {
       ctx.fillStyle = rgbStr(primary, 0.85);
-      ctx.fillRect(sx - 10, 46, 20, h - 46);
+      ctx.fillRect(sx - 12, 46, 24, h - 46);
+      ctx.fillStyle = rgbStr(accent);
+      ctx.fillRect(sx + 14, 46, 3, h - 46);
       ctx.fillStyle = rgbStr(accent, 0.92);
       ctx.fillRect(sx - 2.5, 46, 5, h - 46);
     }
@@ -664,7 +678,7 @@ function createSockTexture(T, primary, accent) {
     ctx.fillStyle = rgbStr(primary, 0.92);
     ctx.fillRect(0, 26, w, 16);
     ctx.fillStyle = rgbStr(shadeColor(T, primary, 0x0b1220, 0.45), 0.9);
-    ctx.fillRect(0, 50, w, 8);
+    ctx.fillRect(0, 51, w, 12);
     // Subtle ankle compression knit band
     ctx.fillStyle = 'rgba(30,45,65,0.09)';
     ctx.fillRect(0, 170, w, 34);
@@ -747,17 +761,22 @@ function createShoeUpperTexture(T, primary, accent, darkColor) {
     // Tongue & criss-cross athletic shoelaces along top-front center (x=256)
     ctx.fillStyle = rgbStr(dark, 0.88);
     ctx.fillRect(228, 18, 56, 138);
-    ctx.strokeStyle = rgbStr(light, 0.96);
-    ctx.lineWidth = 4.5;
+    // Cross-lacing over the instep, centred on the dorsal UV meridian.
     ctx.lineCap = 'round';
-    for (let i = 0; i < 5; i++) {
-      const ly = 44 + i * 21;
-      ctx.beginPath();
-      ctx.moveTo(234, ly);
-      ctx.lineTo(278, ly + 12);
-      ctx.moveTo(278, ly);
-      ctx.lineTo(234, ly + 12);
-      ctx.stroke();
+    for (let row = 0; row < 5; row++) {
+      const y = 44 + row * 20;
+      const width = 38 - row * 3;
+      for (const sign of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(w / 2 + sign * width, y);
+        ctx.lineTo(w / 2 - sign * width, y + 18);
+        ctx.strokeStyle = 'rgba(12,22,38,.6)';
+        ctx.lineWidth = 8;
+        ctx.stroke();
+        ctx.strokeStyle = '#f4f6f9';
+        ctx.lineWidth = 5;
+        ctx.stroke();
+      }
     }
   });
 }
@@ -808,26 +827,21 @@ function createGripTexture(T, gripColor) {
   return { map, bumpMap };
 }
 
-function createCarbonTexture(T, primary, accent) {
+function createCarbonTexture(T) {
   return createCanvasTexture(T, 256, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#141922';
+    ctx.fillStyle = '#eeeeee';
     ctx.fillRect(0, 0, w, h);
     // Subtle diagonal 3K twill carbon weave
     for (let y = 0; y < h; y += 8) {
       for (let x = 0; x < w; x += 8) {
         const alt = ((x + y) / 8) % 2 === 0;
-        ctx.fillStyle = alt ? '#1d2430' : '#10151d';
+        ctx.fillStyle = alt ? '#ffffff' : '#b9bec5';
         ctx.fillRect(x, y, 4, 4);
         ctx.fillRect(x + 4, y + 4, 4, 4);
       }
     }
-    // Pro painted frame accent graphics along the perimeter
-    ctx.fillStyle = rgbStr(primary, 0.92);
-    ctx.fillRect(w * 0.16, 0, w * 0.14, h);
-    ctx.fillRect(w * 0.70, 0, w * 0.14, h);
-    ctx.fillStyle = rgbStr(accent, 0.92);
-    ctx.fillRect(w * 0.15, 0, w * 0.018, h);
-    ctx.fillRect(w * 0.84, 0, w * 0.018, h);
+    ctx.fillStyle = '#747982';
+    for (const u of [0.15, 0.18, 0.69, 0.72]) ctx.fillRect(w * u, 0, 3, h);
   }, { wrapS: true });
 }
 
@@ -879,6 +893,12 @@ function createRacketStringTexture(T) {
       ctx.stroke();
     }
 
+    // Print only on the strings, keeping the holes transparent.
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.fillStyle = 'rgba(207,48,54,.68)';
+    ctx.fillRect(189, 237, 134, 38);
+    ctx.fillRect(237, 189, 38, 134);
+    ctx.globalCompositeOperation = 'source-over';
     // Subtle woven intersection highlights
     ctx.fillStyle = 'rgba(255,255,255,0.95)';
     for (let i = 1; i < mains; i++) {
@@ -1001,7 +1021,7 @@ function buildHeadGeometry(T) {
 
       // Subtle brow ridge protrusion (fy=0.418 -> y=0.033)
       const brow = gauss(y, 0.033, 0.014) * Math.pow(front, 2.2);
-      dz -= 0.0052 * brow;
+      dz -= 0.007 * brow * (0.5 + gauss(Math.abs(s), 0.35, 0.25));
 
       // Gentle orbital eye socket recess (fy=0.500 -> y=0.014)
       const eyeY = gauss(y, 0.014, 0.013);
@@ -1012,17 +1032,17 @@ function buildHeadGeometry(T) {
       const noseCenter = Math.pow(front, 16) * gauss(s, 0, 0.15);
       const noseBridge = gauss(y, -0.008, 0.022) * noseCenter;
       const noseTip = gauss(y, -0.028, 0.011) * noseCenter;
-      dz -= 0.0115 * noseBridge + 0.0095 * noseTip;
+      dz -= 0.012 * noseBridge + 0.014 * noseTip;
 
       // Subtle cheekbones (zygomatic fullness, fy=0.586 -> y=-0.006)
       const cheek = gauss(y, -0.006, 0.022) * gauss(Math.abs(s), 0.56, 0.22) * Math.pow(front, 1.1);
-      dx += Math.sign(s) * 0.0038 * cheek;
+      dx += Math.sign(s) * 0.005 * cheek;
       dz -= 0.003 * cheek;
 
       // Natural lip plane fullness (fy=0.793 -> y=-0.054) & gentle chin projection
       const lips = gauss(y, -0.054, 0.011) * Math.pow(front, 7);
       const chin = gauss(y, -0.090, 0.015) * Math.pow(front, 5);
-      dz -= 0.0050 * lips + 0.0055 * chin;
+      dz -= (0.006 - 0.002 * gauss(y, -0.054, 0.002)) * lips + 0.0055 * chin;
 
       return { dx, dz };
     };
@@ -1033,9 +1053,15 @@ function buildHeadGeometry(T) {
     { y: -0.096, rx: 0.027, rzFront: 0.036, rzBack: 0.028, z: -0.036, shape: faceMod(-0.096) },
     { y: -0.082, rx: 0.047, rzFront: 0.062, rzBack: 0.045, z: -0.022, shape: faceMod(-0.082) },
     { y: -0.062, rx: 0.060, rzFront: 0.079, rzBack: 0.062, z: -0.010, shape: faceMod(-0.062) },
+    { y: -0.058, rx: 0.062, rzFront: 0.081, rzBack: 0.065, z: -0.009, shape: faceMod(-0.058) },
+    { y: -0.054, rx: 0.063, rzFront: 0.083, rzBack: 0.068, z: -0.007, shape: faceMod(-0.054) },
+    { y: -0.051, rx: 0.064, rzFront: 0.084, rzBack: 0.071, z: -0.006, shape: faceMod(-0.051) },
     { y: -0.038, rx: 0.068, rzFront: 0.088, rzBack: 0.078, z: -0.002, shape: faceMod(-0.038) },
+    { y: -0.028, rx: 0.071, rzFront: 0.09, rzBack: 0.084, z: 0, shape: faceMod(-0.028) },
     { y: -0.014, rx: 0.073, rzFront: 0.091, rzBack: 0.091, z: 0.002, shape: faceMod(-0.014) },
+    { y: -0.006, rx: 0.074, rzFront: 0.091, rzBack: 0.093, z: 0.003, shape: faceMod(-0.006) },
     { y: 0.008, rx: 0.074, rzFront: 0.090, rzBack: 0.097, z: 0.004, shape: faceMod(0.008) },
+    { y: 0.014, rx: 0.075, rzFront: 0.09, rzBack: 0.098, z: 0.004, shape: faceMod(0.014) },
     { y: 0.030, rx: 0.075, rzFront: 0.091, rzBack: 0.100, z: 0.005, shape: faceMod(0.030) },
     { y: 0.056, rx: 0.075, rzFront: 0.086, rzBack: 0.098, z: 0.005 },
     { y: 0.082, rx: 0.070, rzFront: 0.078, rzBack: 0.091, z: 0.005 },
@@ -1043,7 +1069,7 @@ function buildHeadGeometry(T) {
     { y: 0.121, rx: 0.036, rzFront: 0.040, rzBack: 0.048, z: 0.002 },
     { y: 0.130, rx: 0, rz: 0, z: 0.002 },
   ];
-  return sculptContour(T, rings, 32, { frontCenter: true });
+  return sculptContour(T, rings, 56, { frontCenter: true });
 }
 
 function buildEarGeometry(T) {
@@ -1054,7 +1080,9 @@ function buildEarGeometry(T) {
     { y: 0.010, rx: 0.009, rzFront: 0.013, rzBack: 0.015, z: 0.004 },
     { y: 0.023, rx: 0.006, rzFront: 0.010, rzBack: 0.011, z: 0.004 },
     { y: 0.027, rx: 0, rz: 0, z: 0.003 },
-  ], 12);
+  ].map(r => ({ ...r, shape: (a, s, c) => ({
+    dx: -0.004 * s ** 6 * Math.exp(-((r.y / 0.015) ** 2)),
+  }) })), 16);
 }
 
 /**
@@ -1179,7 +1207,7 @@ function buildHairSystem(T, head, hairStyle, hairMat, trimMat, accentMat) {
     const headband = new T.Group();
     headband.name = 'Headband';
     headband.position.set(0, 0.054, 0.003);
-    headband.rotation.x = -0.34;
+    headband.rotation.x = -0.085;
     head.add(headband);
     const bandGeo = sculptContour(T, [
       { y: -0.006, rx: 0.0785, rzFront: 0.090, rzBack: 0.103 },
@@ -1190,6 +1218,8 @@ function buildHairSystem(T, head, hairStyle, hairMat, trimMat, accentMat) {
     headband.add(bandMesh);
   } else {
     // Realistic pro short layered athletic haircut (swept top strands + tapered nape)
+    // Static locks share one indexed mesh and a single shadow submission.
+    const tuftPositions = [], tuftUVs = [], tuftIndices = [];
     const makeTuft = (pts, r) => {
       const curve = new T.CatmullRomCurve3(pts.map(([x, y, z]) => new T.Vector3(x, y, z)));
       const segs = 9;
@@ -1209,10 +1239,10 @@ function buildHairSystem(T, head, hairStyle, hairMat, trimMat, accentMat) {
           pos.setXYZ(idx, v.x, v.y, v.z);
         }
       }
-      geo.computeVertexNormals();
-      const m = new T.Mesh(geo, hairMat);
-      m.castShadow = true;
-      group.add(m);
+      const offset = tuftPositions.length / 3;
+      tuftPositions.push(...pos.array);
+      tuftUVs.push(...geo.attributes.uv.array);
+      for (const index of geo.index.array) tuftIndices.push(offset + index);
     };
 
     const topLift = isUndercut ? 0.011 : 0.005;
@@ -1227,13 +1257,22 @@ function buildHairSystem(T, head, hairStyle, hairMat, trimMat, accentMat) {
       [[0.034, 0.116, 0.042], [0.046, 0.102, 0.078], [0.048, 0.054, 0.092], [0.036, 0.004, 0.080]],
       [[-0.034, 0.116, 0.042], [-0.046, 0.102, 0.078], [-0.048, 0.054, 0.092], [-0.036, 0.004, 0.080]],
     ];
-    for (const pts of strands) makeTuft(pts, 0.0185);
+    for (const pts of strands) makeTuft(pts, isUndercut ? 0.016 : 0.0185);
+    makeTuft([[0.025, 0.124, -0.041], [0.017, 0.102, -0.086], [-0.004, 0.064, -0.094]], 0.007);
+    makeTuft([[-0.011, 0.123, -0.046], [-0.036, 0.097, -0.084], [-0.047, 0.069, -0.082]], 0.006);
+    const locks = new T.BufferGeometry();
+    locks.setAttribute('position', new T.Float32BufferAttribute(tuftPositions, 3));
+    locks.setAttribute('uv', new T.Float32BufferAttribute(tuftUVs, 2));
+    locks.setIndex(tuftIndices);
+    locks.computeVertexNormals();
+    addMesh(locks, hairMat);
 
     // Subtle sleek low-profile knit sweatband (kept thin & realistic, never chunky)
     const headband = new T.Group();
     headband.name = 'Headband';
     headband.position.set(0, 0.058, 0.004);
-    headband.rotation.x = -0.14;
+    headband.rotation.x = isUndercut ? -0.055 : -0.085;
+    headband.scale.y = isUndercut ? 0.72 : 0.94;
     head.add(headband);
     const bandGeo = sculptContour(T, [
       { y: -0.012, rx: 0.079, rzFront: 0.091, rzBack: 0.104 },
@@ -1394,17 +1433,27 @@ function buildIsometricHead(T, frameMat, stringMat, accentMat) {
   head.add(frameMesh);
 
   // Subtle metallic/accent frame graphics at 3 & 9 o'clock + top crown
-  for (const side of [-1, 1]) {
+  for (const center of [0, PI, PI / 2]) {
     const patchPts = [];
     for (let k = -3; k <= 3; k++) {
-      const a = (side > 0 ? 0 : PI) + k * 0.12;
-      patchPts.push(new T.Vector3(rx * Math.cos(a) * 1.02, ry * Math.sin(a), 0));
+      patchPts.push(curve.getPoint((center / TAU + k * 0.018 + 1) % 1));
     }
     const pCurve = new T.CatmullRomCurve3(patchPts);
     const pGeo = new T.TubeGeometry(pCurve, 10, 0.0064, 6, false);
     pGeo.scale(1, 1, 1.28);
     head.add(new T.Mesh(pGeo, accentMat));
   }
+
+  // Radial string guides seated in the inner edge of the hoop.
+  const guides = new T.InstancedMesh(new T.CylinderGeometry(0.0016, 0.002, 0.004, 6), accentMat, samples);
+  const guide = new T.Object3D();
+  pts3.forEach((point, i) => {
+    guide.position.copy(point).addScaledVector(point.clone().normalize(), -0.006);
+    guide.rotation.z = Math.atan2(point.y, point.x) - PI / 2;
+    guide.updateMatrix();
+    guides.setMatrixAt(i, guide.matrix);
+  });
+  head.add(guides);
 
   // Isometric shaped string bed with normalized planar UVs so string grid stays perfectly orthogonal
   const shape = new T.Shape(pts2);
@@ -2058,10 +2107,15 @@ export function buildPlayerMesh(THREE, options = {}) {
   const accent = resolveColor(T, options.accentColor ?? palette.accent ?? character?.accentColor, 0xf8fafc);
   const shortsColor = resolveColor(T, palette.shorts, character ? 0x101521 : near ? 0x132036 : 0x261524);
   const skinColor = resolveSkinColor(T, options.skinTone ?? palette.skin, near ? 0xd9a17c : 0xe3b18e);
-  const hairColor = resolveColor(T, palette.hair, near ? 0x191a21 : 0x241918);
+  const hairPreset = {
+    lindan: [0x151416, 'fade'], leechongwei: [0x30211d, 'undercut'],
+    xulei: [0x1b1921, 'short'], liyan: [0x392420, 'ponytail'],
+    huanglingsheng: [0x241c18, 'short'], zhangli: [0x21191b, 'fade'],
+  }[characterId];
+  const hairColor = resolveColor(T, palette.hair, hairPreset?.[0] ?? (near ? 0x191a21 : 0x241918));
   const shoePrimary = resolveColor(T, palette.shoes, primary.getHex());
   const numberText = options.number ?? (near ? '7' : '9');
-  const hairStyle = options.hairStyle ?? (near || character ? 'short' : 'ponytail');
+  const hairStyle = options.hairStyle ?? hairPreset?.[1] ?? (near || character ? 'short' : 'ponytail');
 
   // --- Materials (Physically-based matte athletic fabrics & natural skin, ZERO plastic shine) ---
   function fabricMat(color, opts = {}) {
@@ -2091,14 +2145,14 @@ export function buildPlayerMesh(THREE, options = {}) {
   const sockTex = createSockTexture(T, primary, accent);
   const shoeUpperTex = createShoeUpperTexture(T, shoePrimary, accent, shortsColor);
   const gripTextures = createGripTexture(T, new T.Color(0xf1f5f9));
-  const carbonTex = createCarbonTexture(T, primary, accent);
+  const carbonTex = createCarbonTexture(T);
   const stringTex = createRacketStringTexture(T);
 
   const skinMat = new T.MeshPhysicalMaterial({
     color: skinTex ? 0xffffff : skinColor,
     map: skinTex,
-    roughness: 0.62,
-    metalness: 0.0,
+    roughness: 0.52,
+    metalness: 0.04,
     sheen: 0.14,
     sheenRoughness: 0.74,
     sheenColor: shadeColor(T, skinColor, 0xffd7c2, 0.35),
@@ -2109,8 +2163,8 @@ export function buildPlayerMesh(THREE, options = {}) {
   const faceMat = new T.MeshPhysicalMaterial({
     color: faceTex ? 0xffffff : skinColor,
     map: faceTex,
-    roughness: 0.60,
-    metalness: 0.0,
+    roughness: 0.52,
+    metalness: 0.04,
     sheen: 0.14,
     sheenRoughness: 0.72,
     sheenColor: shadeColor(T, skinColor, 0xffd7c2, 0.35),
@@ -2173,7 +2227,7 @@ export function buildPlayerMesh(THREE, options = {}) {
 
   // Low-top badminton shoe materials (gum rubber outsole + EVA midsole + mesh/TPU upper)
   const gumRubberMat = new T.MeshStandardMaterial({
-    color: 0xb87e42,
+    color: 0xc58b49,
     roughness: 0.76,
     metalness: 0.0,
     envMapIntensity: 0.35,
@@ -2196,7 +2250,7 @@ export function buildPlayerMesh(THREE, options = {}) {
 
   // Carbon fiber badminton racket materials
   const carbonMat = new T.MeshPhysicalMaterial({
-    color: carbonTex ? 0xffffff : 0x1a2230,
+    color: 0x202938,
     map: carbonTex,
     roughness: 0.32,
     metalness: 0.24,
@@ -2305,7 +2359,18 @@ export function buildPlayerMesh(THREE, options = {}) {
     { y: 0.520, rx: 0.066, rzFront: 0.062, rzBack: 0.064, z: -0.004, shape: (a, s, c) => ({ dy: -0.016 * Math.pow(clamp(-c), 3) }) },
     { y: 0.524, rx: 0.056, rzFront: 0.055, rzBack: 0.057, z: -0.004, shape: (a, s, c) => ({ dy: -0.012 * Math.pow(clamp(-c), 3) }) },
   ], 24);
-  addMesh(torso, collarGeo, trimMat);
+  addMesh(shirt, collarGeo, trimMat);
+  const neckline = new T.CurvePath();
+  for (const sign of [-1, 1]) {
+    const edge = new T.CatmullRomCurve3([
+      new T.Vector3(sign * 0.057, 0.512, -0.047),
+      new T.Vector3(sign * 0.035, 0.484, -0.082),
+      new T.Vector3(0, 0.444, -0.108),
+    ]);
+    if (sign > 0) edge.points.reverse();
+    neckline.add(edge);
+  }
+  addMesh(shirt, new T.TubeGeometry(neckline, 16, 0.006, 6), trimMat);
 
   // Sculpted anatomical neck & upper trapezius insertion (natural slender cervical cylinder)
   const neckGeo = sculptContour(T, [
@@ -2511,7 +2576,7 @@ export function buildPlayerMesh(THREE, options = {}) {
       new T.Vector2(0.038, wbTop - 0.005),
       new T.Vector2(0.033, wbTop),
     ];
-    const wbMesh = addMesh(elbow, new T.LatheGeometry(wbPoints, 20), isDominant ? terryMat : primaryTrimMat);
+    const wbMesh = addMesh(elbow, new T.LatheGeometry(wbPoints, 20), terryMat);
     wbMesh.scale.z = 0.88;
 
     // Smooth wrist carpal joint bridge
@@ -2584,6 +2649,16 @@ export function buildPlayerMesh(THREE, options = {}) {
   const racketHead = buildIsometricHead(T, carbonMat, stringMat, racketAccentMat);
   racketHead.position.y = 0.504;
   racket.add(racketHead);
+
+  let paint = {};
+  function applyRacketVisual(spec = {}) {
+    paint = spec && typeof spec === 'object' ? spec : {};
+    carbonMat.color.copy(resolveColor(T, paint.frameColor, 0x202938));
+    graphiteMat.color.copy(carbonMat.color).multiplyScalar(0.72);
+    racketAccentMat.color.copy(resolveColor(T, paint.accentColor, primary.getHex()));
+    gripMat.color.copy(resolveColor(T, paint.gripColor, 0xffffff));
+  }
+  applyRacketVisual(options.racket);
 
   // --- Ground Shadows, Stamina Arc, Full-Energy Aura & Swing Trail ---
   const ground = makeGround(T, rig, primary, near);
@@ -2669,7 +2744,7 @@ export function buildPlayerMesh(THREE, options = {}) {
     offArm.openHand.visible = true;
     [domArm.wbMesh.geometry, offArm.wbMesh.geometry] = [offArm.wbMesh.geometry, domArm.wbMesh.geometry];
     domArm.wbMesh.material = terryMat;
-    offArm.wbMesh.material = primaryTrimMat;
+    offArm.wbMesh.material = terryMat;
     domArm.wrist.add(racket);
     gripHand.scale.x = sign * initialSign;
     for (const key of ['yaw', 'roll', 'out', 'reach', 'tilt', 'turn', 'spread', 'leftReach']) {
@@ -2706,13 +2781,12 @@ export function buildPlayerMesh(THREE, options = {}) {
       repaint(terryMat, band.map, accent);
       repaint(sockMat, createSockTexture(T, primary, accent), new T.Color(0xeef2f6));
       repaint(shoeUpperMat, createShoeUpperTexture(T, shoePrimary, accent, shortsColor), shoePrimary);
-      repaint(carbonMat, createCarbonTexture(T, primary, accent), new T.Color(0x1a2230));
       repaint(trimMat, null, accent);
       repaint(primaryTrimMat, null, primary);
       repaint(sleeveMat, null, primary.clone().lerp(shortsColor, 0.48));
       repaint(shortsInnerMat, null, shadeColor(T, shortsColor, 0x05070c, 0.55));
-      racketAccentMat.color.copy(primary);
     }
+    applyRacketVisual(next.racket === undefined ? paint : next.racket);
     animate(0, 0, 0, 1, { footworkState: lastStep });
   }
 
@@ -2734,7 +2808,7 @@ export function buildPlayerMesh(THREE, options = {}) {
       : isDive ? 'dive_save'
       : isNetKill ? 'net_kill'
       : isJumpSmash ? 'jump_smash'
-      : shot;
+      : shot === 'whiff' ? (hint || 'drive') : shot;
 
     duration = action === 'burst' ? 0.82
       : action === 'dive_save' ? 0.76
@@ -2809,9 +2883,10 @@ export function buildPlayerMesh(THREE, options = {}) {
       const isDive = action === 'dive_save';
       const isClear = action === 'clear' || action === 'drop';
       const isServe = action === 'serve';
+      const drive = action === 'drive';
 
       const recover = smooth(
-        isDive ? 0.56 : isBurst ? 0.72 : isJumpSmash ? 0.68 : isNetKill ? 0.54 : 0.63,
+        drive || isDive ? 0.56 : isBurst ? 0.72 : isJumpSmash ? 0.68 : isNetKill ? 0.54 : 0.63,
         1,
         t
       );
@@ -2822,8 +2897,8 @@ export function buildPlayerMesh(THREE, options = {}) {
         t
       );
       const snap = smooth(
-        isBurst ? 0.40 : isJumpSmash ? 0.36 : isNetKill ? 0.21 : isDive ? 0.22 : 0.34,
-        isBurst ? 0.59 : isJumpSmash ? 0.55 : isNetKill ? 0.42 : isDive ? 0.48 : 0.61,
+        drive ? 0.27 : isBurst ? 0.40 : isJumpSmash ? 0.36 : isNetKill ? 0.21 : isDive ? 0.22 : 0.34,
+        drive ? 0.47 : isBurst ? 0.59 : isJumpSmash ? 0.55 : isNetKill ? 0.42 : isDive ? 0.48 : 0.61,
         t
       );
 
@@ -2996,20 +3071,36 @@ export function buildPlayerMesh(THREE, options = {}) {
         channel('tilt', d * (0.34 + 0.24 * check), -d * (feint ? 0.82 : 0.12), flick);
         channel('turn', -d * 0.26, d * 0.46, flick);
         light = flick * (1 - recover);
+      } else if (drive) {
+        // Lead with the elbow, then pronate through a level chest-high arc.
+        const lead = smooth(0.19, 0.49, t);
+        channel('height', 0.848, 0.866, lead);
+        channel('pitch', -0.14, -0.19);
+        channel('yaw', -d * 0.38, d * 0.46, lead);
+        channel('upper', 1.12, 1.36, lead);
+        channel('out', d * 0.76, -d * 0.12, lead);
+        channel('fore', 1.83, 1.69, lead);
+        channel('reach', d * 0.56, -d * 0.45, lead);
+        channel('racket', 1.91, 1.59, snap);
+        channel('tilt', d * 1.19, -d * 0.84, snap);
+        channel('turn', -d * 0.32, d * 0.43, snap);
+        channel('left', 0.63, 0.19);
+        channel('spread', -d * 0.46, -d * 0.66);
+        channel('balance', 1.34, 0.91);
+        light = smooth(0.20, 0.34, t) * (1 - smooth(0.45, 0.59, t));
       } else {
-        const drive = action === 'drive';
         channel('jump', 0);
         channel('dive', 0);
         channel('height', 0.81, 0.875);
-        channel('pitch', drive ? -0.18 : -0.38, -0.20);
+        channel('pitch', -0.38, -0.20);
         channel('yaw', -d * 0.68, d * 0.72);
         channel('roll', -d * 0.14, d * 0.08);
-        channel('upper', drive ? 0.92 : -0.40, 1.22);
+        channel('upper', -0.40, 1.22);
         channel('out', d * 0.80, -d * 0.19);
-        channel('fore', drive ? 1.82 : 0.50, 1.82);
+        channel('fore', 0.50, 1.82);
         channel('reach', d * 0.72, -d * 0.34);
-        channel('racket', drive ? 2.24 : 0.60, drive ? 1.76 : 2.26, snap);
-        channel('tilt', drive ? d * 1.20 : d * 0.58, -d * 0.62, snap);
+        channel('racket', 0.60, 2.26, snap);
+        channel('tilt', d * 0.58, -d * 0.62, snap);
         channel('turn', -d * 0.54, d * 0.40);
         channel('left', 0.86, -0.52);
         channel('spread', -d * 0.50, -d * 0.82);
@@ -3024,14 +3115,14 @@ export function buildPlayerMesh(THREE, options = {}) {
       if (backhand && !isDive) {
         // Turn the racket shoulder forward first, then unfold the forearm across the body.
         const lead = action === 'feint' ? release : smooth(0.22, 0.49, t);
-        p.yaw = mix(p.yaw, d * (soft ? 1.1 : 1.95) * (1 - 0.86 * lead), blend);
+        p.yaw = mix(p.yaw, d * (drive ? 0.82 : soft ? 1.1 : 1.95) * (1 - 0.86 * lead), blend);
         p.upper = mix(p.upper, isClear || isJumpSmash ? 2.18 : 1.36, blend * (1 - lead));
         p.out = mix(p.out, d * (-0.36 + 0.78 * lead), blend);
         p.reach = mix(p.reach, d * (-0.91 + 1.23 * release), blend);
         p.tilt *= 1 - 2 * blend;
         p.turn = mix(p.turn, d * (0.68 - 1.32 * release), blend);
       }
-      if (!isDive) p.twist = d * (backhand ? -1 : 1) * (soft ? 0.32 : 0.92)
+      if (!isDive) p.twist = d * (backhand ? -1 : 1) * (drive ? 1.12 : soft ? 0.32 : 0.92)
         * (2 * release - 1) * blend;
       if (t >= 1) action = '';
     }
@@ -3179,5 +3270,5 @@ export function buildPlayerMesh(THREE, options = {}) {
   }
 
   update();
-  return { group, triggerSwing, update, setAppearance };
+  return { group, triggerSwing, update, setAppearance, applyRacketVisual };
 }

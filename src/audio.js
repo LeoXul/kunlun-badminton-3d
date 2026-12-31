@@ -149,6 +149,22 @@ export function createAudio() {
     if (c && power) whoosh(c, c.currentTime, power);
   }
 
+  function playSwingWhoosh(isBurst = false) {
+    const c = active();
+    if (!c) return;
+    noise(c, { start: c.currentTime, duration: isBurst ? 0.19 : 0.13,
+      gain: isBurst ? 0.36 : 0.24, attack: 0.022, hold: 0.015,
+      freq: isBurst ? 5200 : 3900, endFreq: 560, q: 0.9 });
+  }
+
+  function playUnderhit() {
+    const c = active();
+    if (!c) return;
+    const start = c.currentTime;
+    noise(c, { start, duration: 0.065, gain: 0.24, freq: 1450, endFreq: 420, q: 0.7 });
+    tone(c, { start, duration: 0.09, gain: 0.13, freq: 270, endFreq: 115, type: 'triangle' });
+  }
+
   const samples = new Map();
   let hall = null;
 
@@ -547,6 +563,8 @@ export function createAudio() {
     playCheer() { playCrowdCheer(); },
     playShoeSqueak,
     playWhoosh,
+    playSwingWhoosh,
+    playUnderhit,
     playMatchPointHeartbeat,
     playCrowdCheer,
     playEmote,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { once, on } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { request } from 'node:http';
@@ -14,6 +15,8 @@ const timeout = 600;
 const reconnectGraceMs = 300;
 const testDbDir = await mkdtemp(join(tmpdir(), 'shuttle-blade-test-'));
 process.env.PLAYERS_DB_PATH = join(testDbDir, 'players_db.json');
+// 进程内随机临时口令，仅供本地测试，绝不使用真实管理员密码。
+process.env.ADMIN_PASSWORD = randomBytes(24).toString('hex');
 const game = createGameServer({ matchAiTimeoutMs: timeout, reconnectGraceMs });
 const sockets = new Set();
 let origin, endpoint, createConnection;
@@ -126,7 +129,7 @@ async function checkHttp() {
   const health = await http('/health');
   assert.equal(health.status, 200);
   assert.deepEqual(JSON.parse(health.body), {
-    ok: true, runtime: 'node', version: '3.3', connections: 0, rooms: 0, waiting: 0,
+    ok: true, runtime: 'node', version: '3.4', connections: 0, rooms: 0, waiting: 0,
   });
   for (const path of ['/src/net.js', '/shared/physics.js', '/vendor/three.module.js', '/styles.css']) {
     const res = await http(path, 'HEAD');
@@ -855,10 +858,165 @@ async function checkAuthAndStats() {
   console.log('✓ 注册、登录、会话校验、战绩累计与公开榜单');
 }
 
+async function checkAdmin() {
+  const adminPassword = process.env.ADMIN_PASSWORD;
+  assert.ok(adminPassword && adminPassword.length >= 16);
+
+  const unauthorized = await Promise.all([
+    api('/api/admin/overview', 'GET'),
+    api('/api/admin/users', 'GET'),
+  ]);
+  for (const res of unauthorized) {
+    assert.equal(res.status, 401);
+    assert.deepEqual(JSON.parse(res.body), { ok: false, error: '未授权，请先登录后台' });
+  }
+
+  const badLogin = await api('/api/admin/login', 'POST', { password: 'not-the-password' });
+  assert.equal(badLogin.status, 401);
+  assert.deepEqual(JSON.parse(badLogin.body), { ok: false, error: '管理员口令错误' });
+
+  delete process.env.ADMIN_PASSWORD;
+  let unconfigured;
+  try {
+    unconfigured = await api('/api/admin/login', 'POST', { password: 'anything' });
+  } finally {
+    process.env.ADMIN_PASSWORD = adminPassword;
+  }
+  assert.equal(unconfigured.status, 503);
+  assert.deepEqual(JSON.parse(unconfigured.body), { ok: false, error: 'ADMIN_PASSWORD 未配置' });
+
+  const login = await api('/api/admin/login', 'POST', { password: adminPassword });
+  assert.equal(login.status, 200);
+  assert.equal(login.cacheControl, 'no-store');
+  const admin = JSON.parse(login.body);
+  assert.equal(admin.ok, true);
+  assert.match(admin.token, /^[0-9a-f]{64}$/);
+  assert.ok(Number.isFinite(admin.expiresAt) && admin.expiresAt - Date.now() > 23 * 3600 * 1000);
+  const token = admin.token;
+  assert.equal((await api('/api/admin/overview', 'GET', undefined, 'bad-token')).status, 401);
+
+  const host = await client('后台监控房主');
+  host.send('create_room', { nickname: '监控房主' });
+  const { roomId } = await host.next('room_created');
+  const overviewRes = await api('/api/admin/overview', 'GET', undefined, token);
+  assert.equal(overviewRes.status, 200);
+  const overview = JSON.parse(overviewRes.body);
+  assert.equal(overview.ok, true);
+  assert.equal(overview.version, '3.4');
+  for (const key of [
+    'totalUsers', 'activeToday', 'disabledUsers', 'totalMatches', 'totalWins',
+    'topSmashKmh', 'activeRoomsCount', 'waitingRoomsCount', 'onlinePlayersCount',
+  ]) {
+    assert.equal(typeof overview.stats[key], 'number', key);
+  }
+  assert.ok(Array.isArray(overview.rooms));
+  const room = overview.rooms.find(item => item.roomId === roomId);
+  assert.ok(room, 'overview 应列出当前等待房间');
+  assert.equal(room.mode, 'singles');
+  assert.equal(room.playerCount, 1);
+  assert.equal(room.spectators, 0);
+  assert.equal(room.status, 'waiting');
+  assert.ok(Number.isFinite(room.createdAt));
+  host.send('leave_room');
+  await host.barrier();
+  await host.close();
+
+  const name = '后台指派球员';
+  const initialPassword = 'adminCreated123';
+  const createdRes = await api('/api/admin/users', 'POST', {
+    name, password: initialPassword, note: '研发一组',
+    matches: 7, wins: 5, losses: 2, doublesWins: 3, bestSmashKmh: 318.5,
+  }, token);
+  assert.equal(createdRes.status, 201);
+  const created = JSON.parse(createdRes.body);
+  assert.equal(created.ok, true);
+  const expectedUser = {
+    id: created.user.id, name, note: '研发一组', disabled: false,
+    matches: 7, wins: 5, losses: 2, doublesWins: 3, bestSmashKmh: 318.5,
+  };
+  for (const [key, value] of Object.entries(expectedUser)) {
+    assert.equal(created.user[key], value, key);
+  }
+  assert.ok(Number.isFinite(created.user.createdAt) && Number.isFinite(created.user.lastActiveAt));
+  for (const secret of ['password_hash', 'salt', 'passwordHash']) {
+    assert.equal(created.user[secret], undefined);
+  }
+  assert.equal((await api('/api/admin/users', 'POST',
+    { name: name.toUpperCase(), password: initialPassword }, token)).status, 409);
+
+  const searchByNote = JSON.parse((await api('/api/admin/users?q=' + encodeURIComponent('研发'), 'GET', undefined, token)).body);
+  assert.ok(searchByNote.users.some(user => user.id === created.user.id));
+  const searchByName = JSON.parse((await api('/api/admin/users?q=' + encodeURIComponent(name), 'GET', undefined, token)).body);
+  assert.ok(searchByName.users.some(user => user.id === created.user.id));
+  for (const user of searchByNote.users) {
+    assert.equal(user.password_hash, undefined);
+    assert.equal(user.salt, undefined);
+  }
+
+  const newPassword = 'updatedPass456';
+  const patchRes = await api('/api/admin/users/' + created.user.id, 'PATCH', {
+    note: '研发二组', matches: 12, wins: 9, losses: 3, doublesWins: 4,
+    bestSmashKmh: 340.2, password: newPassword,
+  }, token);
+  assert.equal(patchRes.status, 200);
+  const patched = JSON.parse(patchRes.body);
+  assert.equal(patched.ok, true);
+  assert.equal(patched.user.note, '研发二组');
+  assert.equal(patched.user.matches, 12);
+  assert.equal(patched.user.wins, 9);
+  assert.equal(patched.user.losses, 3);
+  assert.equal(patched.user.doublesWins, 4);
+  assert.equal(patched.user.bestSmashKmh, 340.2);
+  assert.equal(patched.user.disabled, false);
+  assert.equal(patched.user.password_hash, undefined);
+
+  assert.equal((await api('/api/auth/login', 'POST', { name, password: initialPassword })).status, 401);
+  const playerLogin = await api('/api/auth/login', 'POST', { name, password: newPassword });
+  assert.equal(playerLogin.status, 200);
+  const player = JSON.parse(playerLogin.body);
+  assert.equal(player.player.matches, 12);
+  assert.equal(player.player.wins, 9);
+  assert.equal(player.player.losses, 3);
+  assert.equal(player.player.doubles_wins, 4);
+  assert.equal(player.player.max_smash_kmh, 340.2);
+
+  const disabled = await api('/api/admin/users/' + created.user.id, 'PATCH', { disabled: true }, token);
+  assert.equal(disabled.status, 200);
+  assert.equal(JSON.parse(disabled.body).user.disabled, true);
+  const blocked = await api('/api/auth/login', 'POST', { name, password: newPassword });
+  assert.equal(blocked.status, 403);
+  assert.deepEqual(JSON.parse(blocked.body), { ok: false, error: '账号已被管理员禁用' });
+  const blockedMe = await api('/api/auth/me', 'GET', undefined, player.token);
+  assert.equal(blockedMe.status, 403);
+  assert.deepEqual(JSON.parse(blockedMe.body), { ok: false, error: '账号已被管理员禁用' });
+
+  const enabled = await api('/api/admin/users/' + created.user.id, 'PATCH', { disabled: false }, token);
+  assert.equal(enabled.status, 200);
+  assert.equal(JSON.parse(enabled.body).user.disabled, false);
+  assert.equal((await api('/api/auth/login', 'POST', { name, password: newPassword })).status, 200);
+  assert.equal((await api('/api/auth/me', 'GET', undefined, player.token)).status, 401);
+
+  const delRes = await api('/api/admin/users/' + created.user.id, 'DELETE', undefined, token);
+  assert.equal(delRes.status, 200);
+  assert.deepEqual(JSON.parse(delRes.body), { ok: true, deletedId: created.user.id });
+  const after = JSON.parse((await api('/api/admin/users', 'GET', undefined, token)).body);
+  assert.ok(!after.users.some(user => user.id === created.user.id));
+  assert.equal((await api('/api/auth/login', 'POST', { name, password: newPassword })).status, 401);
+
+  const page = await http('/admin');
+  assert.equal(page.status, 200);
+  assert.match(page.mime, /text\/html/);
+  assert.equal(page.body, await readFile(new URL('../admin.html', import.meta.url), 'utf8'));
+  assert.equal((await http('/admin/')).status, 200);
+  assert.equal((await http('/admin.html')).status, 200);
+  console.log('✓ 后台鉴权、运营总览、指定注册、战绩编辑、禁用/解禁、删除与 /admin 页面');
+}
+
 try {
   await startServer();
   await checkHttp();
   await checkAuthAndStats();
+  await checkAdmin();
   const [a, b, c] = await Promise.all(['A', 'B', 'C'].map(client));
   await checkRoom(a, b, c);
   await checkSpectators(a, b, c);
