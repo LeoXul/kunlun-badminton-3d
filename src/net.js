@@ -54,6 +54,31 @@ export function createNetClient(callbacks = {}) {
   let waitingRoom = false;
   let recovery = null;
 
+  let presenceActive = false;
+  let liveState = false;
+  let retryTimer;
+  let retryDelay = 800;
+
+  function reconnectLobby() {
+    if (!presenceActive || recovery || socket || retryTimer) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (!recovery) connect().catch(() => {});
+    }, retryDelay);
+    retryDelay = Math.min(30000, retryDelay * 2);
+  }
+
+  function startPresence() {
+    if (presenceActive) return;
+    presenceActive = true;
+    fetch('/api/presence', { cache: 'no-store' })
+      .then(response => response.ok && response.json())
+      .then(data => {
+        if (data?.ok && !liveState) callbacks.onPresence?.(data);
+      }).catch(() => {});
+    connect().catch(() => {});
+  }
+
   function stopRecovery() {
     if (!recovery) return;
     clearTimeout(recovery.retry);
@@ -70,6 +95,7 @@ export function createNetClient(callbacks = {}) {
     playing = waitingRoom = false;
     entry = null;
     lastPos = -Infinity;
+    reconnectLobby();
   }
 
   function sendRaw(type, fields) {
@@ -96,6 +122,22 @@ export function createNetClient(callbacks = {}) {
       return;
     }
     if (typeof msg?.type !== 'string') return;
+    switch (msg.type) {
+      case 'presence_welcome':
+      case 'presence_state':
+        liveState = true;
+        retryDelay = 800;
+        return callbacks.onPresence?.(msg);
+      case 'lobby_chat_history':
+        return callbacks.onLobbyHistory?.(msg.messages);
+      case 'lobby_chat':
+      case 'dm_chat':
+        return callbacks.onLobbyMessage?.(msg);
+      case 'error':
+        if (['TARGET_OFFLINE', 'INVALID_TARGET', 'RATE_LIMITED', 'EMPTY_CHAT'].includes(msg.code)
+            && callbacks.onLobbyError?.(msg)) return;
+        break;
+    }
     if (msg.roomId && roomId && msg.roomId !== roomId) return;
     if (msg.type === 'chat') return callbacks.onChat?.(msg);
     if (msg.type === 'chat_history') return callbacks.onChatHistory?.(Array.isArray(msg.messages) ? msg.messages : []);
@@ -254,7 +296,8 @@ export function createNetClient(callbacks = {}) {
     try {
       ws = new WebSocket(`${protocol}//${location.host}/ws`);
     } catch (error) {
-      if (!recovery) callbacks.onError?.('网络连接失败');
+      reconnectLobby();
+      if (!recovery && (!presenceActive || entry)) callbacks.onError?.('网络连接失败');
       return Promise.reject(error);
     }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
@@ -268,6 +311,7 @@ export function createNetClient(callbacks = {}) {
           failRecovery();
           return;
         }
+        if (presenceActive) sendRaw('presence_hello', callbacks.getIdentity());
         pingTimer = setInterval(() => send('ping', { t: performance.now() }), 2000);
         resolve();
         if (recovery) send('reconnect_room', { roomId, playerToken });
@@ -277,7 +321,7 @@ export function createNetClient(callbacks = {}) {
         if (socket === ws) receive(event);
       };
       ws.onerror = () => {
-        if (socket === ws && !recovery && !playing && !waitingRoom) callbacks.onError?.('网络连接失败');
+        if (socket === ws && (!presenceActive || entry) && !recovery && !playing && !waitingRoom) callbacks.onError?.('网络连接失败');
       };
       ws.onclose = event => {
         reject(new Error('连接已关闭'));
@@ -292,6 +336,9 @@ export function createNetClient(callbacks = {}) {
   }
 
   function disconnect() {
+    presenceActive = false;
+    clearTimeout(retryTimer);
+    retryTimer = null;
     if (!socket && !recovery) return;
     closeSocket();
     resetRoom();
@@ -311,6 +358,11 @@ export function createNetClient(callbacks = {}) {
   return {
     connect,
     disconnect,
+    startPresence,
+    updatePresence: () => sendRaw('presence_update', callbacks.getIdentity()),
+    sendLobby: (text, toClientId, inviteRoomId) => toClientId
+      ? sendRaw('dm_chat', { text, toClientId, inviteRoomId })
+      : sendRaw('lobby_chat', { text }),
     createRoom: nickname => enter('create_room', nickname),
     joinRoom: (id, nickname) => enter('join_room', nickname, id),
     spectateRoom(id, options) {

@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
-const VERSION = '3.4.3';
+const VERSION = '3.5';
 const RUNTIME = 'cloudflare-workers';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -264,6 +264,99 @@ function sendChatHistory(player, room) {
   send(player, 'chat_history', { roomId: room.id, messages: room.chatHistory });
 }
 
+// Keep this protocol identical in the Node server and the Worker.
+function createPresence(players, queue, save = () => {}) {
+  const history = [];
+  const online = p => p.ws?.readyState === 1 && (p.presenceJoined || p.room || p.spectatingRoom);
+  const clean = (value, limit) => typeof value === 'string'
+    ? Array.from(value.trim()).slice(0, limit).join('') : '';
+  const nameOf = p => clean(p.name, 16) || '球友';
+
+  function snapshot() {
+    const users = players().filter(online).map(p => ({
+      clientId: p.clientId, name: nameOf(p), loggedIn: Boolean(p.loggedIn),
+      status: (p.room ?? p.spectatingRoom)?.started ? 'playing'
+        : p.room || p.spectatingRoom || queue.has(p) ? 'waiting' : 'lobby',
+    }));
+    return { onlineCount: users.length, users };
+  }
+
+  function broadcast(type, fields) {
+    for (const p of players()) if (p.presenceJoined) send(p, type, fields);
+  }
+
+  function publish() {
+    broadcast('presence_state', snapshot());
+  }
+
+  function handle(p, msg) {
+    if (msg.type === 'presence_hello' || msg.type === 'presence_update') {
+      const hello = msg.type === 'presence_hello';
+      if (hello) p.presenceJoined = true;
+      if (hello || 'name' in msg || 'nickname' in msg) {
+        p.name = clean(msg.name ?? msg.nickname, 16) || '球友';
+      }
+      if (hello || 'loggedIn' in msg) p.loggedIn = Boolean(msg.loggedIn);
+      if (hello || 'playerId' in msg) p.playerId = clean(msg.playerId, 128);
+      save(p);
+      const state = snapshot();
+      if (hello) {
+        send(p, 'presence_welcome', { clientId: p.clientId, ...state });
+        send(p, 'lobby_chat_history', { messages: history });
+      }
+      broadcast('presence_state', state);
+      return;
+    }
+
+    const ts = Date.now();
+    if (ts - (p.lastSocialAt ?? 0) < 700) {
+      return fail(p, 'RATE_LIMITED', '发言太快了，请稍后再试');
+    }
+    let text = clean(msg.text, 120);
+    let target, inviteRoomId;
+    if (msg.type === 'dm_chat') {
+      const id = typeof msg.toClientId === 'string' ? msg.toClientId.trim() : '';
+      if (!id || id === p.clientId) return fail(p, 'INVALID_TARGET', '无效的私聊对象');
+      target = players().find(peer => peer.clientId === id && online(peer));
+      if (!target) return fail(p, 'TARGET_OFFLINE', '对方已离线');
+      const code = typeof msg.inviteRoomId === 'string' ? msg.inviteRoomId.trim().toUpperCase() : '';
+      if (ROOM_CODE_RE.test(code)) {
+        inviteRoomId = code;
+        if (!text) text = '邀请你加入房间 ' + code;
+      }
+    }
+    if (!text) return fail(p, 'EMPTY_CHAT', '消息不能为空');
+    p.lastSocialAt = ts;
+    save(p);
+    const id = p.clientId + '_' + ts;
+    if (target) {
+      const message = {
+        id, fromClientId: p.clientId, fromName: nameOf(p),
+        toClientId: target.clientId, toName: nameOf(target), text, ts,
+        ...(inviteRoomId ? { inviteRoomId } : {}),
+      };
+      send(p, 'dm_chat', message);
+      send(target, 'dm_chat', message);
+      return;
+    }
+    const message = {
+      type: 'lobby_chat', id, clientId: p.clientId, name: nameOf(p),
+      loggedIn: Boolean(p.loggedIn), text, ts,
+    };
+    history.push(message);
+    if (history.length > 40) history.shift();
+    broadcast('lobby_chat', message);
+  }
+
+  return { handle, publish, snapshot };
+}
+
+const presenceCommands = new Set(['presence_hello', 'presence_update', 'lobby_chat', 'dm_chat']);
+const roomCommands = new Set([
+  'create_room', 'join_room', 'leave_room', 'quick_match', 'cancel_match',
+  'reconnect_room', 'spectate_room', 'rematch',
+]);
+
 function fail(player, code, message) {
   send(player, 'error', { code, message });
 }
@@ -407,6 +500,7 @@ class BadmintonHubBase extends DurableObject {
     this.players = new Map();
     this.rooms = new Map();
     this.queue = new Set();
+    this.presence = createPresence(() => [...this.players.values()], this.queue, p => this.saveAttachment(p));
     this.scheduledAlarmAt = null;
     this.matchAiTimeoutMs = parseTimeoutMs(env?.MATCH_AI_TIMEOUT_MS, DEFAULT_MATCH_AI_TIMEOUT_MS);
     this.reconnectGraceMs = parseTimeoutMs(env?.RECONNECT_GRACE_MS, DEFAULT_RECONNECT_GRACE_MS);
@@ -495,6 +589,11 @@ class BadmintonHubBase extends DurableObject {
     const player = {
       id: typeof att?.id === 'string' ? att.id : generateToken(8),
       ws,
+      clientId: att?.clientId ?? 'c_' + generateToken(),
+      presenceJoined: Boolean(att?.presenceJoined),
+      loggedIn: Boolean(att?.loggedIn),
+      playerId: att?.playerId,
+      lastSocialAt: att?.lastSocialAt,
       name: normalizeNickname(att?.name),
       lastChatAt: att?.lastChatAt ?? 0,
       room: null,
@@ -505,6 +604,10 @@ class BadmintonHubBase extends DurableObject {
       queueOptions: null,
     };
     this.players.set(ws, player);
+    if (player.queueDeadline != null) {
+      player.queueOptions = att.queueOptions ?? {};
+      this.queue.add(player);
+    }
     const room = this.rooms.get(att?.roomId ?? att?.spectatingRoomId);
     if (room && !room.started) {
       const role = att.role;
@@ -528,6 +631,12 @@ class BadmintonHubBase extends DurableObject {
       player.ws.serializeAttachment({
         id: player.id,
         name: player.name,
+        clientId: player.clientId,
+        presenceJoined: player.presenceJoined,
+        loggedIn: player.loggedIn,
+        playerId: player.playerId,
+        lastSocialAt: player.lastSocialAt,
+        queueOptions: player.queueOptions,
         lastChatAt: player.lastChatAt,
         roomId: player.room?.id ?? null,
         role: player.role ?? null,
@@ -557,6 +666,8 @@ class BadmintonHubBase extends DurableObject {
       const player = {
         id: generateToken(8),
         ws: server,
+        clientId: 'c_' + generateToken(),
+        presenceJoined: false,
         name: '球友',
         lastChatAt: 0,
         room: null,
@@ -593,7 +704,9 @@ class BadmintonHubBase extends DurableObject {
       if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') {
         return fail(player, 'BAD_MESSAGE', '缺少消息类型');
       }
+      if (presenceCommands.has(msg.type)) return this.presence.handle(player, msg);
       this.handleMessage(player, msg);
+      if (roomCommands.has(msg.type)) this.presence.publish();
     } catch {
       try {
         const player = this.players.get(ws);
@@ -607,6 +720,7 @@ class BadmintonHubBase extends DurableObject {
   async webSocketClose(ws, code, reason) {
     try {
       this.handleDisconnect(ws);
+      this.presence.publish();
     } catch {
       // Ensure cleanup errors never crash the DO.
     }
@@ -620,6 +734,7 @@ class BadmintonHubBase extends DurableObject {
   async webSocketError(ws) {
     try {
       this.handleDisconnect(ws);
+      this.presence.publish();
     } catch {
       // Ensure cleanup errors never crash the DO.
     }
@@ -678,6 +793,7 @@ class BadmintonHubBase extends DurableObject {
         }
       }
 
+      this.presence.publish();
       await this.syncAlarm();
     } catch {
       // Never allow alarm handler to throw unhandled errors.
@@ -1254,7 +1370,7 @@ class BadmintonHubBase extends DurableObject {
         if (room || player.spectatingRoom) {
           return fail(player, 'IN_ROOM', '请先离开当前房间');
         }
-        player.name = normalizeNickname(msg.nickname ?? msg.name);
+        player.name = normalizeNickname(msg.nickname ?? msg.name ?? player.name);
         const options = matchOptions(msg);
         if (msg.type === 'quick_match') return this.quickMatch(player, options);
         this.cancelQueue(player);
@@ -1668,7 +1784,11 @@ export class Matchmaker extends BadmintonHubBase {
   }
 
   async fetch(request) {
-    if (new URL(request.url).pathname.startsWith('/api/')) {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/presence' && request.method === 'GET') {
+      return apiJson({ ok: true, ...this.presence.snapshot() });
+    }
+    if (path.startsWith('/api/')) {
       return this.handleApi(request);
     }
     return super.fetch(request);

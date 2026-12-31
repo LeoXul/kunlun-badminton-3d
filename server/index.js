@@ -8,7 +8,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createMatchState, resolvePoint, SHOT_TYPES } from '../shared/physics.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const VERSION = '3.4.3';
+const ROOM_CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
+const VERSION = '3.5';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const ADMIN_NAME_MAX = 24;
@@ -102,7 +103,7 @@ function bearerToken(header) {
   return match ? match[1] : null;
 }
 
-function createApiHandler(dbPath, getRoomInfo) {
+function createApiHandler(dbPath, getRoomInfo, presence) {
   let db;
   try {
     const parsed = JSON.parse(readFileSync(dbPath, 'utf8'));
@@ -342,6 +343,9 @@ function createApiHandler(dbPath, getRoomInfo) {
   return async function handleApi(req, res, path) {
     const method = req.method;
     try {
+      if (path === '/api/presence' && method === 'GET') {
+        return json(res, { ok: true, ...presence.snapshot() });
+      }
       if (path.startsWith('/api/admin/')) {
         return await handleAdminApi(req, res, path, method);
       }
@@ -589,6 +593,99 @@ function sendChatHistory(player, room) {
   send(player, 'chat_history', { roomId: room.id, messages: room.chatHistory });
 }
 
+// Keep this protocol identical in the Node server and the Worker.
+function createPresence(players, queue, save = () => {}) {
+  const history = [];
+  const online = p => p.ws?.readyState === 1 && (p.presenceJoined || p.room || p.spectatingRoom);
+  const clean = (value, limit) => typeof value === 'string'
+    ? Array.from(value.trim()).slice(0, limit).join('') : '';
+  const nameOf = p => clean(p.name, 16) || '球友';
+
+  function snapshot() {
+    const users = players().filter(online).map(p => ({
+      clientId: p.clientId, name: nameOf(p), loggedIn: Boolean(p.loggedIn),
+      status: (p.room ?? p.spectatingRoom)?.started ? 'playing'
+        : p.room || p.spectatingRoom || queue.has(p) ? 'waiting' : 'lobby',
+    }));
+    return { onlineCount: users.length, users };
+  }
+
+  function broadcast(type, fields) {
+    for (const p of players()) if (p.presenceJoined) send(p, type, fields);
+  }
+
+  function publish() {
+    broadcast('presence_state', snapshot());
+  }
+
+  function handle(p, msg) {
+    if (msg.type === 'presence_hello' || msg.type === 'presence_update') {
+      const hello = msg.type === 'presence_hello';
+      if (hello) p.presenceJoined = true;
+      if (hello || 'name' in msg || 'nickname' in msg) {
+        p.name = clean(msg.name ?? msg.nickname, 16) || '球友';
+      }
+      if (hello || 'loggedIn' in msg) p.loggedIn = Boolean(msg.loggedIn);
+      if (hello || 'playerId' in msg) p.playerId = clean(msg.playerId, 128);
+      save(p);
+      const state = snapshot();
+      if (hello) {
+        send(p, 'presence_welcome', { clientId: p.clientId, ...state });
+        send(p, 'lobby_chat_history', { messages: history });
+      }
+      broadcast('presence_state', state);
+      return;
+    }
+
+    const ts = Date.now();
+    if (ts - (p.lastSocialAt ?? 0) < 700) {
+      return fail(p, 'RATE_LIMITED', '发言太快了，请稍后再试');
+    }
+    let text = clean(msg.text, 120);
+    let target, inviteRoomId;
+    if (msg.type === 'dm_chat') {
+      const id = typeof msg.toClientId === 'string' ? msg.toClientId.trim() : '';
+      if (!id || id === p.clientId) return fail(p, 'INVALID_TARGET', '无效的私聊对象');
+      target = players().find(peer => peer.clientId === id && online(peer));
+      if (!target) return fail(p, 'TARGET_OFFLINE', '对方已离线');
+      const code = typeof msg.inviteRoomId === 'string' ? msg.inviteRoomId.trim().toUpperCase() : '';
+      if (ROOM_CODE_RE.test(code)) {
+        inviteRoomId = code;
+        if (!text) text = '邀请你加入房间 ' + code;
+      }
+    }
+    if (!text) return fail(p, 'EMPTY_CHAT', '消息不能为空');
+    p.lastSocialAt = ts;
+    save(p);
+    const id = p.clientId + '_' + ts;
+    if (target) {
+      const message = {
+        id, fromClientId: p.clientId, fromName: nameOf(p),
+        toClientId: target.clientId, toName: nameOf(target), text, ts,
+        ...(inviteRoomId ? { inviteRoomId } : {}),
+      };
+      send(p, 'dm_chat', message);
+      send(target, 'dm_chat', message);
+      return;
+    }
+    const message = {
+      type: 'lobby_chat', id, clientId: p.clientId, name: nameOf(p),
+      loggedIn: Boolean(p.loggedIn), text, ts,
+    };
+    history.push(message);
+    if (history.length > 40) history.shift();
+    broadcast('lobby_chat', message);
+  }
+
+  return { handle, publish, snapshot };
+}
+
+const presenceCommands = new Set(['presence_hello', 'presence_update', 'lobby_chat', 'dm_chat']);
+const roomCommands = new Set([
+  'create_room', 'join_room', 'leave_room', 'quick_match', 'cancel_match',
+  'reconnect_room', 'spectate_room', 'rematch',
+]);
+
 function fail(player, code, message) {
   send(player, 'error', { code, message });
 }
@@ -805,9 +902,10 @@ export function createGameServer(options = {}) {
       onlinePlayersCount: wss.clients.size,
     };
   };
+  const presence = createPresence(() => Array.from(wss.clients, ws => ws.player), queue);
   const handleApi = createApiHandler(
     options.playersDbPath || process.env.PLAYERS_DB_PATH || join(ROOT, 'server', 'players_db.json'),
-    getRoomInfo,
+    getRoomInfo, presence,
   );
   const server = createServer((req, res) => serveHttp(req, res, getStats, handleApi));
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
@@ -939,6 +1037,7 @@ export function createGameServer(options = {}) {
       };
       player.reconnectTimer = setTimeout(() => {
         destroyRoom(room, player, 'disconnect_timeout');
+        presence.publish();
       }, graceMs);
       if (!room.started) return;
       return relay(room, player, 'peer_reconnecting', isDoubles(room)
@@ -958,6 +1057,10 @@ export function createGameServer(options = {}) {
     // Keep the same player object for any pending point claim.
     seat.ws = connection.ws;
     seat.lastChatAt = connection.lastChatAt;
+    // Presence belongs to the new socket, even when the room reuses a seat.
+    for (const key of ['clientId', 'presenceJoined', 'loggedIn', 'playerId', 'lastSocialAt']) {
+      seat[key] = connection[key];
+    }
     seat.ws.player = seat;
     if (!room.started) {
       send(seat, 'match_reconnected', {
@@ -997,6 +1100,7 @@ export function createGameServer(options = {}) {
         payload.partnerCharacterId = options.partnerCharacterId ?? null;
       }
       send(player, 'match_ai', payload);
+      presence.publish();
     }, timeout);
   }
 
@@ -1042,7 +1146,7 @@ export function createGameServer(options = {}) {
       case 'reconnect_room':
       case 'quick_match': {
         if (room) return fail(player, 'IN_ROOM', '请先离开当前房间');
-        player.name = nickname(msg.nickname ?? msg.name);
+        player.name = nickname(msg.nickname ?? msg.name ?? player.name);
         const options = matchOptions(msg);
         if (msg.type === 'quick_match') return quickMatch(player, options);
         cancel(player);
@@ -1158,7 +1262,7 @@ export function createGameServer(options = {}) {
   }
 
   wss.on('connection', ws => {
-    ws.player = { ws, lastChatAt: 0, room: null, timer: null };
+    ws.player = { ws, clientId: 'c_' + randomUUID(), presenceJoined: false, lastChatAt: 0, room: null, timer: null };
     ws.alive = true;
     ws.on('pong', () => { ws.alive = true; });
     ws.on('message', (data, binary) => {
@@ -1170,10 +1274,15 @@ export function createGameServer(options = {}) {
         return fail(player, 'BAD_MESSAGE', '无效 JSON');
       }
       if (typeof msg?.type !== 'string') return fail(player, 'BAD_MESSAGE', '缺少消息类型');
+      if (presenceCommands.has(msg.type)) return presence.handle(player, msg);
       handle(player, msg);
+      if (roomCommands.has(msg.type)) presence.publish();
     });
     ws.on('error', () => ws.terminate());
-    ws.on('close', () => leave(ws.player, true));
+    ws.on('close', () => {
+      leave(ws.player, true);
+      presence.publish();
+    });
   });
 
   function start(port = Number(process.env.PORT || 8780), host = '0.0.0.0') {

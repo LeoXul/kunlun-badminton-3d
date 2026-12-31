@@ -97,6 +97,7 @@ const ui = createUI({
   },
   onAuthLogout() {
     auth.logout();
+    ui.lobby.clearPrivate();
     syncAccount();
   },
   onToggleServeTactic(next) {
@@ -143,7 +144,19 @@ const ui = createUI({
     audio.setMuted(!audio.isMuted());
     ui.setMuted(audio.isMuted());
   },
-  onNicknameChange: (name) => { nickname = name; }
+  onNicknameChange(name) {
+    nickname = name;
+    netClient?.updatePresence();
+  },
+  onLobbySend: (text, peer) => netClient.sendLobby(text, peer),
+  onLobbyInvite(peer) {
+    if (roomId && presenceStatus === 'waiting') sendInvitation(peer);
+    else createOnlineRoom(peer);
+  },
+  onLobbyJoin(code) {
+    if (presenceStatus === 'waiting') cancelWaiting();
+    joinOnlineRoom(code);
+  }
 });
 ui.setMuted(audio.isMuted());
 
@@ -703,9 +716,35 @@ function receiveChat(msg) {
   danmaku.push({ text: msg.text, sender: msg.sender, role: msg.role, isSelf });
 }
 
+let presenceStatus = 'lobby';
+let inviteTarget = null;
+
+function setPresence(status) {
+  presenceStatus = status;
+  netClient?.updatePresence();
+}
+
+function sendInvitation(peer) {
+  const sent = netClient.sendLobby('邀请你加入好友房 ' + roomId, peer, roomId);
+  ui.setWaitingStatus(sent ? '已发送约战邀请，等待球友加入…' : '邀请发送失败，请重试');
+}
+
 function ensureNet() {
   if (netClient) return netClient;
   netClient = createNetClient({
+    getIdentity() {
+      const { loggedIn, player } = auth.getState();
+      return { name: nickname, loggedIn, playerId: player?.id ?? null, status: presenceStatus };
+    },
+    onPresence: ui.lobby.state,
+    onLobbyHistory: ui.lobby.history,
+    onLobbyMessage: ui.lobby.message,
+    onLobbyError(msg) {
+      if (ui.lobby.error(msg)) return true;
+      if (presenceStatus !== 'waiting') return false;
+      ui.setWaitingStatus(msg.message || '邀请发送失败，请重试');
+      return true;
+    },
     onChat: receiveChat,
     onChatHistory: messages => ui.setChatHistory(messages),
     onWaitingForHost: () => ui.setWaitingStatus('房主正在返回，马上开局...'),
@@ -715,6 +754,8 @@ function ensureNet() {
     onDisconnected: () => {
       netConnected = false;
       pingMs = null;
+      inviteTarget = null;
+      if (presenceStatus === 'waiting') setPresence('lobby');
       if (isNetworkMatch() && !resultRecorded) {
         backHome();
         ui.announce?.('连接已中断，请重新加入房间', 'warn', 2200);
@@ -774,6 +815,8 @@ function ensureNet() {
         inviteUrl: roomId ? buildRoomInviteUrl(roomId) : '',
         mode: 'room'
       });
+      if (inviteTarget && roomId) sendInvitation(inviteTarget);
+      inviteTarget = null;
     },
     onMatchStart: (data) => {
       if (mode === 'spectator' || data?.role === 'spectator') return startSpectating(data);
@@ -818,6 +861,10 @@ function ensureNet() {
     },
     onPing: updatePing,
     onError: (message, error) => {
+      if (presenceStatus === 'waiting' && !netClient.getStatus().roomId) {
+        inviteTarget = null;
+        setPresence('lobby');
+      }
       const code = error?.code ?? message?.code;
       if (joiningInvite && ['NO_ROOM', 'ROOM_NOT_FOUND', 'ROOM_EXPIRED', 'ROOM_FULL'].includes(code)) {
         backHome();
@@ -839,6 +886,7 @@ function syncAccount() {
     nickname = state.player.name;
     ui.setNickname(nickname);
   }
+  netClient?.updatePresence();
 }
 
 async function withNet(action, waitingInfo) {
@@ -858,6 +906,7 @@ async function withNet(action, waitingInfo) {
   nickname = player.name;
   ui.setNickname(nickname);
   if (!netClient) ensureNet();
+  setPresence('waiting');
   if (waitingInfo) ui.showWaiting(waitingInfo);
   action();
 }
@@ -1422,6 +1471,7 @@ function startMatch({ mode: newMode, difficulty: diff = 'club', farName: rival =
 
   const teams = [[nearPlayer, nearPartner], [farPlayer, farPartner]].map(team =>
     team.filter(p => p?.characterId).map(p => getCharacterById(p.characterId)));
+  setPresence('playing');
   ui.showMatch({ spectator: mode === 'spectator', teams, nearName: mode === 'spectator' ? spectatorNearName : nickname,
     farName, isOnline: isNetworkMatch() });
   checkDuel();
@@ -1528,8 +1578,9 @@ function finishMatch() {
   else showResult();
 }
 
-function createOnlineRoom() {
+function createOnlineRoom(peer = null) {
   withNet(() => {
+    inviteTarget = peer;
     safeCall(() => netClient.createRoom(roomOptions()));
   }, { mode: 'room', status: '正在创建好友房…' });
 }
@@ -1587,6 +1638,8 @@ function cancelWaiting() {
 }
 
 function backHome() {
+  inviteTarget = null;
+  setPresence('lobby');
   joiningInvite = false;
   danmaku.clear();
   vfx?.setTrailStyle('normal');
@@ -2295,6 +2348,7 @@ window.__game = {
 };
 
 ui.showHome();
+ensureNet().startPresence();
 let sessionReady = auth.restoreSession().then(() => {
   sessionReady = null;
   syncAccount();

@@ -299,6 +299,7 @@ function ensureMatchUI() {
 }
 
 export function createUI(handlers = {}) {
+  const lobby = createLobby(handlers);
   ensureMatchUI();
   const homeScreen = $('home-screen');
   const waitingModal = $('waiting-modal');
@@ -1440,6 +1441,7 @@ export function createUI(handlers = {}) {
   }
 
   function showHome() {
+    lobby.close();
     setChatHistory([]);
     $('chat-input').value = $('spec-chat-input').value = '';
     clearMatchOverlays();
@@ -1453,6 +1455,7 @@ export function createUI(handlers = {}) {
   }
 
   function showMatch({ spectator = false, nearName, farName, teams, isOnline = false, modeLabel } = {}) {
+    lobby.close();
     clearMatchOverlays();
     closeAuthModal();
     $('spectator-danmaku-bar').hidden = !spectator;
@@ -1501,6 +1504,7 @@ export function createUI(handlers = {}) {
         : '将房间码或邀请链接发送给好友，双端即刻开战');
     }
     const hasRoom = !!roomId;
+    $('waiting-friends').hidden = !hasRoom;
     if (waitingCodeBox) waitingCodeBox.hidden = !hasRoom;
     if (waitingRoomCode) waitingRoomCode.textContent = hasRoom ? String(roomId) : '------';
     if (waitingLinkBox) waitingLinkBox.hidden = !inviteUrl;
@@ -2112,6 +2116,7 @@ export function createUI(handlers = {}) {
     closeSettings,
     setDifficulty,
     getDifficulty: () => selectedDifficulty,
+    lobby,
     getNickname,
     setNickname,
     setRoomFromUrl,
@@ -2124,5 +2129,206 @@ export function createUI(handlers = {}) {
     updateShuttleDurability,
     setServeTactic,
     setDoublesTactic
+  };
+}
+
+function createLobby(handlers) {
+  const modal = $('lobby-chat-modal');
+  const feed = $('social-feed');
+  const input = $('social-input');
+  const peerBar = $('social-peer');
+  const publicTab = $('social-public');
+  const peopleTab = $('social-people');
+  const unread = new Map();
+  const threads = new Map();
+  const names = new Map();
+  const ownIds = new Set();
+  const statuses = { lobby: '大厅空闲', waiting: '等待中', playing: '对战中' };
+  let users = [];
+  let self;
+  let view = 'public';
+  let peer;
+  let tipTimer;
+
+  function node(tag, text, className = '') {
+    const el = document.createElement(tag);
+    el.className = className;
+    el.textContent = text;
+    return el;
+  }
+
+  function tip(text) {
+    clearTimeout(tipTimer);
+    $('social-tip').textContent = text;
+    $('social-tip').hidden = false;
+    tipTimer = setTimeout(() => { $('social-tip').hidden = true; }, 2500);
+  }
+
+  function badge(el, n) {
+    el.hidden = !n;
+    el.textContent = n > 99 ? '99+' : String(n);
+  }
+
+  // null is the public conversation. Each private thread belongs to a client ID.
+  function counts() {
+    const total = [...unread.values()].reduce((a, b) => a + b, 0);
+    const lobby = unread.get(null) || 0;
+    badge($('home-presence-unread'), total);
+    badge(publicTab.querySelector('b'), lobby);
+    badge(peopleTab.querySelector('b'), total - lobby);
+  }
+
+  function renderPeople() {
+    feed.replaceChildren();
+    const rows = [...users];
+    for (const id of threads.keys()) {
+      if (id && !users.some(u => u.clientId === id)) rows.push({ clientId: id, name: names.get(id) });
+    }
+    for (const { clientId, name, loggedIn, status } of rows) {
+      const mine = clientId === self;
+      const row = node('div', '', 'social-row');
+      row.append(node('strong', name + (mine ? ' (我)' : '')));
+      if (loggedIn) row.append(node('small', '已登录'));
+      row.append(node('span', statuses[status] || '离线', 'social-state'));
+      if (!mine && self) {
+        const button = node('button', '私聊');
+        const count = node('b', '', 'social-count');
+        badge(count, unread.get(clientId));
+        button.append(count);
+        button.onclick = () => select('dm', clientId);
+        row.append(button);
+      }
+      feed.append(row);
+    }
+  }
+
+  function updatePeer() {
+    const online = users.some(u => u.clientId === peer);
+    peerBar.querySelector('strong').textContent = names.get(peer) + (online ? '' : ' · 离线');
+    peerBar.querySelector('i').classList.toggle('offline', !online);
+    $('social-invite').disabled = !online;
+    input.disabled = $('social-form').querySelector('button').disabled = !online;
+  }
+
+  function renderMessages() {
+    feed.replaceChildren();
+    for (const { msg, mine } of threads.get(peer) || []) {
+      const row = node('div', '', mine ? 'social-message mine' : 'social-message');
+      const time = new Date(msg.ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+      row.append(node('small', (msg.fromName ?? msg.name) + ' · ' + time), node('p', msg.text));
+      const code = msg.inviteRoomId;
+      if (peer && !mine && typeof code === 'string' && /^[A-HJ-NP-Z2-9]{6}$/.test(code)) {
+        const join = node('button', '立即加入房间 ' + code);
+        join.onclick = () => {
+          modal.close();
+          handlers.onLobbyJoin(code);
+        };
+        row.append(join);
+      }
+      feed.append(row);
+    }
+    if (!feed.childElementCount) feed.append(node('p', '还没有消息，打个招呼吧', 'social-empty'));
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  function select(next, id = null) {
+    view = next;
+    peer = id;
+    input.value = '';
+    $('social-tip').hidden = true;
+    publicTab.setAttribute('aria-pressed', String(view === 'public'));
+    peopleTab.setAttribute('aria-pressed', String(view !== 'public'));
+    peerBar.hidden = view !== 'dm';
+    $('social-form').hidden = view === 'people';
+    input.disabled = $('social-form').querySelector('button').disabled = false;
+    if (view === 'people') renderPeople();
+    else {
+      if (peer) updatePeer();
+      unread.delete(peer);
+      renderMessages();
+    }
+    counts();
+  }
+
+  function message(msg, history = false) {
+    const dm = msg.type === 'dm_chat' || msg.fromClientId != null;
+    const mine = ownIds.has(dm ? msg.fromClientId : msg.clientId);
+    const id = dm ? (mine ? msg.toClientId : msg.fromClientId) : null;
+    if (dm) names.set(id, mine ? msg.toName : msg.fromName);
+    const list = threads.get(id) || [];
+    if (msg.id != null && list.some(item => item.msg.id === msg.id)) return;
+    list.push({ msg, mine });
+    if (list.length > 150) list.shift();
+    threads.set(id, list);
+    if (history) return;
+    if (modal.open && view !== 'people' && peer === id && !document.hidden) renderMessages();
+    else if (!mine) {
+      unread.set(id, (unread.get(id) || 0) + 1);
+      counts();
+      if (modal.open && view === 'people') renderPeople();
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && modal.open && view !== 'people') {
+      unread.delete(peer);
+      counts();
+      renderMessages();
+    }
+  });
+  $('btn-online-presence').onclick = () => { modal.showModal(); select('public'); };
+  $('waiting-friends').onclick = () => { modal.showModal(); select('people'); };
+  $('social-close').onclick = () => modal.close();
+  publicTab.onclick = () => select('public');
+  peopleTab.onclick = $('social-back').onclick = () => select('people');
+  $('social-invite').onclick = () => {
+    modal.close();
+    handlers.onLobbyInvite(peer);
+  };
+  $('social-form').onsubmit = event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) return tip('请输入消息');
+    if (!self || !handlers.onLobbySend(text, peer)) return tip('大厅未连接，请稍后重试');
+    input.value = '';
+    input.focus();
+  };
+
+  return {
+    close: () => modal.close(),
+    clearPrivate() {
+      for (const id of threads.keys()) {
+        if (id === null) continue;
+        threads.delete(id);
+        unread.delete(id);
+      }
+      select('public');
+    },
+    message,
+    history(messages) {
+      if (!Array.isArray(messages)) return;
+      threads.delete(null);
+      for (const msg of messages) message(msg, true);
+      if (modal.open && view === 'public') renderMessages();
+    },
+    state(data) {
+      if (data.clientId != null) {
+        self = data.clientId;
+        ownIds.add(self);
+      }
+      users = Array.isArray(data.users) ? data.users : [];
+      for (const id of names.keys()) if (!threads.has(id)) names.delete(id);
+      for (const u of users) names.set(u.clientId, u.name);
+      for (const id of ['home-online-count', 'social-total', 'social-size']) {
+        $(id).textContent = data.onlineCount ?? users.length;
+      }
+      if (modal.open && view === 'people') renderPeople();
+      if (modal.open && peer) updatePeer();
+    },
+    error(msg) {
+      if (!modal.open) return false;
+      tip(msg.message || '发送失败，请稍后重试');
+      return true;
+    }
   };
 }

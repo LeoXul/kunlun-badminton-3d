@@ -177,6 +177,10 @@
             <div id="home-invite-status" class="invite-banner-status" hidden role="status" aria-live="polite"></div>
           </div>
           <div id="home-auth-bar" class="home-auth-bar">
+            <button id="btn-online-presence" type="button" aria-haspopup="dialog">
+              <i class="online-dot"></i>在线 <span id="home-online-count">1</span> 人
+              <b id="home-presence-unread" class="social-count" hidden></b>
+            </button>
             <span id="home-auth-info" class="home-auth-info">联机账号：未登录（单机免登录）</span>
             <span id="home-auth-actions" class="home-auth-actions">
               <button id="btn-auth-open" class="auth-bar-btn" type="button">登录 / 注册</button>
@@ -322,9 +326,32 @@
           <button id="copy-invite-btn" class="btn btn-outline btn-small" type="button">复制链接</button>
           <button id="copy-spectate-btn" class="btn btn-ghost btn-small" type="button">观战链接</button>
         </div>
+        <button id="waiting-friends" class="btn btn-outline btn-block" hidden>邀请在线球友</button>
         <button id="cancel-wait-btn" class="btn btn-ghost btn-block" type="button">取消</button>
       </div>
     </div>
+
+    <dialog id="lobby-chat-modal" aria-labelledby="social-title">
+      <header>
+        <strong id="social-title">在线球友 · <span id="social-total">1</span> 人</strong>
+        <button id="social-close" aria-label="关闭聊天">✕</button>
+      </header>
+      <nav>
+        <button id="social-public">大厅公聊 <b class="social-count" hidden></b></button>
+        <button id="social-people">在线球友 (<span id="social-size">1</span>) <b class="social-count" hidden></b></button>
+      </nav>
+      <div id="social-peer" hidden>
+        <button id="social-back">← 返回</button>
+        <i class="online-dot"></i><strong></strong>
+        <button id="social-invite">约战邀请</button>
+      </div>
+      <div id="social-feed" role="log"></div>
+      <div id="social-tip" role="status" hidden></div>
+      <form id="social-form">
+        <input class="text-input" id="social-input" aria-label="聊天内容" placeholder="说点什么…" maxlength="120" autocomplete="off">
+        <button>发送</button>
+      </form>
+    </dialog>
 
     <!-- v3.1 轻量联机账号弹窗 -->
     <div id="auth-modal" class="modal auth-modal" hidden role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">

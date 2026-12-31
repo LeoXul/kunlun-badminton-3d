@@ -121,6 +121,102 @@ async function client(name) {
   return { ws, send, next, barrier, close };
 }
 
+async function checkPresence() {
+  const response = await http('/api/presence');
+  assert.equal(response.status, 200);
+  assert.equal(response.cacheControl, 'no-store');
+  assert.deepEqual(JSON.parse(response.body), { ok: true, onlineCount: 0, users: [] });
+
+  const peers = [], users = [];
+  async function state() {
+    for (const peer of peers) {
+      assert.deepEqual(await peer.next('presence_state'), {
+        type: 'presence_state', onlineCount: users.length, users,
+      });
+    }
+  }
+  for (const name of ['甲', '乙', '丙']) {
+    const peer = await client(name);
+    peers.push(peer);
+    peer.send('presence_hello', { nickname: ' ' + name + ' ', loggedIn: true });
+    const welcome = await peer.next('presence_welcome');
+    assert.ok(welcome.clientId && !users.some(u => u.clientId === welcome.clientId));
+    users.push({ name, clientId: welcome.clientId, loggedIn: true, status: 'lobby' });
+    assert.equal(welcome.onlineCount, users.length);
+    assert.deepEqual(welcome.users, users);
+    assert.deepEqual((await peer.next('lobby_chat_history')).messages, []);
+    await state();
+  }
+  const [a, b, c] = peers;
+  const [alice, bob, charlie] = users;
+  b.send('presence_update', { name: '乙二', loggedIn: false, playerId: 'private' });
+  Object.assign(bob, { name: '乙二', loggedIn: false });
+  await state();
+  assert.deepEqual(JSON.parse((await http('/api/presence')).body), { ok: true, onlineCount: 3, users });
+
+  a.send('lobby_chat', { text: '  ' });
+  assert.equal((await a.next('error')).code, 'EMPTY_CHAT');
+  a.send('lobby_chat', { text: '🏸'.repeat(121) });
+  a.send('lobby_chat', { text: '重复' });
+  const chat = await a.next('lobby_chat');
+  assert.equal(chat.text, '🏸'.repeat(120));
+  assert.equal(chat.clientId, alice.clientId);
+  assert.equal((await a.next('error')).code, 'RATE_LIMITED');
+  for (const peer of [b, c]) assert.deepEqual(await peer.next('lobby_chat'), chat);
+
+  const dm = { toClientId: bob.clientId };
+  for (const data of [{ text: '你好' }, { inviteRoomId: ' abc234 ' }]) {
+    await delay(730);
+    a.send('dm_chat', { ...dm, ...data });
+    const message = await a.next('dm_chat');
+    assert.deepEqual(await b.next('dm_chat'), message);
+    assert.equal(message.fromClientId, alice.clientId);
+    assert.equal(message.toClientId, bob.clientId);
+    assert.equal(message.text, data.text ?? '邀请你加入房间 ABC234');
+    assert.equal(message.inviteRoomId, data.text ? undefined : 'ABC234');
+    a.send('dm_chat', { ...dm, text: '重复' });
+    assert.equal((await a.next('error')).code, 'RATE_LIMITED');
+    await delay(80);
+    await c.barrier(); // Any leaked DM would precede pong in C's ordered stream.
+  }
+  c.send('presence_hello', { name: charlie.name, loggedIn: true });
+  assert.equal((await c.next('presence_welcome')).clientId, charlie.clientId);
+  assert.deepEqual((await c.next('lobby_chat_history')).messages, [chat]);
+  await state();
+  await c.close();
+  users.pop();
+  peers.pop();
+  await state();
+  await delay(730);
+  a.send('dm_chat', { toClientId: charlie.clientId, text: '还在吗' });
+  assert.equal((await a.next('error')).code, 'TARGET_OFFLINE');
+  a.send('dm_chat', { toClientId: alice.clientId, text: '自己' });
+  assert.equal((await a.next('error')).code, 'INVALID_TARGET');
+  a.send('dm_chat', { ...dm, text: ' ', inviteRoomId: 'bad' });
+  assert.equal((await a.next('error')).code, 'EMPTY_CHAT');
+  a.send('quick_match');
+  alice.status = 'waiting';
+  await state();
+  a.send('cancel_match');
+  alice.status = 'lobby';
+  await state();
+  a.send('create_room');
+  const { roomId } = await a.next('room_created');
+  alice.status = 'waiting';
+  await state();
+  b.send('join_room', { roomId });
+  await starts(a, b);
+  await checkHistory(b, roomId);
+  alice.status = bob.status = 'playing';
+  await state();
+  b.send('leave_room');
+  await a.next('peer_left');
+  alice.status = bob.status = 'lobby';
+  await state();
+  await Promise.all(peers.map(peer => peer.close()));
+  console.log('✓ 在线列表、排队状态、大厅历史、私聊隔离、约战、离线与限流');
+}
+
 async function checkHttp() {
   const home = await http('/?room=ABC234');
   assert.equal(home.status, 200);
@@ -129,7 +225,7 @@ async function checkHttp() {
   const health = await http('/health');
   assert.equal(health.status, 200);
   assert.deepEqual(JSON.parse(health.body), {
-    ok: true, runtime: 'node', version: '3.4.3', connections: 0, rooms: 0, waiting: 0,
+    ok: true, runtime: 'node', version: '3.5', connections: 0, rooms: 0, waiting: 0,
   });
   for (const path of ['/src/net.js', '/shared/physics.js', '/vendor/three.module.js', '/styles.css']) {
     const res = await http(path, 'HEAD');
@@ -905,7 +1001,7 @@ async function checkAdmin() {
   assert.equal(overviewRes.status, 200);
   const overview = JSON.parse(overviewRes.body);
   assert.equal(overview.ok, true);
-  assert.equal(overview.version, '3.4.3');
+  assert.equal(overview.version, '3.5');
   for (const key of [
     'totalUsers', 'activeToday', 'disabledUsers', 'totalMatches', 'totalWins',
     'topSmashKmh', 'activeRoomsCount', 'waitingRoomsCount', 'onlinePlayersCount',
@@ -1017,6 +1113,7 @@ async function checkAdmin() {
 
 try {
   await startServer();
+  await checkPresence();
   await checkHttp();
   await checkAuthAndStats();
   await checkAdmin();
